@@ -13,6 +13,7 @@ import {
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
+import { dedupeTracks } from '../utils/dedupe';
 import { getGreeting } from '../utils/format';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { AuralisLogo } from '../components/AuralisLogo';
@@ -49,6 +50,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
 
+  const sourceMode = settings.sourceMode || 'both';
   const favoriteStat = useMemo(() => getFavoriteSong(), [statsRevision]);
   const topTracks = useMemo(() => getTopTracks(20).map((s) => s.track), [statsRevision]);
 
@@ -58,9 +60,12 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     try {
       const result = await loadHomeFeed(settings, { forceRefresh: isRefresh });
       if (result.sections.length > 0) {
-        setSections(result.sections);
+        setSections(
+          result.sections.map((sec) => ({ ...sec, tracks: dedupeTracks(sec.tracks) })),
+        );
         setFeedError(null);
       } else {
+        setSections([]);
         setFeedError(result.error || 'Could not load songs right now');
       }
     } catch (err) {
@@ -73,7 +78,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
 
   useEffect(() => {
     fetchFeed();
-  }, [settings.preferredQuality, settings.saavnApiOverride]);
+  }, [sourceMode, settings.preferredQuality, settings.saavnApiOverride, settings.pipedInstances]);
 
   useEffect(() => {
     if (sections.length === 0) return;
@@ -83,22 +88,26 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         if (mix.tracks.length > 0) setMadeForYou(mix);
       })
       .catch(() => {});
-  }, [sections.length, settings.preferredQuality, settings.saavnApiOverride]);
+  }, [sections.length, sourceMode, settings.preferredQuality, settings.saavnApiOverride, settings.pipedInstances]);
 
   const allFeedTracks = useMemo(() => sections.flatMap((s) => s.tracks), [sections]);
 
-  // Smart deduplicated Speed Dial list: pinned first, then 14-day 3× weighted plays, then recents/likes/recs
-  const speedDialTracks = useMemo(
-    () =>
+  // Smart deduplicated Speed Dial list obeying active sourceMode
+  const speedDialTracks = useMemo(() => {
+    const allowed = (t: Track) =>
+      sourceMode === 'both' ||
+      t.source === 'local' ||
+      (sourceMode === 'youtube' ? t.source === 'youtube' : t.source === 'saavn');
+    return dedupeTracks(
       buildSmartSpeedDialTracks({
-        pinnedTracks,
-        likedSongs,
-        recentlyPlayed,
-        fallbackTracks: allFeedTracks,
+        pinnedTracks: pinnedTracks.filter(allowed),
+        likedSongs: likedSongs.filter(allowed),
+        recentlyPlayed: recentlyPlayed.filter(allowed),
+        fallbackTracks: allFeedTracks.filter(allowed),
         limit: 27,
       }),
-    [pinnedTracks, likedSongs, recentlyPlayed, allFeedTracks, statsRevision],
-  );
+    );
+  }, [pinnedTracks, likedSongs, recentlyPlayed, allFeedTracks, statsRevision, sourceMode]);
 
   // Split into up to 3 pages of 9 tiles (3×3)
   const speedDialPages = useMemo(() => {

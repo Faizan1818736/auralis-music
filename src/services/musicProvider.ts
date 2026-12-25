@@ -1,4 +1,5 @@
 import type { AppSettings, HomeSection, SearchFilter, Track } from '../types/music';
+import { dedupeTracks, filterOutExistingTracks } from '../utils/dedupe';
 import { fetchSaavnSongDetails, searchSaavn } from './saavnApi';
 import {
   fetchYouTubeMusicRadio,
@@ -148,27 +149,6 @@ function titlesMatch(saavnTitleRaw: string, ytTitleRaw: string): boolean {
   return false;
 }
 
-/**
- * Strict JioSaavn-wins deduplication:
- * Drops a YouTube track ONLY when it represents the same recording as an existing JioSaavn track:
- * BOTH normalized title AND primary artist/channel overlap (and duration is within ~15s when known).
- * Never drops a YouTube song just because another artist shares a title word.
- */
-function isYouTubeDuplicateOfSaavn(ytTrack: Track, saavnTracks: Track[]): boolean {
-  for (const sTrack of saavnTracks) {
-    if (!titlesMatch(sTrack.title, ytTrack.title)) continue;
-    if (!artistsOverlap(sTrack.artist, ytTrack.artist, ytTrack.title)) continue;
-
-    if (sTrack.durationSec > 0 && ytTrack.durationSec > 0) {
-      if (Math.abs(sTrack.durationSec - ytTrack.durationSec) > 15) {
-        continue;
-      }
-    }
-    return true;
-  }
-  return false;
-}
-
 function interleaveSmartMix(saavnTracks: Track[], uniqueYtTracks: Track[]): Track[] {
   const mixed: Track[] = [];
   const maxLen = Math.max(saavnTracks.length, uniqueYtTracks.length);
@@ -181,11 +161,9 @@ function interleaveSmartMix(saavnTracks: Track[], uniqueYtTracks: Track[]): Trac
 
 /**
  * Unified Search:
- * - "All (Smart Mix)": ALWAYS queries JioSaavn and YouTube in parallel, drops ONLY YouTube
- *   tracks that duplicate a JioSaavn track (title + artist + ~15s duration), keeping JioSaavn
- *   320K on duplicates, and interleaves results for a balanced top-6 mix.
- * - "JioSaavn 320k": queries JioSaavn only.
- * - "YouTube": queries YouTube only.
+ * - Obeys settings.sourceMode ('both' | 'youtube' | 'jiosaavn').
+ * - In 'both' + 'all' mode, runs JioSaavn and YouTube in parallel, interleaves,
+ *   and runs shared dedupeTracks (keeps cleaner title/release & alternate versions).
  */
 export async function unifiedSearch(
   query: string,
@@ -195,19 +173,25 @@ export async function unifiedSearch(
   const trimmed = query.trim();
   if (!trimmed) return [];
 
-  if (filter === 'youtube') {
-    return searchYouTube(trimmed, {
+  const sourceMode = settings.sourceMode || 'both';
+  const effectiveFilter: SearchFilter =
+    sourceMode === 'youtube' ? 'youtube' : sourceMode === 'jiosaavn' ? 'saavn' : filter;
+
+  if (effectiveFilter === 'youtube') {
+    const ytResults = await searchYouTube(trimmed, {
       customInstances: settings.pipedInstances,
       limit: 18,
     });
+    return dedupeTracks(ytResults);
   }
 
-  if (filter === 'saavn') {
-    return searchSaavn(trimmed, {
+  if (effectiveFilter === 'saavn') {
+    const saavnResults = await searchSaavn(trimmed, {
       preferredQuality: settings.preferredQuality,
       apiOverride: settings.saavnApiOverride,
       limit: 25,
     });
+    return dedupeTracks(saavnResults);
   }
 
   // All (Smart Mix): always run JioSaavn and YouTube in parallel
@@ -223,8 +207,8 @@ export async function unifiedSearch(
     }),
   ]);
 
-  const saavnTracks = saavnSettled.status === 'fulfilled' ? saavnSettled.value : [];
-  const ytTracks = ytSettled.status === 'fulfilled' ? ytSettled.value : [];
+  const saavnTracks = saavnSettled.status === 'fulfilled' ? dedupeTracks(saavnSettled.value) : [];
+  const ytTracks = ytSettled.status === 'fulfilled' ? dedupeTracks(ytSettled.value) : [];
 
   if (saavnTracks.length === 0 && ytTracks.length === 0) {
     if (saavnSettled.status === 'rejected' && ytSettled.status === 'rejected') {
@@ -233,9 +217,8 @@ export async function unifiedSearch(
     return [];
   }
 
-  // Strict JioSaavn-wins dedupe: never remove any JioSaavn track; only drop matching YT duplicates
-  const uniqueYtTracks = ytTracks.filter((yt) => !isYouTubeDuplicateOfSaavn(yt, saavnTracks));
-  return interleaveSmartMix(saavnTracks, uniqueYtTracks);
+  // Shared cross-API & compilation deduplication (keeps cleaner title & alternate versions)
+  return dedupeTracks(interleaveSmartMix(saavnTracks, ytTracks));
 }
 
 let homeFeedCache: { key: string; sections: HomeSection[]; fetchedAt: number } | null = null;
@@ -257,7 +240,8 @@ export async function loadHomeFeed(
   settings: AppSettings,
   options: { forceRefresh?: boolean } = {},
 ): Promise<HomeFeedResult> {
-  const cacheKey = `${settings.preferredQuality}|${settings.saavnApiOverride.trim()}`;
+  const sourceMode = settings.sourceMode || 'both';
+  const cacheKey = `${sourceMode}|${settings.preferredQuality}|${settings.saavnApiOverride.trim()}|${settings.pipedInstances.trim()}`;
   if (
     !options.forceRefresh &&
     homeFeedCache &&
@@ -270,11 +254,16 @@ export async function loadHomeFeed(
 
   const settled = await Promise.allSettled(
     HOME_QUERIES.map((cfg) =>
-      searchSaavn(cfg.query, {
-        preferredQuality: settings.preferredQuality,
-        apiOverride: settings.saavnApiOverride,
-        limit: 12,
-      }),
+      sourceMode === 'youtube'
+        ? searchYouTube(cfg.query, {
+            customInstances: settings.pipedInstances,
+            limit: 12,
+          })
+        : searchSaavn(cfg.query, {
+            preferredQuality: settings.preferredQuality,
+            apiOverride: settings.saavnApiOverride,
+            limit: 12,
+          }),
     ),
   );
 
@@ -283,13 +272,14 @@ export async function loadHomeFeed(
 
   settled.forEach((result, idx) => {
     if (result.status === 'fulfilled') {
-      if (result.value.length > 0) {
+      const cleaned = dedupeTracks(result.value);
+      if (cleaned.length > 0) {
         const cfg = HOME_QUERIES[idx];
         sections.push({
           id: cfg.id,
           title: cfg.title,
           subtitle: cfg.subtitle,
-          tracks: result.value,
+          tracks: cleaned,
         });
       }
     } else if (!firstError) {
@@ -302,13 +292,13 @@ export async function loadHomeFeed(
     return { sections };
   }
 
-  if (homeFeedCache && homeFeedCache.sections.length > 0) {
+  if (homeFeedCache && homeFeedCache.key === cacheKey && homeFeedCache.sections.length > 0) {
     return { sections: homeFeedCache.sections, error: firstError || 'Refresh failed' };
   }
 
   return {
     sections: [],
-    error: firstError || 'Unable to reach JioSaavn',
+    error: firstError || (sourceMode === 'youtube' ? 'Unable to reach YouTube' : 'Unable to reach JioSaavn'),
   };
 }
 
@@ -329,6 +319,14 @@ export async function ensurePlayableTrack(
 ): Promise<Track> {
   if (track.source === 'local') {
     return track;
+  }
+
+  const sourceMode = settings.sourceMode || 'both';
+  if (sourceMode === 'youtube' && track.source === 'saavn') {
+    return { ...track, streamUrl: '' };
+  }
+  if (sourceMode === 'jiosaavn' && track.source === 'youtube') {
+    return { ...track, streamUrl: '' };
   }
 
   if (track.source === 'saavn') {
@@ -484,6 +482,7 @@ export async function findAlternateProviderTrack(
   settings: AppSettings,
 ): Promise<Track | null> {
   if (track.source === 'local') return null;
+  if ((settings.sourceMode || 'both') !== 'both') return null;
 
   const cleanTitle = normalizeTitleText(
     track.source === 'youtube' ? splitYouTubeSegments(track.title)[0] || track.title : track.title,
@@ -540,9 +539,28 @@ export async function findAlternateProviderTrack(
   return null;
 }
 
+/**
+ * Single Radio Source Rule:
+ * - When sourceMode === 'jiosaavn': uses JioSaavn recommendations only (zero YouTube calls).
+ * - When sourceMode === 'both' or 'youtube': uses YouTube Music WEB_REMIX RDAMVM radio only
+ *   (never merges JioSaavn recommendations into the same UP NEXT batch).
+ * All results are deduplicated and filtered against the currently playing track.
+ */
 export async function fetchRelatedTracks(track: Track, settings: AppSettings): Promise<Track[]> {
   if (track.source === 'local') return [];
+  const sourceMode = settings.sourceMode || 'both';
+
   try {
+    if (sourceMode === 'jiosaavn') {
+      const primaryArtist = track.artist.split(',')[0]?.trim() || track.title;
+      const saavnRadio = await searchSaavn(primaryArtist, {
+        preferredQuality: settings.preferredQuality,
+        apiOverride: settings.saavnApiOverride,
+        limit: 25,
+      });
+      return filterOutExistingTracks(saavnRadio, [track]).slice(0, 20);
+    }
+
     let videoId =
       track.source === 'youtube' ? track.videoId || track.id.replace(/^yt_/, '') : '';
 
@@ -560,17 +578,11 @@ export async function fetchRelatedTracks(track: Track, settings: AppSettings): P
     if (!videoId) return [];
 
     const radio = await fetchYouTubeMusicRadio(videoId, 25);
-    const curKey = `${normalizeTitleText(track.title)}::${normalizeArtistText(track.artist)}`;
-    const seenIds = new Set<string>([track.id, `yt_${videoId}`]);
-    const deduped: Track[] = [];
-    for (const r of radio) {
-      if (seenIds.has(r.id)) continue;
-      const rKey = `${normalizeTitleText(r.title)}::${normalizeArtistText(r.artist)}`;
-      if (curKey !== '::' && rKey === curKey) continue;
-      seenIds.add(r.id);
-      deduped.push(r);
-    }
-    return deduped;
+    const exclude: Track[] = [
+      track,
+      { ...track, id: `yt_${videoId}`, videoId },
+    ];
+    return filterOutExistingTracks(radio, exclude);
   } catch {
     return [];
   }

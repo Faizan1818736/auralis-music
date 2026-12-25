@@ -12,6 +12,7 @@ import {
   LayoutGrid,
   Loader2,
   Palette,
+  Radio,
   RefreshCw,
   Scissors,
   Server,
@@ -25,7 +26,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { AuralisLogo } from '../components/AuralisLogo';
-import type { AudioQuality, GlassMode } from '../types/music';
+import type { AudioQuality, GlassMode, SourceMode } from '../types/music';
 import { APP_STYLE_OPTIONS, THEME_OPTIONS, useTheme } from '../context/ThemeContext';
 import { useLibrary } from '../context/LibraryContext';
 import {
@@ -62,6 +63,12 @@ import {
   type GeminiTestResult,
 } from '../services/geminiApi';
 import { Capacitor } from '@capacitor/core';
+
+const SOURCE_MODE_OPTIONS: { id: SourceMode; label: string; desc: string }[] = [
+  { id: 'both', label: 'Both', desc: 'Smart Mix · YT radio' },
+  { id: 'youtube', label: 'YouTube Only', desc: 'No JioSaavn calls' },
+  { id: 'jiosaavn', label: 'JioSaavn Only', desc: 'No YouTube calls' },
+];
 
 const GLASS_OPTIONS: { id: GlassMode; label: string; desc: string }[] = [
   { id: 'crystal', label: 'Crystal', desc: 'Ultra translucent' },
@@ -183,6 +190,7 @@ export function SettingsScreen() {
     'auralis_recently_played',
     'auralis_recent_searches',
     'auralis_settings',
+    'auralis_source_mode',
     'auralis_theme',
     'auralis_app_style',
     'auralis_glass',
@@ -377,6 +385,59 @@ export function SettingsScreen() {
             />
           </button>
         </label>
+      </section>
+
+      {/* 1b. Music Sources */}
+      <section className="ios-surface rounded-[26px] p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <Radio className="w-4 h-4 text-[var(--accent-primary)]" />
+          <h2 className="font-display text-[16px] font-bold text-white">Music Sources</h2>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          {SOURCE_MODE_OPTIONS.map((opt) => {
+            const active = (settings.sourceMode || 'both') === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                id={`source-mode-${opt.id}`}
+                onClick={() => {
+                  updateSettings({ sourceMode: opt.id });
+                  showToast(
+                    opt.id === 'both'
+                      ? 'Music Sources: Both (Smart Mix)'
+                      : opt.id === 'youtube'
+                        ? 'Music Sources: YouTube Only'
+                        : 'Music Sources: JioSaavn Only',
+                  );
+                }}
+                className={`rounded-2xl py-2.5 px-2 text-center transition-colors transition-transform active:scale-95 border ${
+                  active
+                    ? 'bg-accent border-transparent shadow-md'
+                    : 'bg-white/[0.05] border-white/10 text-white/80 hover:bg-white/10'
+                }`}
+              >
+                <p className="text-[12.5px] font-bold leading-tight">{opt.label}</p>
+                <p
+                  className={`text-[10px] mt-0.5 leading-tight ${
+                    active ? 'opacity-85' : 'text-white/50'
+                  }`}
+                >
+                  {opt.desc}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+
+        <p className="text-[11px] text-white/50 leading-snug">
+          {(settings.sourceMode || 'both') === 'both'
+            ? 'Uses both APIs with strict cross-API dedupe and YouTube RDAMVM for Up Next.'
+            : settings.sourceMode === 'youtube'
+              ? 'All JioSaavn API calls are disabled across Search, Home, Radio, and playback.'
+              : 'All YouTube API calls are disabled across Search, Home, Radio, and playback.'}
+        </p>
       </section>
 
       {/* 2. App Updates (OTA) */}

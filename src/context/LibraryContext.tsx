@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { AppSettings, Playlist, Track } from '../types/music';
+import type { AppSettings, Playlist, SourceMode, Track } from '../types/music';
 import {
   deleteDownload,
   deleteLocalTrack,
@@ -32,9 +32,11 @@ const PLAYLISTS_KEY = 'auralis_playlists';
 const RECENTS_KEY = 'auralis_recently_played';
 const SEARCHES_KEY = 'auralis_recent_searches';
 const SETTINGS_KEY = 'auralis_settings';
+const SOURCE_MODE_KEY = 'auralis_source_mode';
 const AUTOFALLBACK_MIGRATION_KEY = 'auralis_autofallback_v2_migrated';
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  sourceMode: 'both',
   preferredQuality: '320k',
   saavnApiOverride: '',
   pipedInstances: '',
@@ -114,9 +116,17 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     const stored = safeStorageGet<Partial<AppSettings>>(SETTINGS_KEY, {});
     let saavnOverride = stored.saavnApiOverride || '';
     let autoFallback = stored.autoFallback ?? false;
+    let sourceMode: SourceMode =
+      stored.sourceMode === 'youtube' || stored.sourceMode === 'jiosaavn' || stored.sourceMode === 'both'
+        ? stored.sourceMode
+        : 'both';
     try {
       const direct = localStorage.getItem('saavn_api_url');
       if (direct !== null) saavnOverride = direct;
+      const storedMode = localStorage.getItem(SOURCE_MODE_KEY);
+      if (storedMode === 'youtube' || storedMode === 'jiosaavn' || storedMode === 'both') {
+        sourceMode = storedMode;
+      }
       if (!localStorage.getItem(AUTOFALLBACK_MIGRATION_KEY)) {
         autoFallback = false;
         localStorage.setItem(AUTOFALLBACK_MIGRATION_KEY, '1');
@@ -127,6 +137,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     return {
       ...DEFAULT_SETTINGS,
       ...stored,
+      sourceMode,
       autoFallback,
       saavnApiOverride: saavnOverride,
     };
@@ -152,6 +163,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     safeStorageSet(SETTINGS_KEY, settings);
     document.documentElement.setAttribute('data-reduce-blur', settings.reduceBlur ? 'true' : 'false');
     try {
+      localStorage.setItem(SOURCE_MODE_KEY, settings.sourceMode);
       if (settings.saavnApiOverride.trim()) {
         localStorage.setItem('saavn_api_url', settings.saavnApiOverride.trim());
       } else {

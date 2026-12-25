@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Disc3, Loader2, Search, Sparkles, X } from 'lucide-react';
 import type { SearchFilter, Track } from '../types/music';
 import { unifiedSearch } from '../services/musicProvider';
+import { dedupeTracks } from '../utils/dedupe';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useBackHandler } from '../utils/backNavigation';
@@ -40,8 +41,17 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
   } = useLibrary();
   const { playTrack, currentTrack, isPlaying } = usePlayer();
 
+  const sourceMode = settings.sourceMode || 'both';
+  const visibleFilterOptions = useMemo(() => {
+    if (sourceMode === 'youtube') return FILTER_OPTIONS.filter((o) => o.id === 'youtube');
+    if (sourceMode === 'jiosaavn') return FILTER_OPTIONS.filter((o) => o.id === 'saavn');
+    return FILTER_OPTIONS;
+  }, [sourceMode]);
+
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<SearchFilter>('all');
+  const [filter, setFilter] = useState<SearchFilter>(() =>
+    sourceMode === 'youtube' ? 'youtube' : sourceMode === 'jiosaavn' ? 'saavn' : 'all',
+  );
   const [results, setResults] = useState<Track[]>([]);
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
@@ -50,6 +60,14 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const searchSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (sourceMode === 'youtube') {
+      setFilter('youtube');
+    } else if (sourceMode === 'jiosaavn') {
+      setFilter('saavn');
+    }
+  }, [sourceMode]);
 
   // Priority 40 — Clear active search query before leaving Search tab
   useBackHandler(query.trim().length > 0, 40, () => {
@@ -80,7 +98,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
 
     const timer = window.setTimeout(async () => {
       try {
-        const tracks = await unifiedSearch(trimmed, filter, settings);
+        const tracks = dedupeTracks(await unifiedSearch(trimmed, filter, settings));
         if (seq === searchSeqRef.current) {
           setResults(tracks);
           setHasSearched(true);
@@ -98,7 +116,14 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
     }, 340);
 
     return () => window.clearTimeout(timer);
-  }, [query, filter, settings.preferredQuality, settings.saavnApiOverride, settings.pipedInstances]);
+  }, [
+    query,
+    filter,
+    sourceMode,
+    settings.preferredQuality,
+    settings.saavnApiOverride,
+    settings.pipedInstances,
+  ]);
 
   const runQuickSearch = (term: string) => {
     setQuery(term);
@@ -144,9 +169,9 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
           ) : null}
         </div>
 
-        {/* Filter Pills: All (Smart Mix) | JioSaavn 320k | YouTube + Ask AI DJ */}
+        {/* Filter Pills: obey active Music Sources mode + Ask AI DJ */}
         <div className="flex items-center gap-2 mt-3 overflow-x-auto no-scrollbar">
-          {FILTER_OPTIONS.map((opt) => {
+          {visibleFilterOptions.map((opt) => {
             const active = filter === opt.id;
             return (
               <button
@@ -282,7 +307,9 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
             <div className="ios-surface rounded-[26px] p-8 text-center mt-6">
               <p className="font-display text-base font-bold text-white">No tracks found</p>
               <p className="text-sm text-white/55 mt-1">
-                Try another keyword or switch to the YouTube tab.
+                {sourceMode === 'both'
+                  ? 'Try another keyword or switch filter tabs.'
+                  : 'Try another keyword or switch Music Sources in Settings.'}
               </p>
             </div>
           ) : null}

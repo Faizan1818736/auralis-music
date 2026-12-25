@@ -1,6 +1,8 @@
 import type { AppSettings, MusicSource, Track } from '../types/music';
+import { dedupeTracks } from '../utils/dedupe';
 import { safeStorageGet, safeStorageSet } from '../utils/format';
 import { searchSaavn } from './saavnApi';
+import { searchYouTube } from './youtubeApi';
 
 const STATS_KEY = 'auralis_play_stats';
 const HISTORY_KEY = 'auralis_play_history';
@@ -232,28 +234,13 @@ export function getFavoriteSong(): TrackPlayStat | null {
   return getTopTracks(1)[0] || null;
 }
 
-function speedDialNormKey(track: Track): string {
-  const title = (track.title || '')
-    .toLowerCase()
-    .replace(/\([^)]*\)|\[[^\]]*\]/g, '')
-    .replace(/[^a-z0-9\u0900-\u097f\u0600-\u06ff]+/g, ' ')
-    .trim();
-  const primaryArtist = (track.artist || '')
-    .split(/[,&/]/)[0]
-    .toLowerCase()
-    .replace(/[^a-z0-9\u0900-\u097f\u0600-\u06ff]+/g, ' ')
-    .trim();
-  return `${title}::${primaryArtist}`;
-}
-
 /**
  * Builds up to `limit` (default 27 = 3×3×3 pages) deduplicated Speed Dial tracks:
  * 1) Pinned tracks always appear first (in pinned order).
  * 2) Unpinned tracks are ranked by frequency + recency (plays in the last 14 days
  *    weighted 3× higher than older plays, plus a small boost for Liked songs).
  * 3) Remaining slots are filled from recentlyPlayed / likedSongs / fallbackTracks
- *    (e.g. YouTube recommendations), deduplicated strictly by both id AND normalized
- *    title + primaryArtist.
+ *    (e.g. YouTube recommendations), deduplicated via shared dedupeTracks.
  */
 export function buildSmartSpeedDialTracks(options: {
   pinnedTracks: Track[];
@@ -263,31 +250,13 @@ export function buildSmartSpeedDialTracks(options: {
   limit?: number;
 }): Track[] {
   const limit = options.limit ?? 27;
-  const result: Track[] = [];
-  const seenIds = new Set<string>();
-  const seenKeys = new Set<string>();
 
-  const tryAdd = (track: Track): boolean => {
-    if (!track?.id || !track.title) return false;
-    const key = speedDialNormKey(track);
-    if (seenIds.has(track.id) || (key !== '::' && seenKeys.has(key))) return false;
-    seenIds.add(track.id);
-    if (key !== '::') seenKeys.add(key);
-    result.push(track);
-    return true;
-  };
-
-  // 1) Pinned tracks first
-  for (const t of options.pinnedTracks) {
-    tryAdd(t);
-    if (result.length >= limit) return result;
-  }
-
-  // 2) Score unpinned tracks from statsStore using 14-day 3× recency weighting + Liked boost
+  // 1) Score unpinned tracks from statsStore using 14-day 3× recency weighting + Liked boost
   const now = Date.now();
   const fourteenDaysMs = 14 * 24 * 60 * 60 * 1000;
   const cutoff = now - fourteenDaysMs;
   const likedIds = new Set(options.likedSongs.map((t) => t.id));
+  const pinnedIds = new Set(options.pinnedTracks.map((t) => t.id));
 
   const recentCounts = new Map<string, number>();
   const olderCounts = new Map<string, number>();
@@ -305,7 +274,7 @@ export function buildSmartSpeedDialTracks(options: {
 
   for (const entry of Object.values(statsMap)) {
     const t = entry.track;
-    if (!t?.id || seenIds.has(t.id)) continue;
+    if (!t?.id || pinnedIds.has(t.id)) continue;
     const recent = recentCounts.get(t.id) || 0;
     const older = olderCounts.get(t.id) || 0;
     // Fallback to entry.playCount if history wasn't migrated yet
@@ -329,18 +298,15 @@ export function buildSmartSpeedDialTracks(options: {
     return b.lastPlayedAt - a.lastPlayedAt;
   });
 
-  for (const item of scored) {
-    tryAdd(item.track);
-    if (result.length >= limit) return result;
-  }
+  const combined: Track[] = [
+    ...options.pinnedTracks,
+    ...scored.map((item) => item.track),
+    ...options.recentlyPlayed,
+    ...options.likedSongs,
+    ...options.fallbackTracks,
+  ].filter((t) => Boolean(t?.id && t.title));
 
-  // 3) Fill remaining slots from recently played, liked songs, then fallback/YouTube recs
-  for (const t of [...options.recentlyPlayed, ...options.likedSongs, ...options.fallbackTracks]) {
-    tryAdd(t);
-    if (result.length >= limit) return result;
-  }
-
-  return result;
+  return dedupeTracks(combined).slice(0, limit);
 }
 
 export function getFavoriteArtists(limit = 6): ArtistStat[] {
@@ -570,15 +536,31 @@ export async function buildMadeForYouMix(
   settings: AppSettings,
   options: { forceRefresh?: boolean; fallbackTracks?: Track[] } = {},
 ): Promise<MadeForYouMix> {
+  const sourceMode = settings.sourceMode || 'both';
   if (!options.forceRefresh) {
     const cached = getCachedMadeForYou();
     if (cached && Date.now() - cached.updatedAt < 6 * 60 * 60 * 1000) {
-      return cached;
+      const compatible =
+        sourceMode === 'both' ||
+        cached.tracks.some((t) =>
+          sourceMode === 'youtube' ? t.source === 'youtube' : t.source === 'saavn',
+        );
+      if (compatible) {
+        return { ...cached, tracks: dedupeTracks(cached.tracks) };
+      }
     }
   }
 
   const topStats = getTopTracks(8);
-  const topTracks = topStats.map((s) => s.track);
+  const topTracks = topStats
+    .map((s) => s.track)
+    .filter((t) =>
+      sourceMode === 'both'
+        ? true
+        : sourceMode === 'youtube'
+          ? t.source !== 'saavn'
+          : t.source !== 'youtube',
+    );
   const seedArtists = Array.from(
     new Set(
       topStats
@@ -592,11 +574,16 @@ export async function buildMadeForYouMix(
 
   const settled = await Promise.allSettled(
     queries.map((artist) =>
-      searchSaavn(`${artist} songs`, {
-        preferredQuality: settings.preferredQuality,
-        apiOverride: settings.saavnApiOverride,
-        limit: 8,
-      }),
+      sourceMode === 'youtube'
+        ? searchYouTube(`${artist} songs`, {
+            customInstances: settings.pipedInstances,
+            limit: 8,
+          })
+        : searchSaavn(`${artist} songs`, {
+            preferredQuality: settings.preferredQuality,
+            apiOverride: settings.saavnApiOverride,
+            limit: 8,
+          }),
     ),
   );
 
@@ -611,27 +598,17 @@ export async function buildMadeForYouMix(
     recs.push(...options.fallbackTracks);
   }
 
-  const blended: Track[] = [];
-  const seen = new Set<string>();
-  const addUnique = (t: Track) => {
-    if (!seen.has(t.id)) {
-      seen.add(t.id);
-      blended.push(t);
-    }
-  };
-
+  const blendedRaw: Track[] = [];
   let ti = 0;
   let ri = 0;
-  while (blended.length < 20 && (ti < topTracks.length || ri < recs.length)) {
-    if (ti < topTracks.length) addUnique(topTracks[ti++]);
-    if (blended.length >= 20) break;
-    if (ri < recs.length) addUnique(recs[ri++]);
-    if (blended.length >= 20) break;
-    if (ri < recs.length) addUnique(recs[ri++]);
+  while (blendedRaw.length < 40 && (ti < topTracks.length || ri < recs.length)) {
+    if (ti < topTracks.length) blendedRaw.push(topTracks[ti++]);
+    if (ri < recs.length) blendedRaw.push(recs[ri++]);
+    if (ri < recs.length) blendedRaw.push(recs[ri++]);
   }
 
   const mix: MadeForYouMix = {
-    tracks: blended.slice(0, 20),
+    tracks: dedupeTracks(blendedRaw).slice(0, 20),
     updatedAt: Date.now(),
     seedArtists: queries,
   };

@@ -4,6 +4,8 @@ export type AudioQuality = '320k' | '160k' | '96k';
 
 export type SearchFilter = 'all' | 'saavn' | 'youtube';
 
+export type SourceMode = 'both' | 'youtube' | 'jiosaavn';
+
 export type ThemeId =
   | 'adaptive'
   | 'emerald-luxe'
@@ -97,6 +99,7 @@ export interface LyricsData {
 }
 
 export interface AppSettings {
+  sourceMode: SourceMode;
   preferredQuality: AudioQuality;
   saavnApiOverride: string;
   pipedInstances: string;

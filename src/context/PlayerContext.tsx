@@ -20,6 +20,7 @@ import { getOfflineBlobRecord } from '../services/downloadStore';
 import { NativeAudio } from '../services/nativePlugins';
 import { addListenSeconds, recordValidPlay } from '../services/statsStore';
 import { isStreamUrlExpired } from '../services/youtubeApi';
+import { dedupeTracks, filterOutExistingTracks } from '../utils/dedupe';
 import { useLibrary } from './LibraryContext';
 import { useTheme } from './ThemeContext';
 
@@ -335,6 +336,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     async (active: Track, reason: string): Promise<boolean> => {
       // Never auto-switch YouTube tracks to a different JioSaavn song
       if (active.source === 'youtube') return false;
+      if ((stateRef.current.settings.sourceMode || 'both') !== 'both') return false;
       if (!stateRef.current.settings.autoFallback) return false;
       if (fallbackAttemptRef.current.triedAlternate) return false;
       if (active.source === 'local') return false;
@@ -560,7 +562,30 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        // 2) Resolve stream URL fresh (on-demand Saavn details or fresh non-expired YouTube InnerTube URL)
+        // 2) Obey Music Sources setting (never call a disabled provider API)
+        const sourceMode = stateRef.current.settings.sourceMode || 'both';
+        if (sourceMode === 'youtube' && track.source === 'saavn') {
+          const msg = 'JioSaavn is turned off in Settings (YouTube Only mode)';
+          if (reqId === playRequestIdRef.current) {
+            setIsLoadingAudio(false);
+            setIsPlaying(false);
+            setPlaybackError(msg);
+            showToast(msg);
+          }
+          return;
+        }
+        if (sourceMode === 'jiosaavn' && track.source === 'youtube') {
+          const msg = 'YouTube is turned off in Settings (JioSaavn Only mode)';
+          if (reqId === playRequestIdRef.current) {
+            setIsLoadingAudio(false);
+            setIsPlaying(false);
+            setPlaybackError(msg);
+            showToast(msg);
+          }
+          return;
+        }
+
+        // 3) Resolve stream URL fresh (on-demand Saavn details or fresh non-expired YouTube InnerTube URL)
         const playable = await ensurePlayableTrack(track, stateRef.current.settings, {
           forceFreshYouTube: track.source === 'youtube',
         });
@@ -621,13 +646,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     async (track: Track, contextQueue?: Track[]) => {
       const isPlaylistQueue = Boolean(contextQueue && contextQueue.length > 0);
       if (isPlaylistQueue && contextQueue) {
-        const idx = contextQueue.findIndex((t) => t.id === track.id);
+        const cleanQueue = dedupeTracks(contextQueue);
+        const idx = cleanQueue.findIndex((t) => t.id === track.id);
         if (idx !== -1) {
-          setQueue(contextQueue);
+          setQueue(cleanQueue);
           setCurrentIndex(idx);
         } else {
-          setQueue([track, ...contextQueue]);
-          setCurrentIndex(0);
+          const merged = dedupeTracks([track, ...cleanQueue]);
+          const mergedIdx = merged.findIndex((t) => t.id === track.id);
+          setQueue(merged);
+          setCurrentIndex(mergedIdx >= 0 ? mergedIdx : 0);
         }
       } else {
         // Single-track play (Search, Speed Dial, Home shelf cards):
@@ -640,8 +668,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setCurrentTrack(track);
       recordRecentPlay(track);
 
-      // Immediately start YouTube Music WEB_REMIX RDAMVM radio fill for single-track plays
-      if (!isPlaylistQueue && track.source !== 'local') {
+      // Immediately start single-source radio fill for single-track plays
+      const sourceMode = stateRef.current.settings.sourceMode || 'both';
+      const sourceAllowed =
+        sourceMode === 'both' ||
+        (sourceMode === 'youtube' && track.source === 'youtube') ||
+        (sourceMode === 'jiosaavn' && track.source === 'saavn');
+
+      if (!isPlaylistQueue && track.source !== 'local' && sourceAllowed) {
         fetchingRelatedForRef.current = track.id;
         fetchRelatedTracks(track, stateRef.current.settings)
           .then((related) => {
@@ -650,8 +684,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             if (stateRef.current.currentTrack?.id !== track.id) return;
             setQueue((prev) => {
               // Preserve current track + anything manually added via Play Next / Add to Queue
-              const existing = new Set(prev.map((t) => t.id));
-              const fresh = related.filter((r) => !existing.has(r.id));
+              const fresh = filterOutExistingTracks(related, prev);
               return fresh.length > 0 ? [...prev, ...fresh] : prev;
             });
           })
@@ -955,18 +988,25 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Auto-populate Up Next related tracks
+  // Auto-populate Up Next related tracks (Single Radio Source Rule + shared dedupe)
   useEffect(() => {
     if (!currentTrack || currentTrack.source === 'local') return;
+    const sourceMode = settings.sourceMode || 'both';
+    const sourceAllowed =
+      sourceMode === 'both' ||
+      (sourceMode === 'youtube' && currentTrack.source === 'youtube') ||
+      (sourceMode === 'jiosaavn' && currentTrack.source === 'saavn');
+    if (!sourceAllowed) return;
+
     const remaining = queue.length - currentIndex - 1;
     if (remaining > 1 || fetchingRelatedForRef.current === currentTrack.id) return;
 
     fetchingRelatedForRef.current = currentTrack.id;
     fetchRelatedTracks(currentTrack, settings).then((related) => {
       if (related.length === 0) return;
+      if (stateRef.current.currentTrack?.id !== currentTrack.id) return;
       setQueue((prev) => {
-        const existing = new Set(prev.map((t) => t.id));
-        const fresh = related.filter((r) => !existing.has(r.id));
+        const fresh = filterOutExistingTracks(related, prev);
         return fresh.length > 0 ? [...prev, ...fresh] : prev;
       });
     });
@@ -1189,6 +1229,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (!target) return;
       if (target.source === 'local') {
         showToast('Local device files have no alternate stream source');
+        return;
+      }
+      if ((stateRef.current.settings.sourceMode || 'both') !== 'both') {
+        showToast('Enable "Both (Smart Mix)" in Settings to switch sources');
         return;
       }
 
