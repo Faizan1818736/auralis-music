@@ -546,9 +546,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           activeObjectUrlRef.current = objectUrl;
           fallbackAttemptRef.current.usingOfflineBlob = true;
 
+          const cachedArt = offline.localArtwork || track.localArtwork;
           const offlineTrack: Track = {
             ...track,
             streamUrl: objectUrl,
+            localArtwork: cachedArt,
+            artworkUrl: cachedArt || track.artworkUrl,
             sourceDetail: track.source === 'local' ? track.sourceDetail || 'Local Device' : 'Offline · Saved',
           };
           setCurrentTrack(offlineTrack);

@@ -84,8 +84,8 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
 
           <div className="relative flex items-center gap-3 px-2.5 py-2">
             <TrackArtwork
-              src={currentTrack.artworkUrl}
-              fallbackSrc={currentTrack.originalArtworkUrl}
+              src={currentTrack.localArtwork || currentTrack.artworkUrl}
+              fallbackSrc={currentTrack.localArtwork ? currentTrack.artworkUrl : currentTrack.originalArtworkUrl}
               alt={currentTrack.title}
               className={`w-11 h-11 shadow-lg ${
                 isYtm || isSpotify ? 'rounded-md' : 'rounded-[12px]'

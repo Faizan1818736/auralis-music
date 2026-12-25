@@ -16,9 +16,8 @@ import {
   isMediaStoreSupportedMime,
   listDownloads,
   listLocalTracks,
-  saveAudioToPhoneStorage,
   stripMimeParams,
-  updateDownloadPhonePath,
+  tagAndSaveExistingDownload,
   type StoredDownload,
   type StoredLocalTrack,
 } from '../services/downloadStore';
@@ -381,15 +380,11 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
 
       try {
         showToast(`Saving "${target.track.title}" to Music/Auralis…`);
-        const saved = await saveAudioToPhoneStorage(target.track, {
-          blob: target.blob,
-          mimeType: cleanCachedMime || target.mimeType,
-        });
-        await updateDownloadPhonePath(trackId, saved.path);
+        const { path, record } = await tagAndSaveExistingDownload(target);
         setDownloads((prev) =>
-          prev.map((d) => (d.trackId === trackId ? { ...d, savedToPhonePath: saved.path } : d)),
+          prev.map((d) => (d.trackId === trackId ? record : d)),
         );
-        showToast(`Saved to ${saved.path}`);
+        showToast(`Saved to ${path}`);
       } catch (err) {
         showToast(`Phone save failed: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -533,8 +528,13 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
 
   const recordRecentPlay = useCallback((track: Track) => {
     setRecentlyPlayed((prev) => {
+      const { localArtwork: _drop, ...safeTrack } = track;
+      const cleanedTrack: Track =
+        safeTrack.artworkUrl?.startsWith('data:image/jpeg') && track.originalArtworkUrl
+          ? { ...safeTrack, artworkUrl: track.originalArtworkUrl }
+          : safeTrack;
       const filtered = prev.filter((t) => t.id !== track.id);
-      return [track, ...filtered].slice(0, 20);
+      return [cleanedTrack, ...filtered].slice(0, 20);
     });
   }, []);
 

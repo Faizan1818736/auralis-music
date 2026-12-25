@@ -1,6 +1,12 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { LyricsData, Track } from '../types/music';
-import { generateId, makeFallbackArtwork } from '../utils/format';
+import {
+  coverBytesToDataUrl,
+  embedAudioMetadata,
+  extractEmbeddedAudioMetadata,
+  fetchSquareCoverJpeg,
+} from '../utils/audioTagger';
+import { generateId, makeFallbackArtwork, normalizeCompare } from '../utils/format';
 import { isPluginAvailable, LocalDownload, YouTubeCipher } from './nativePlugins';
 import { extractContentLengthFromUrl } from './youtubeApi';
 
@@ -18,6 +24,10 @@ export interface StoredDownload {
   downloadedAt: number;
   savedToPhonePath?: string;
   fileName?: string;
+  /** Cached 600x600 JPEG cover art data URL for instant offline thumbnails. */
+  localArtwork?: string;
+  /** Whether cover/metadata were successfully embedded in the stored audio blob. */
+  tagsEmbedded?: boolean;
 }
 
 export interface StoredLocalTrack {
@@ -453,24 +463,8 @@ export async function saveAudioToPhoneStorage(
     throw new Error(`Unsupported MIME type ${mimeType || 'unknown'} for Music/Auralis`);
   }
 
-  // For JioSaavn, try direct native URL streaming into MediaStore first (lowest memory).
-  // For YouTube, skip unauthenticated saveUrlToMusic (needs WEB_REMIX Origin/Referer/UA headers)
-  // and write the already-downloaded authenticated blob via saveBase64ToMusic instead.
-  if (track.source !== 'youtube' && options.url && /^https?:\/\//i.test(options.url)) {
-    try {
-      const res = await LocalDownload.saveUrlToMusic({
-        url: options.url,
-        fileName,
-        title: track.title,
-        artist: track.artist,
-        mimeType,
-      });
-      return { path: res.path, fileName: res.fileName };
-    } catch {
-      // Fall through to base64 blob fallback below
-    }
-  }
-
+  // Prefer writing the already-tagged blob so embedded cover art + Title/Artist/Album
+  // are preserved inside Music/Auralis for Android Files, MediaStore & car head units.
   if (options.blob) {
     const base64Data = await blobToBase64(options.blob);
     const res = await LocalDownload.saveBase64ToMusic({
@@ -483,7 +477,55 @@ export async function saveAudioToPhoneStorage(
     return { path: res.path, fileName: res.fileName };
   }
 
+  // Fallback for untagged direct JioSaavn URL save when no blob is available
+  if (track.source !== 'youtube' && options.url && /^https?:\/\//i.test(options.url)) {
+    const res = await LocalDownload.saveUrlToMusic({
+      url: options.url,
+      fileName,
+      title: track.title,
+      artist: track.artist,
+      mimeType,
+    });
+    return { path: res.path, fileName: res.fileName };
+  }
+
   throw new Error('Could not save track to Music/Auralis');
+}
+
+async function applyMetadataAndCover(
+  track: Track,
+  rawBlob: Blob,
+  mimeType: string,
+): Promise<{ blob: Blob; localArtwork?: string; tagsEmbedded: boolean }> {
+  let coverResult = null;
+  try {
+    coverResult = await fetchSquareCoverJpeg(track);
+  } catch {
+    coverResult = null;
+  }
+
+  const localArtwork = coverResult?.dataUrl || track.localArtwork;
+  let finalBlob = rawBlob;
+  let tagsEmbedded = false;
+
+  try {
+    const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
+    const result = embedAudioMetadata(rawBytes, mimeType, {
+      title: track.title || 'Unknown Title',
+      artist: track.artist || 'Unknown Artist',
+      album: track.album || 'Auralis Music',
+      coverJpeg: coverResult?.jpegBytes,
+    });
+    if (result.tagged && result.bytes.byteLength > 0) {
+      finalBlob = new Blob([result.bytes], { type: mimeType });
+      tagsEmbedded = true;
+    }
+  } catch {
+    finalBlob = rawBlob;
+    tagsEmbedded = false;
+  }
+
+  return { blob: finalBlob, localArtwork, tagsEmbedded };
 }
 
 export async function downloadTrackOffline(
@@ -495,7 +537,7 @@ export async function downloadTrackOffline(
 ): Promise<{ record: StoredDownload; phonePath?: string; phoneError?: string }> {
   if (!streamUrl) throw new Error('No playable stream URL to download');
 
-  const { blob, mimeType: fetchedMime, track: finalTrack } = await fetchAudioBlob(
+  const { blob: rawBlob, mimeType: fetchedMime, track: finalTrack } = await fetchAudioBlob(
     streamUrl,
     track,
     refreshStream,
@@ -506,6 +548,13 @@ export async function downloadTrackOffline(
     finalTrack.streamUrl || streamUrl,
   );
   const mimeType = stripMimeParams(rawMetaMime);
+
+  // Fetch & convert cover art to 600x600 square JPEG and embed Title/Artist/Album + artwork
+  const { blob, localArtwork, tagsEmbedded } = await applyMetadataAndCover(
+    finalTrack,
+    rawBlob,
+    mimeType,
+  );
 
   let phonePath: string | undefined;
   let phoneError: string | undefined;
@@ -529,6 +578,7 @@ export async function downloadTrackOffline(
       ...finalTrack,
       streamUrl: '',
       streamMimeType: mimeType,
+      localArtwork,
     },
     blob,
     mimeType,
@@ -536,6 +586,8 @@ export async function downloadTrackOffline(
     downloadedAt: Date.now(),
     savedToPhonePath: phonePath,
     fileName,
+    localArtwork,
+    tagsEmbedded,
   };
 
   const db = await openDb();
@@ -548,6 +600,51 @@ export async function downloadTrackOffline(
   db.close();
 
   return { record, phonePath, phoneError };
+}
+
+export async function tagAndSaveExistingDownload(
+  existing: StoredDownload,
+): Promise<{ path: string; fileName: string; record: StoredDownload }> {
+  const cleanMime = stripMimeParams(existing.mimeType || existing.blob?.type);
+  let targetBlob = existing.blob;
+  let localArtwork = existing.localArtwork || existing.track.localArtwork;
+  let tagsEmbedded = Boolean(existing.tagsEmbedded);
+
+  if (!tagsEmbedded || !localArtwork) {
+    const tagged = await applyMetadataAndCover(existing.track, existing.blob, cleanMime);
+    targetBlob = tagged.blob;
+    localArtwork = tagged.localArtwork;
+    tagsEmbedded = tagged.tagsEmbedded || tagsEmbedded;
+  }
+
+  const saved = await saveAudioToPhoneStorage(existing.track, {
+    blob: targetBlob,
+    mimeType: cleanMime || existing.mimeType,
+  });
+
+  const updated: StoredDownload = {
+    ...existing,
+    blob: targetBlob,
+    localArtwork,
+    tagsEmbedded,
+    savedToPhonePath: saved.path,
+    fileName: saved.fileName || existing.fileName,
+    track: {
+      ...existing.track,
+      localArtwork,
+    },
+  };
+
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(DOWNLOADS_STORE, 'readwrite');
+    tx.objectStore(DOWNLOADS_STORE).put(updated);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+
+  return { path: saved.path, fileName: saved.fileName, record: updated };
 }
 
 export async function updateDownloadPhonePath(trackId: string, phonePath: string): Promise<void> {
@@ -571,7 +668,7 @@ export async function updateDownloadPhonePath(trackId: string, phonePath: string
 
 export async function getOfflineBlobRecord(
   trackId: string,
-): Promise<{ blob: Blob; mimeType: string; lyrics?: LyricsData } | null> {
+): Promise<{ blob: Blob; mimeType: string; lyrics?: LyricsData; localArtwork?: string } | null> {
   try {
     const db = await openDb();
     const storeName = trackId.startsWith('local_') ? LOCAL_STORE : DOWNLOADS_STORE;
@@ -583,10 +680,13 @@ export async function getOfflineBlobRecord(
     });
     db.close();
     if (!record?.blob) return null;
+    const localArtwork =
+      ('localArtwork' in record ? record.localArtwork : undefined) || record.track?.localArtwork;
     return {
       blob: record.blob,
       mimeType: record.mimeType,
       lyrics: 'lyrics' in record ? record.lyrics : undefined,
+      localArtwork,
     };
   } catch {
     return null;
@@ -603,7 +703,21 @@ export async function listDownloads(): Promise<StoredDownload[]> {
       req.onerror = () => reject(req.error);
     });
     db.close();
-    return items.sort((a, b) => b.downloadedAt - a.downloadedAt);
+    return items
+      .map((item) => {
+        const localArt = item.localArtwork || item.track?.localArtwork;
+        return localArt
+          ? {
+              ...item,
+              localArtwork: localArt,
+              track: {
+                ...item.track,
+                localArtwork: localArt,
+              },
+            }
+          : item;
+      })
+      .sort((a, b) => b.downloadedAt - a.downloadedAt);
   } catch {
     return [];
   }
@@ -620,10 +734,65 @@ export async function deleteDownload(trackId: string): Promise<void> {
   db.close();
 }
 
+async function findCachedArtworkForLocalFile(
+  fileName: string,
+  title: string,
+  artist: string,
+): Promise<string | undefined> {
+  try {
+    const cachedDownloads = await listDownloads();
+    const lowerFile = fileName.toLowerCase();
+    const normTitle = normalizeCompare(title);
+    const normArtist = normalizeCompare(artist.split(',')[0] || '');
+
+    for (const d of cachedDownloads) {
+      const art = d.localArtwork || d.track.localArtwork;
+      if (!art) continue;
+      if (d.fileName && d.fileName.toLowerCase() === lowerFile) return art;
+      if (d.savedToPhonePath && d.savedToPhonePath.toLowerCase().endsWith(lowerFile)) return art;
+      if (normTitle && normalizeCompare(d.track.title) === normTitle) {
+        const dArtist = normalizeCompare((d.track.artist || '').split(',')[0] || '');
+        if (!normArtist || normArtist === 'local device audio' || normArtist === dArtist) {
+          return art;
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
 export async function importLocalAudioFile(file: File): Promise<StoredLocalTrack> {
-  const cleanTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_]+/g, ' ').trim() || 'Local Track';
+  const fallbackTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_]+/g, ' ').trim() || 'Local Track';
   const id = generateId('local');
-  const mimeType = file.type || 'audio/mpeg';
+  const mimeType = file.type || (file.name.toLowerCase().endsWith('.m4a') ? 'audio/mp4' : 'audio/mpeg');
+
+  let title = fallbackTitle;
+  let artist = 'Local Device Audio';
+  let album = 'On This Device';
+  let localArtwork: string | undefined;
+
+  // Read embedded ID3v2 / MP4 covr artwork & metadata cleanly
+  try {
+    const fileBytes = new Uint8Array(await file.arrayBuffer());
+    const embedded = extractEmbeddedAudioMetadata(fileBytes, mimeType || file.name);
+    if (embedded) {
+      if (embedded.title) title = embedded.title;
+      if (embedded.artist) artist = embedded.artist;
+      if (embedded.album) album = embedded.album;
+      if (embedded.coverBytes && embedded.coverBytes.byteLength > 0) {
+        localArtwork = coverBytesToDataUrl(embedded.coverBytes, embedded.coverMimeType || 'image/jpeg');
+      }
+    }
+  } catch {
+    // Fall back to filename / cached Music/Auralis download thumbnail
+  }
+
+  // Fallback: match cached thumbnail for files originally saved into Music/Auralis
+  if (!localArtwork) {
+    localArtwork = await findCachedArtworkForLocalFile(file.name, title, artist);
+  }
 
   let durationSec = 0;
   try {
@@ -655,11 +824,12 @@ export async function importLocalAudioFile(file: File): Promise<StoredLocalTrack
   const track: Track = {
     id,
     source: 'local',
-    title: cleanTitle,
-    artist: 'Local Device Audio',
-    album: 'On This Device',
+    title,
+    artist,
+    album,
     durationSec,
-    artworkUrl: makeFallbackArtwork(cleanTitle),
+    artworkUrl: localArtwork || makeFallbackArtwork(title),
+    localArtwork,
     streamUrl: '',
     qualityLabel: ext.slice(0, 4),
     sourceDetail: `Local · ${ext}`,
@@ -694,7 +864,21 @@ export async function listLocalTracks(): Promise<StoredLocalTrack[]> {
       req.onerror = () => reject(req.error);
     });
     db.close();
-    return items.sort((a, b) => b.importedAt - a.importedAt);
+    return items
+      .map((item) => {
+        const localArt = item.track?.localArtwork;
+        return localArt
+          ? {
+              ...item,
+              track: {
+                ...item.track,
+                localArtwork: localArt,
+                artworkUrl: localArt,
+              },
+            }
+          : item;
+      })
+      .sort((a, b) => b.importedAt - a.importedAt);
   } catch {
     return [];
   }

@@ -169,9 +169,15 @@ export function recordValidPlay(track: Track, listenedSec: number): TrackPlaySta
 
   const map = readStatsMap();
   const existing = map[track.id];
+  const { localArtwork: _dropArt, ...statTrack } = track;
+  const safeArt =
+    statTrack.artworkUrl?.startsWith('data:image/jpeg')
+      ? statTrack.originalArtworkUrl || ''
+      : statTrack.artworkUrl;
   const updated: TrackPlayStat = {
     track: {
-      ...track,
+      ...statTrack,
+      artworkUrl: safeArt,
       streamUrl: track.source === 'local' ? '' : track.streamUrl,
     },
     playCount: (existing?.playCount || 0) + 1,
@@ -186,7 +192,7 @@ export function recordValidPlay(track: Track, listenedSec: number): TrackPlaySta
     trackId: track.id,
     title: track.title,
     artist: track.artist,
-    artwork: track.artworkUrl,
+    artwork: safeArt,
     durationSec: track.durationSec || roundedSec,
     listenedSec: roundedSec,
     source: track.source || 'saavn',

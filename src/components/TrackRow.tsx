@@ -36,8 +36,8 @@ export function TrackRow({
       }}
     >
       <TrackArtwork
-        src={track.artworkUrl}
-        fallbackSrc={track.originalArtworkUrl}
+        src={track.localArtwork || track.artworkUrl}
+        fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
         alt={track.title}
         className="w-12 h-12 rounded-xl shadow-md"
         isActive={isActive}

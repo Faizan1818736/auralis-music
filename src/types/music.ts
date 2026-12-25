@@ -31,6 +31,8 @@ export interface Track {
   artworkUrl: string;
   /** Original un-upgraded artwork URL for fallback before monogram SVG. */
   originalArtworkUrl?: string;
+  /** Offline-cached square JPEG data URL (stored in IndexedDB only, never localStorage). */
+  localArtwork?: string;
   /** Raw JioSaavn song ID for on-demand song.getDetails resolution. */
   saavnId?: string;
   /** Resolved playable audio URL (for JioSaavn decrypted immediately or on demand; for YouTube resolved on play). */
