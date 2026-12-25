@@ -408,9 +408,71 @@ export async function ensurePlayableTrack(
   };
 }
 
+const SPECIAL_VARIANT_PATTERNS: { key: string; re: RegExp }[] = [
+  { key: 'cover', re: /\b(cover|tribute|rendition)\b/i },
+  { key: 'remix', re: /\b(remix|rework|flip|bootleg|club\s*mix|dj\s*mix)\b/i },
+  { key: 'lofi', re: /\b(lo-?fi|chillhop)\b/i },
+  { key: 'slowed', re: /\b(slowed|reverb|sped\s*up|nightcore)\b/i },
+  { key: 'mashup', re: /\b(mashup|medley|non-?stop)\b/i },
+  { key: 'live', re: /\b(live|concert|stage|tour)\b/i },
+  { key: 'unplugged', re: /\b(unplugged|acoustic\s*cover|piano\s*cover|guitar\s*cover)\b/i },
+];
+
+function detectVariantTags(title: string): string[] {
+  const tags: string[] = [];
+  for (const { key, re } of SPECIAL_VARIANT_PATTERNS) {
+    if (re.test(title)) tags.push(key);
+  }
+  return tags;
+}
+
+function isStrictCrossSourceMatch(source: Track, candidate: Track): boolean {
+  // 1) Never replace a YouTube cover/remix/lo-fi/slowed/mashup/live/unplugged track
+  //    unless the candidate explicitly carries the same variant tag(s).
+  const sourceVariants = detectVariantTags(source.title);
+  if (sourceVariants.length > 0) {
+    const candidateVariants = new Set(detectVariantTags(candidate.title));
+    if (!sourceVariants.every((tag) => candidateVariants.has(tag))) {
+      return false;
+    }
+  }
+
+  // 2) Normalized title must closely match.
+  if (!titlesMatch(source.title, candidate.title)) return false;
+
+  // 3) Primary artist / channel must overlap.
+  const artistMatches =
+    source.source === 'youtube'
+      ? artistsOverlap(candidate.artist, source.artist, source.title)
+      : artistsOverlap(source.artist, candidate.artist, candidate.title);
+  if (!artistMatches) return false;
+
+  // 4) Duration must be within ~10s when both durations are known.
+  if (source.durationSec > 0 && candidate.durationSec > 0) {
+    if (Math.abs(source.durationSec - candidate.durationSec) > 10) {
+      return false;
+    }
+  } else {
+    // Without both durations, require exact normalized primary title match
+    const sNorm = normalizeTitleText(
+      source.source === 'youtube' ? splitYouTubeSegments(source.title)[0] || source.title : source.title,
+    );
+    const cNorm = normalizeTitleText(
+      candidate.source === 'youtube'
+        ? splitYouTubeSegments(candidate.title)[0] || candidate.title
+        : candidate.title,
+    );
+    if (!sNorm || sNorm !== cNorm) return false;
+  }
+
+  return true;
+}
+
 /**
- * Bloomee-style "Smart Replace": searches alternate source (JioSaavn <-> YouTube)
- * by "${title} ${artist}", picks closest duration match, and resolves playable stream.
+ * Cross-source matcher (JioSaavn <-> YouTube):
+ * Strictly checks normalized title + primary artist overlap + duration within ~10s
+ * and refuses to replace YouTube covers/remixes/lo-fi/slowed/mashups/live/unplugged
+ * with unrelated studio tracks.
  */
 export async function findAlternateProviderTrack(
   track: Track,
@@ -418,8 +480,11 @@ export async function findAlternateProviderTrack(
 ): Promise<Track | null> {
   if (track.source === 'local') return null;
 
-  const primaryArtist = track.artist.split(',')[0]?.trim() || '';
-  const query = `${track.title} ${primaryArtist}`.trim();
+  const cleanTitle = normalizeTitleText(
+    track.source === 'youtube' ? splitYouTubeSegments(track.title)[0] || track.title : track.title,
+  );
+  const primaryArtist = track.artist.replace(/\s*-\s*topic$/i, '').split(',')[0]?.trim() || '';
+  const query = `${cleanTitle || track.title} ${primaryArtist}`.trim();
   if (!query) return null;
 
   const sortByDuration = (candidates: Track[]): Track[] => {
@@ -435,9 +500,12 @@ export async function findAlternateProviderTrack(
     if (track.source === 'saavn') {
       const ytMatches = await searchYouTube(query, {
         customInstances: settings.pipedInstances,
-        limit: 5,
+        limit: 8,
       });
-      for (const candidate of sortByDuration(ytMatches)) {
+      const strict = sortByDuration(
+        ytMatches.filter((candidate) => isStrictCrossSourceMatch(track, candidate)),
+      );
+      for (const candidate of strict) {
         const playable = await ensurePlayableTrack(candidate, settings);
         if (playable.streamUrl) {
           return {
@@ -448,13 +516,18 @@ export async function findAlternateProviderTrack(
         }
       }
     } else {
+      // Never replace special YouTube variants (cover/remix/lo-fi/etc.) unless strictly matched
       const saavnMatches = await searchSaavn(query, {
         preferredQuality: settings.preferredQuality,
         apiOverride: settings.saavnApiOverride,
-        limit: 5,
+        limit: 8,
       });
-      const ranked = sortByDuration(saavnMatches.filter((t) => Boolean(t.streamUrl)));
-      if (ranked[0]) return ranked[0];
+      const strict = sortByDuration(
+        saavnMatches.filter(
+          (candidate) => Boolean(candidate.streamUrl) && isStrictCrossSourceMatch(track, candidate),
+        ),
+      );
+      if (strict[0]) return strict[0];
     }
   } catch {
     return null;

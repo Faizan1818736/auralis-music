@@ -31,12 +31,13 @@ const PLAYLISTS_KEY = 'auralis_playlists';
 const RECENTS_KEY = 'auralis_recently_played';
 const SEARCHES_KEY = 'auralis_recent_searches';
 const SETTINGS_KEY = 'auralis_settings';
+const AUTOFALLBACK_MIGRATION_KEY = 'auralis_autofallback_v2_migrated';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   preferredQuality: '320k',
   saavnApiOverride: '',
   pipedInstances: '',
-  autoFallback: true,
+  autoFallback: false,
   saveToPhoneStorage: true,
   reduceBlur: false,
   preferredRefreshHz: 0,
@@ -103,15 +104,21 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(() => {
     const stored = safeStorageGet<Partial<AppSettings>>(SETTINGS_KEY, {});
     let saavnOverride = stored.saavnApiOverride || '';
+    let autoFallback = stored.autoFallback ?? false;
     try {
       const direct = localStorage.getItem('saavn_api_url');
       if (direct !== null) saavnOverride = direct;
+      if (!localStorage.getItem(AUTOFALLBACK_MIGRATION_KEY)) {
+        autoFallback = false;
+        localStorage.setItem(AUTOFALLBACK_MIGRATION_KEY, '1');
+      }
     } catch {
       // ignore
     }
     return {
       ...DEFAULT_SETTINGS,
       ...stored,
+      autoFallback,
       saavnApiOverride: saavnOverride,
     };
   });
@@ -205,6 +212,24 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       });
       showToast(`Downloading "${track.title}"…`);
       try {
+        const makeYtRefresher = (sourceTrack: Track) =>
+          sourceTrack.source === 'youtube'
+            ? async (opts?: {
+                skipResolvers?: string[];
+                forceRefreshPoToken?: boolean;
+                forceRefreshConfig?: boolean;
+              }) => {
+                const fresh = await ensurePlayableTrack(sourceTrack, settings, {
+                  forceFreshYouTube: true,
+                  preferContainer: 'mp4',
+                  forceRefreshPoToken: opts?.forceRefreshPoToken ?? true,
+                  forceRefreshConfig: opts?.forceRefreshConfig ?? true,
+                  skipResolvers: opts?.skipResolvers,
+                });
+                return fresh.streamUrl ? fresh : null;
+              }
+            : undefined;
+
         const playable = await ensurePlayableTrack(track, settings, {
           forceFreshYouTube: track.source === 'youtube',
           preferContainer: track.source === 'youtube' ? 'mp4' : 'auto',
@@ -212,7 +237,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         if (!playable.streamUrl) {
           throw new Error(
             track.source === 'youtube'
-              ? 'Could not resolve a playable YouTube URL (check Diagnostics)'
+              ? 'Could not resolve an audio/mp4 (itag 140) stream via WEB_REMIX/WEB'
               : 'Could not resolve audio stream for download',
           );
         }
@@ -227,6 +252,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
           playable.streamUrl,
           lyricsData,
           settings.saveToPhoneStorage,
+          makeYtRefresher(playable),
         );
         setDownloads((prev) => [record, ...prev.filter((d) => d.trackId !== record.trackId)]);
         if (phonePath) {
@@ -262,16 +288,35 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       if (target.track.source === 'youtube' && !isMediaStoreSupportedMime(cleanCachedMime)) {
         try {
           showToast(`Fetching M4A for "${target.track.title}"…`);
+          const makeYtRefresher = (sourceTrack: Track) => async (opts?: {
+            skipResolvers?: string[];
+            forceRefreshPoToken?: boolean;
+            forceRefreshConfig?: boolean;
+          }) => {
+            const fresh = await ensurePlayableTrack(sourceTrack, settings, {
+              forceFreshYouTube: true,
+              preferContainer: 'mp4',
+              forceRefreshPoToken: opts?.forceRefreshPoToken ?? true,
+              forceRefreshConfig: opts?.forceRefreshConfig ?? true,
+              skipResolvers: opts?.skipResolvers,
+            });
+            return fresh.streamUrl ? fresh : null;
+          };
+
           const playable = await ensurePlayableTrack(target.track, settings, {
             forceFreshYouTube: true,
             preferContainer: 'mp4',
           });
           if (!playable.streamUrl) {
-            throw new Error('Could not resolve an audio/mp4 (itag 140) stream for this track');
+            throw new Error(
+              'Could not resolve an audio/mp4 (itag 140) stream via WEB_REMIX/WEB',
+            );
           }
           const resolvedCleanMime = stripMimeParams(playable.streamMimeType);
           if (resolvedCleanMime && !isMediaStoreSupportedMime(resolvedCleanMime)) {
-            throw new Error(`YouTube only returned ${resolvedCleanMime}; Music/Auralis requires audio/mp4`);
+            throw new Error(
+              `YouTube returned ${resolvedCleanMime} (${playable.streamResolver || 'unknown'} · ${playable.streamPoTokenApplied ? 'pot=yes' : 'pot=no'}); Music/Auralis requires audio/mp4`,
+            );
           }
 
           const { record, phonePath, phoneError } = await downloadTrackOffline(
@@ -279,6 +324,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
             playable.streamUrl,
             target.lyrics,
             true,
+            makeYtRefresher(playable),
           );
           setDownloads((prev) => [record, ...prev.filter((d) => d.trackId !== record.trackId)]);
 

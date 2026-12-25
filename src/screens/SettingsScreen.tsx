@@ -413,7 +413,7 @@ export function SettingsScreen() {
             <div>
               <p className="text-[13.5px] font-semibold text-white">Smart Replace Auto-Recovery</p>
               <p className="text-[11.5px] text-white/55">
-                Auto-match alternate source (JioSaavn ↔ YouTube) on failure
+                Strict fallback on JioSaavn failure (off by default; never auto-swaps YouTube tracks)
               </p>
             </div>
           </div>

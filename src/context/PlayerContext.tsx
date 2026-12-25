@@ -331,6 +331,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const triggerSmartReplace = useCallback(
     async (active: Track, reason: string): Promise<boolean> => {
+      // Never auto-switch YouTube tracks to a different JioSaavn song
+      if (active.source === 'youtube') return false;
       if (!stateRef.current.settings.autoFallback) return false;
       if (fallbackAttemptRef.current.triedAlternate) return false;
       if (active.source === 'local') return false;
@@ -563,12 +565,25 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (reqId !== playRequestIdRef.current) return;
 
         if (!playable.streamUrl) {
+          if (track.source === 'youtube') {
+            const msg = 'Could not resolve playable YouTube stream (check Diagnostics)';
+            if (reqId === playRequestIdRef.current) {
+              setIsLoadingAudio(false);
+              setIsPlaying(false);
+              setPlaybackError(msg);
+              showToast(msg);
+            }
+            return;
+          }
           const replaced = await triggerSmartReplace(
             track,
             'Could not resolve audio stream for this track',
           );
           if (!replaced && reqId === playRequestIdRef.current) {
             setIsLoadingAudio(false);
+            setIsPlaying(false);
+            setPlaybackError('Could not resolve audio stream for this track');
+            showToast('Could not resolve audio stream for this track');
           }
           return;
         }

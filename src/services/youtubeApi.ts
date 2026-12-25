@@ -826,10 +826,33 @@ function mapPipedSearchItems(items: PipedSearchItem[], limit: number): Track[] {
 }
 
 /**
+ * Extracts total byte length from a googlevideo.com URL's `clen` query parameter if present.
+ */
+export function extractContentLengthFromUrl(streamUrl?: string): number | null {
+  if (!streamUrl) return null;
+  try {
+    const parsed = new URL(streamUrl);
+    const clen = parsed.searchParams.get('clen');
+    if (clen && /^\d+$/.test(clen)) {
+      const n = Number(clen);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    }
+  } catch {
+    const match = streamUrl.match(/[?&]clen=(\d+)/);
+    if (match?.[1]) {
+      const n = Number(match[1]);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    }
+  }
+  return null;
+}
+
+/**
  * Resolves a fresh YouTube audio stream URL.
  * On Android native: uses `WEB_REMIX` -> `WEB` with `zemer-cipher` PO tokens,
  * signature cipher deobfuscation, and `n`-parameter transformation.
- * Demotes public Piped instances to last-resort fallback only.
+ * For `preferContainer === 'mp4'` (downloads / Save to Phone), NEVER falls back to
+ * non-WEB/Piped clients because they return HTTP 403 at the 1 MiB cutoff.
  */
 export async function resolveYouTubeStream(
   videoId: string,
@@ -849,6 +872,8 @@ export async function resolveYouTubeStream(
   if (Capacitor.isNativePlatform()) {
     const { stream } = await nativeWebCipherStreams(videoId, { ...options, preferContainer: prefer });
     if (stream) return stream;
+    // Never fall back to Piped / non-WEB clients for mp4 downloads (they always 403 at 1 MiB)
+    if (prefer === 'mp4') return null;
     return nativePipedStreamsFallback(videoId, options.customInstances, prefer);
   }
 

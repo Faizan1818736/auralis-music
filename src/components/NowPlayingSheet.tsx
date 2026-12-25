@@ -83,6 +83,29 @@ export function NowPlayingSheet() {
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubValue, setScrubValue] = useState(0);
 
+  // Double-tap ±10s seek indicator (left/right half of artwork area)
+  const [seekOverlay, setSeekOverlay] = useState<{
+    side: 'left' | 'right';
+    amount: number;
+    seq: number;
+  } | null>(null);
+  const seekHideTimerRef = useRef<number | null>(null);
+  const tapStartRef = useRef<{ x: number; y: number; time: number; moved: boolean } | null>(null);
+  const lastTouchTapAtRef = useRef(0);
+  const doubleTapStateRef = useRef<{
+    lastSide: 'left' | 'right' | null;
+    lastTapAt: number;
+    chainingSide: 'left' | 'right' | null;
+    accumulated: number;
+    pendingTarget: number | null;
+  }>({
+    lastSide: null,
+    lastTapAt: 0,
+    chainingSide: null,
+    accumulated: 0,
+    pendingTarget: null,
+  });
+
   // Zero-rerender direct DOM swipe-down gesture refs
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
@@ -118,6 +141,27 @@ export function NowPlayingSheet() {
       document.body.style.overflow = '';
     };
   }, [isNowPlayingOpen]);
+
+  useEffect(() => {
+    if (seekHideTimerRef.current !== null) {
+      window.clearTimeout(seekHideTimerRef.current);
+      seekHideTimerRef.current = null;
+    }
+    setSeekOverlay(null);
+    doubleTapStateRef.current = {
+      lastSide: null,
+      lastTapAt: 0,
+      chainingSide: null,
+      accumulated: 0,
+      pendingTarget: null,
+    };
+    return () => {
+      if (seekHideTimerRef.current !== null) {
+        window.clearTimeout(seekHideTimerRef.current);
+        seekHideTimerRef.current = null;
+      }
+    };
+  }, [currentTrack?.id, isNowPlayingOpen]);
 
   // Reset skipped sources & fetch synced lyrics per track
   useEffect(() => {
@@ -250,6 +294,103 @@ export function NowPlayingSheet() {
   const handleScrubCommit = (val: number) => {
     setIsScrubbing(false);
     seekTo(val);
+  };
+
+  const registerArtworkTap = (side: 'left' | 'right') => {
+    const now = Date.now();
+    const st = doubleTapStateRef.current;
+    const isChaining = st.chainingSide === side && now - st.lastTapAt <= 600;
+    const isDoubleTap = st.lastSide === side && now - st.lastTapAt <= 360;
+
+    if (!isChaining && !isDoubleTap) {
+      st.lastSide = side;
+      st.lastTapAt = now;
+      st.chainingSide = null;
+      return;
+    }
+
+    const delta = side === 'left' ? -10 : 10;
+    const baseTime =
+      isChaining && st.pendingTarget !== null ? st.pendingTarget : currentTime;
+    const maxDur = Math.max(duration || currentTrack.durationSec || 0, 0);
+    const nextTarget =
+      side === 'left'
+        ? Math.max(0, baseTime + delta)
+        : Math.min(maxDur > 0 ? maxDur : baseTime + delta, baseTime + delta);
+
+    const nextAmount = isChaining ? st.accumulated + 10 : 10;
+
+    st.lastSide = side;
+    st.lastTapAt = now;
+    st.chainingSide = side;
+    st.accumulated = nextAmount;
+    st.pendingTarget = nextTarget;
+
+    seekTo(nextTarget);
+    setSeekOverlay((prev) => ({
+      side,
+      amount: nextAmount,
+      seq: (prev?.seq || 0) + 1,
+    }));
+
+    if (seekHideTimerRef.current !== null) {
+      window.clearTimeout(seekHideTimerRef.current);
+    }
+    seekHideTimerRef.current = window.setTimeout(() => {
+      setSeekOverlay(null);
+      doubleTapStateRef.current.chainingSide = null;
+      doubleTapStateRef.current.accumulated = 0;
+      doubleTapStateRef.current.pendingTarget = null;
+      seekHideTimerRef.current = null;
+    }, 700);
+  };
+
+  const handleArtworkTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const touch = e.touches[0];
+    if (touch) {
+      tapStartRef.current = {
+        x: touch.clientX,
+        y: touch.clientY,
+        time: Date.now(),
+        moved: false,
+      };
+    }
+    handleHeaderTouchStart(e);
+  };
+
+  const handleArtworkTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = tapStartRef.current;
+    const touch = e.touches[0];
+    if (start && touch && !start.moved) {
+      if (Math.abs(touch.clientX - start.x) > 14 || Math.abs(touch.clientY - start.y) > 14) {
+        start.moved = true;
+      }
+    }
+    handleHeaderTouchMove(e);
+  };
+
+  const handleArtworkTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = tapStartRef.current;
+    tapStartRef.current = null;
+    handleHeaderTouchEnd();
+
+    if (!start || start.moved || Date.now() - start.time > 350) return;
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+
+    lastTouchTapAtRef.current = Date.now();
+    const side: 'left' | 'right' = touch.clientX < rect.left + rect.width / 2 ? 'left' : 'right';
+    registerArtworkTap(side);
+  };
+
+  const handleArtworkClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (Date.now() - lastTouchTapAtRef.current < 450) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const side: 'left' | 'right' = e.clientX < rect.left + rect.width / 2 ? 'left' : 'right';
+    registerArtworkTap(side);
   };
 
   const sourceBadge =
@@ -391,10 +532,11 @@ export function NowPlayingSheet() {
         <div className="flex-1 min-h-0 flex flex-col justify-center overflow-hidden">
           {mode === 'artwork' && (
             <div
-              className="flex items-center justify-center h-full py-1"
-              onTouchStart={handleHeaderTouchStart}
-              onTouchMove={handleHeaderTouchMove}
-              onTouchEnd={handleHeaderTouchEnd}
+              className="relative flex items-center justify-center h-full py-1 select-none"
+              onTouchStart={handleArtworkTouchStart}
+              onTouchMove={handleArtworkTouchMove}
+              onTouchEnd={handleArtworkTouchEnd}
+              onClick={handleArtworkClick}
             >
               <div
                 className="w-[min(72vw,34vh,290px)] aspect-square shrink-0 transition-transform duration-300"
@@ -414,6 +556,32 @@ export function NowPlayingSheet() {
                   className="w-full h-full rounded-[26px] border border-white/15"
                 />
               </div>
+
+              {/* YouTube-style Double-Tap ±10s Dark-Glass Ripple & Pill */}
+              {seekOverlay && (
+                <div
+                  key={`${seekOverlay.side}-${seekOverlay.seq}`}
+                  className={`pointer-events-none absolute inset-y-2 ${
+                    seekOverlay.side === 'left'
+                      ? 'left-0 right-1/2 rounded-r-[48px] rounded-l-3xl justify-start pl-4'
+                      : 'left-1/2 right-0 rounded-l-[48px] rounded-r-3xl justify-end pr-4'
+                  } flex items-center bg-black/35 animate-fade-in`}
+                >
+                  <div className="flex items-center gap-1 rounded-full bg-black/65 border border-white/18 px-3.5 py-2 text-[13.5px] font-extrabold text-white shadow-xl tabular-nums">
+                    {seekOverlay.side === 'left' ? (
+                      <>
+                        <span className="text-white/80">«</span>
+                        <span>{seekOverlay.amount}s</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>{seekOverlay.amount}s</span>
+                        <span className="text-white/80">»</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
