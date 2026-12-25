@@ -1,0 +1,316 @@
+import type { ExtractedPalette, Track } from '../types/music';
+
+export type LightingMood = 'sad' | 'romantic' | 'hype';
+
+export type RgbTuple = [number, number, number];
+
+export interface ArtworkColors {
+  primary: RgbTuple;
+  secondary: RgbTuple;
+  shadow: RgbTuple;
+}
+
+export interface MoodPalette {
+  mood: LightingMood;
+  c1: RgbTuple;
+  c2: RgbTuple;
+  c3: RgbTuple;
+  baseBrightness: number;
+  breathPeriodSec: number;
+  beatGain: number;
+}
+
+const SAD_RE =
+  /\b(sad|heartbreak|broken|alone|lonely|cry|tears|dard|tanhai|judai|bewafa|alvida|khamoshi|yaad|miss\s+you|goodbye|hurt|pain|regret|grief|sorrow|melanchol|slowed|reverb|empty|numb|goodbye|farewell|lost|raining|rain\s+song|dark)\b/i;
+
+const ROMANTIC_RE =
+  /\b(love|romantic|ishq|pyaar|pyar|mohabbat|dil|sanam|jaan|acoustic|unplugged|lo-?fi|chill|soft|lullaby|midnight|sunset|warm|velvet|gentle|ballad|dreamy|serenade|moonlight|whisper|tender|intimate|guitar|piano|mehboob|saath|tum|khwab)\b/i;
+
+const HYPE_RE =
+  /\b(party|dance|club|remix|dj|phonk|bass|drop|edm|trap|workout|gym|hype|banger|anthem|nach|beat|electro|techno|house|rave|drill|rap|hip\s*hop|fast|sped\s*up|turbo|energy|lit|fire|crazy|rock|metal)\b/i;
+
+const artworkColorCache = new Map<string, ArtworkColors>();
+
+export function parseRgbString(rgbStr: string | undefined, fallback: RgbTuple): RgbTuple {
+  if (!rgbStr) return fallback;
+  const parts = rgbStr.split(',').map((n) => Math.max(0, Math.min(255, Math.round(Number(n.trim())))));
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return fallback;
+  return [parts[0], parts[1], parts[2]];
+}
+
+export function mixRgb(a: RgbTuple, b: RgbTuple, t: number): RgbTuple {
+  const k = Math.max(0, Math.min(1, t));
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * k),
+    Math.round(a[1] + (b[1] - a[1]) * k),
+    Math.round(a[2] + (b[2] - a[2]) * k),
+  ];
+}
+
+export function rgbToCss(c: RgbTuple): string {
+  return `${c[0]}, ${c[1]}, ${c[2]}`;
+}
+
+function rgbSaturation(c: RgbTuple): number {
+  const max = Math.max(c[0], c[1], c[2]) / 255;
+  const min = Math.min(c[0], c[1], c[2]) / 255;
+  if (max <= 0) return 0;
+  return (max - min) / max;
+}
+
+function boostSaturation(c: RgbTuple, amount = 0.25): RgbTuple {
+  const lum = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
+  return [
+    Math.max(0, Math.min(255, Math.round(lum + (c[0] - lum) * (1 + amount)))),
+    Math.max(0, Math.min(255, Math.round(lum + (c[1] - lum) * (1 + amount)))),
+    Math.max(0, Math.min(255, Math.round(lum + (c[2] - lum) * (1 + amount)))),
+  ];
+}
+
+function fallbackColorsFromPalette(palette: ExtractedPalette): ArtworkColors {
+  const primary = parseRgbString(palette.primaryRgb, [94, 181, 255]);
+  const secondary = parseRgbString(palette.secondaryRgb, [46, 214, 161]);
+  const shadow = mixRgb(parseRgbString(palette.tertiaryRgb, [24, 34, 68]), [12, 16, 30], 0.55);
+  return { primary, secondary, shadow };
+}
+
+/**
+ * Extracts 3 colors (primary, secondary, shadow tone) from artwork via a tiny 24x24 canvas.
+ * Cached per track ID; cleanly falls back to the active Auralis theme palette on CORS errors.
+ */
+export async function extractArtworkMoodColors(
+  trackId: string,
+  artworkUrl: string | undefined,
+  fallbackPalette: ExtractedPalette,
+): Promise<ArtworkColors> {
+  if (trackId && artworkColorCache.has(trackId)) {
+    return artworkColorCache.get(trackId)!;
+  }
+  const fallback = fallbackColorsFromPalette(fallbackPalette);
+  if (!artworkUrl) return fallback;
+
+  return new Promise<ArtworkColors>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.decoding = 'async';
+
+    let done = false;
+    const finish = (colors: ArtworkColors) => {
+      if (done) return;
+      done = true;
+      if (trackId) {
+        if (artworkColorCache.size > 80) {
+          const oldest = artworkColorCache.keys().next().value;
+          if (oldest) artworkColorCache.delete(oldest);
+        }
+        artworkColorCache.set(trackId, colors);
+      }
+      resolve(colors);
+    };
+
+    const timer = window.setTimeout(() => finish(fallback), 2500);
+
+    img.onload = () => {
+      window.clearTimeout(timer);
+      try {
+        const size = 24;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          finish(fallback);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, size, size);
+        const { data } = ctx.getImageData(0, 0, size, size);
+
+        // Simple 6-bucket hue/lum selection for dominant vibrant + secondary + shadow tone
+        const buckets = new Map<number, { r: number; g: number; b: number; w: number; n: number }>();
+        let darkR = 0;
+        let darkG = 0;
+        let darkB = 0;
+        let darkN = 0;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const a = data[i + 3];
+          if (a < 180) continue;
+          const lum = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
+
+          if (lum < 0.28) {
+            darkR += r;
+            darkG += g;
+            darkB += b;
+            darkN += 1;
+            continue;
+          }
+          if (lum > 0.92) continue;
+
+          const sat = rgbSaturation([r, g, b]);
+          const qKey = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+          const weight = 0.35 + sat * 1.65;
+          const cur = buckets.get(qKey);
+          if (cur) {
+            cur.r += r * weight;
+            cur.g += g * weight;
+            cur.b += b * weight;
+            cur.w += weight;
+            cur.n += 1;
+          } else {
+            buckets.set(qKey, { r: r * weight, g: g * weight, b: b * weight, w: weight, n: 1 });
+          }
+        }
+
+        const ranked = Array.from(buckets.values())
+          .sort((a, b) => b.w - a.w)
+          .map((e) => [
+            Math.round(e.r / e.w),
+            Math.round(e.g / e.w),
+            Math.round(e.b / e.w),
+          ] as RgbTuple);
+
+        const primary = ranked[0] ? boostSaturation(ranked[0], 0.18) : fallback.primary;
+        let secondary = ranked[1] ? boostSaturation(ranked[1], 0.15) : fallback.secondary;
+        // Ensure secondary is visibly distinct from primary
+        if (
+          Math.abs(secondary[0] - primary[0]) +
+            Math.abs(secondary[1] - primary[1]) +
+            Math.abs(secondary[2] - primary[2]) <
+          65
+        ) {
+          secondary = ranked[2] || mixRgb(primary, fallback.secondary, 0.55);
+        }
+
+        const shadow: RgbTuple =
+          darkN > 0
+            ? [Math.round(darkR / darkN), Math.round(darkG / darkN), Math.round(darkB / darkN)]
+            : mixRgb(primary, [10, 14, 28], 0.72);
+
+        finish({ primary, secondary, shadow });
+      } catch {
+        // CORS taint or decode error -> clean fallback
+        finish(fallback);
+      }
+    };
+
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      finish(fallback);
+    };
+
+    img.src = artworkUrl;
+  });
+}
+
+/**
+ * Computes static metadata mood bias from title/artist/album/lyrics text.
+ * Returns normalized prior weights in `[-1, 1]`.
+ */
+export function detectMetadataMood(track: Track | null, lyricsHint?: string): LightingMood {
+  if (!track) return 'romantic';
+  const haystack = `${track.title || ''} ${track.artist || ''} ${track.album || ''} ${(lyricsHint || '').slice(0, 260)}`;
+
+  let sadScore = SAD_RE.test(haystack) ? 2 : 0;
+  let romScore = ROMANTIC_RE.test(haystack) ? 2 : 0;
+  let hypeScore = HYPE_RE.test(haystack) ? 2 : 0;
+
+  // Extra gentle cues
+  if (/arijit|atif|jubin|darshan|jagjit|shreya/i.test(track.artist || '')) {
+    romScore += 1;
+  }
+  if (/slowed|reverb|sad|hurt/i.test(track.title || '')) {
+    sadScore += 2;
+  }
+  if (/phonk|remix|dj|club|workout/i.test(track.title || '')) {
+    hypeScore += 2;
+  }
+
+  if (sadScore > romScore && sadScore >= hypeScore) return 'sad';
+  if (hypeScore > romScore && hypeScore > sadScore) return 'hype';
+  if (romScore > 0) return 'romantic';
+  return 'romantic';
+}
+
+/**
+ * Classifies live lighting mood by blending metadata prior with native audio `calmness`,
+ * `energy`, and `beat` density.
+ */
+export function classifyLiveMood(
+  metaMood: LightingMood,
+  calmness: number,
+  energy: number,
+  beat: number,
+  hasLiveSignal: boolean,
+): LightingMood {
+  if (!hasLiveSignal) return metaMood;
+
+  let sad = metaMood === 'sad' ? 0.42 : 0.08;
+  let romantic = metaMood === 'romantic' ? 0.38 : 0.14;
+  let hype = metaMood === 'hype' ? 0.42 : 0.08;
+
+  // Calm / quiet / slow passages strongly push toward `sad`
+  if (calmness > 0.62 && energy < 0.38) {
+    sad += 0.55 * (calmness - 0.5);
+  } else if (calmness > 0.48) {
+    romantic += 0.32;
+  }
+
+  // Energetic, beat-dense passages push toward `hype`
+  if (energy > 0.55 || (calmness < 0.38 && beat > 0.3)) {
+    hype += 0.55 * Math.max(energy - 0.4, 0.25);
+  }
+
+  // Balanced warm passages favor `romantic`
+  if (calmness >= 0.35 && calmness <= 0.68 && energy >= 0.24 && energy <= 0.62) {
+    romantic += 0.26;
+  }
+
+  if (sad >= romantic && sad >= hype) return 'sad';
+  if (hype >= romantic && hype > sad) return 'hype';
+  return 'romantic';
+}
+
+/**
+ * Generates mood-specific target RGB triples & motion profile from extracted artwork colors.
+ */
+export function buildMoodPalette(mood: LightingMood, art: ArtworkColors): MoodPalette {
+  if (mood === 'sad') {
+    // Deep, muted midnight/indigo/slate blended softly with the artwork's shadow tone
+    return {
+      mood: 'sad',
+      c1: mixRgb([28, 44, 92], art.shadow, 0.42),
+      c2: mixRgb([44, 52, 86], mixRgb(art.primary, [18, 26, 48], 0.65), 0.38),
+      c3: mixRgb([18, 24, 54], art.shadow, 0.55),
+      baseBrightness: 0.42, // 0.30..0.55 calm melancholic range
+      breathPeriodSec: 7.2, // slow 6-8s breathing
+      beatGain: 0.12, // zero harsh flashes
+    };
+  }
+
+  if (mood === 'hype') {
+    // Vibrant album-art colors with snappy beat response
+    return {
+      mood: 'hype',
+      c1: boostSaturation(art.primary, 0.35),
+      c2: boostSaturation(art.secondary, 0.32),
+      c3: boostSaturation(mixRgb(art.primary, art.secondary, 0.5), 0.28),
+      baseBrightness: 0.85,
+      breathPeriodSec: 3.4,
+      beatGain: 1.0,
+    };
+  }
+
+  // Romantic / Acoustic / Lo-Fi: warm copper, amber, rose & velvet tones blended with artwork
+  return {
+    mood: 'romantic',
+    c1: mixRgb([196, 118, 92], art.primary, 0.42), // copper / rose
+    c2: mixRgb([214, 152, 96], art.secondary, 0.38), // warm amber
+    c3: mixRgb([118, 52, 82], art.shadow, 0.45), // velvet dusk
+    baseBrightness: 0.62,
+    breathPeriodSec: 5.4,
+    beatGain: 0.42,
+  };
+}

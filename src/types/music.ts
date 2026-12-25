@@ -19,6 +19,8 @@ export type AppStyleId = 'auralis_special' | 'youtube_music' | 'spotify' | 'viny
 
 export type GlassMode = 'crystal' | 'frosted' | 'oled-solid';
 
+export type ReactiveLightsMode = 'off' | 'subtle' | 'vibrant';
+
 export type RepeatMode = 'off' | 'all' | 'one';
 
 export type AppTab = 'home' | 'search' | 'library' | 'settings';

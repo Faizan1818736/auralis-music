@@ -49,6 +49,7 @@ import { useBackHandler } from '../utils/backNavigation';
 import { formatTime } from '../utils/format';
 import { TrackArtwork } from './TrackArtwork';
 import { StemMixerPanel } from './StemMixerPanel';
+import { ReactiveAuraLayer } from './ReactiveAuraLayer';
 
 type SheetMode = 'artwork' | 'lyrics' | 'queue' | 'stems';
 
@@ -94,7 +95,7 @@ export function NowPlayingSheet() {
     openActionSheet,
     showToast,
   } = useLibrary();
-  const { adaptivePalette, appStyle } = useTheme();
+  const { adaptivePalette, appStyle, reactiveLightsMode } = useTheme();
 
   const [mode, setMode] = useState<SheetMode>('artwork');
   const [lyrics, setLyrics] = useState<LyricsData | null>(null);
@@ -539,6 +540,22 @@ export function NowPlayingSheet() {
           </>
         )}
       </div>
+
+      {/* Live Beat & Mood Reactive Aura (strictly null / 0 overhead when mode === 'off') */}
+      {reactiveLightsMode !== 'off' && (
+        <ReactiveAuraLayer
+          mode={reactiveLightsMode}
+          appStyle={appStyle}
+          track={currentTrack}
+          lyricsHint={
+            lyrics?.plainText ||
+            (lyrics?.synced ? lyrics.lines.slice(0, 6).map((l) => l.text).join(' ') : undefined)
+          }
+          isPlaying={isPlaying}
+          isVisible={isNowPlayingOpen}
+          adaptivePalette={adaptivePalette}
+        />
+      )}
 
       {/* Floating Error Pill (top-14, z-50, never overlaps title/controls) */}
       {playbackError && (
@@ -1196,23 +1213,29 @@ export function NowPlayingSheet() {
           </div>
 
           {/* Transport Controls */}
-          <div className="flex items-center justify-between px-1">
+          <div className="relative z-10 flex items-center justify-between px-1">
             <button
               type="button"
               onClick={toggleShuffle}
-              aria-label="Toggle shuffle"
-              className={`p-2.5 rounded-full active:scale-90 transition-transform transition-colors ${
-                shuffle ? 'text-[var(--accent-primary)] bg-white/10' : 'text-white/60 hover:text-white'
+              aria-label={shuffle ? 'Disable shuffle' : 'Enable shuffle'}
+              aria-pressed={shuffle}
+              className={`relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full active:scale-90 transition-all ${
+                shuffle
+                  ? 'text-[var(--accent-primary)] bg-[rgba(var(--accent-rgb),0.16)]'
+                  : 'text-white/55 hover:text-white'
               }`}
             >
               <Shuffle className="w-5 h-5" />
+              {shuffle && (
+                <span className="absolute bottom-1.5 w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)]" />
+              )}
             </button>
 
             <button
               type="button"
               onClick={playPrevTrack}
               aria-label="Previous track"
-              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors"
+              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition-all"
             >
               <SkipBack className="w-7 h-7" fill="currentColor" />
             </button>
@@ -1246,7 +1269,7 @@ export function NowPlayingSheet() {
               type="button"
               onClick={playNextTrack}
               aria-label="Next track"
-              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors"
+              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition-all"
             >
               <SkipForward className="w-7 h-7" fill="currentColor" />
             </button>
@@ -1255,16 +1278,29 @@ export function NowPlayingSheet() {
               type="button"
               onClick={cycleRepeat}
               aria-label={`Repeat mode: ${repeat}`}
-              className={`p-2.5 rounded-full active:scale-90 transition-transform transition-colors ${
-                repeat !== 'off'
-                  ? 'text-[var(--accent-primary)] bg-white/10'
-                  : 'text-white/60 hover:text-white'
+              aria-pressed={repeat !== 'off'}
+              className={`relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full active:scale-90 transition-all ${
+                repeat === 'one'
+                  ? 'text-[var(--accent-primary)] bg-[rgba(var(--accent-rgb),0.22)] ring-1 ring-[var(--accent-primary)]/45'
+                  : repeat === 'all'
+                    ? 'text-[var(--accent-primary)] bg-[rgba(var(--accent-rgb),0.16)]'
+                    : 'text-white/55 hover:text-white'
               }`}
             >
               {repeat === 'one' ? (
-                <Repeat1 className="w-5 h-5" />
+                <>
+                  <Repeat1 className="w-5 h-5" />
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-0.5 rounded-full bg-[var(--accent-primary)] text-[9px] font-black text-[#06090f] flex items-center justify-center leading-none">
+                    1
+                  </span>
+                </>
               ) : (
-                <Repeat className="w-5 h-5" />
+                <>
+                  <Repeat className="w-5 h-5" />
+                  {repeat === 'all' && (
+                    <span className="absolute bottom-1.5 w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)]" />
+                  )}
+                </>
               )}
             </button>
           </div>

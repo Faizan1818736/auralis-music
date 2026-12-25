@@ -150,6 +150,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(t);
   }, [playbackError]);
 
+  const queueRef = useRef<Track[]>(queue);
+  const currentIndexRef = useRef<number>(currentIndex);
+  const shuffleRef = useRef<boolean>(shuffle);
+  const repeatModeRef = useRef<RepeatMode>(repeat);
+  const originalQueueRef = useRef<Track[] | null>(null);
+
+  queueRef.current = queue;
+  currentIndexRef.current = currentIndex;
+  shuffleRef.current = shuffle;
+  repeatModeRef.current = repeat;
+
   const stateRef = useRef({
     queue,
     currentIndex,
@@ -648,25 +659,50 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [loadIntoEngine, revokeActiveBlobUrl, showToast, triggerSmartReplace],
   );
 
+  const fisherYatesShuffle = useCallback((items: Track[]): Track[] => {
+    const arr = [...items];
+    for (let i = arr.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  }, []);
+
   const playTrack = useCallback(
     async (track: Track, contextQueue?: Track[]) => {
       const isPlaylistQueue = Boolean(contextQueue && contextQueue.length > 0);
       if (isPlaylistQueue && contextQueue) {
         const cleanQueue = dedupeTracks(contextQueue);
-        const idx = cleanQueue.findIndex((t) => t.id === track.id);
-        if (idx !== -1) {
-          setQueue(cleanQueue);
-          setCurrentIndex(idx);
+        const existingIdx = cleanQueue.findIndex((t) => t.id === track.id);
+        const ordered =
+          existingIdx !== -1 ? cleanQueue : dedupeTracks([track, ...cleanQueue]);
+        const targetIdx = ordered.findIndex((t) => t.id === track.id);
+        const safeIdx = targetIdx >= 0 ? targetIdx : 0;
+
+        originalQueueRef.current = ordered;
+        if (shuffleRef.current && ordered.length > 2) {
+          const current = ordered[safeIdx];
+          const rest = ordered.filter((_, i) => i !== safeIdx);
+          const shuffledQueue = [current, ...fisherYatesShuffle(rest)];
+          queueRef.current = shuffledQueue;
+          currentIndexRef.current = 0;
+          setQueue(shuffledQueue);
+          setCurrentIndex(0);
         } else {
-          const merged = dedupeTracks([track, ...cleanQueue]);
-          const mergedIdx = merged.findIndex((t) => t.id === track.id);
-          setQueue(merged);
-          setCurrentIndex(mergedIdx >= 0 ? mergedIdx : 0);
+          queueRef.current = ordered;
+          currentIndexRef.current = safeIdx;
+          setQueue(ordered);
+          setCurrentIndex(safeIdx);
         }
       } else {
         // Single-track play (Search, Speed Dial, Home shelf cards):
         // clear stale UP NEXT immediately so old search/queue items never linger
         fetchingRelatedForRef.current = '';
+        originalQueueRef.current = [track];
+        queueRef.current = [track];
+        currentIndexRef.current = 0;
         setQueue([track]);
         setCurrentIndex(0);
       }
@@ -688,10 +724,20 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             if (related.length === 0) return;
             // Ignore stale radio responses if the user switched to another track
             if (stateRef.current.currentTrack?.id !== track.id) return;
+            const prepared = shuffleRef.current ? fisherYatesShuffle(related) : related;
             setQueue((prev) => {
               // Preserve current track + anything manually added via Play Next / Add to Queue
-              const fresh = filterOutExistingTracks(related, prev);
-              return fresh.length > 0 ? [...prev, ...fresh] : prev;
+              const fresh = filterOutExistingTracks(prepared, prev);
+              if (fresh.length === 0) return prev;
+              const nextQ = [...prev, ...fresh];
+              queueRef.current = nextQ;
+              if (originalQueueRef.current) {
+                const origFresh = filterOutExistingTracks(related, originalQueueRef.current);
+                if (origFresh.length > 0) {
+                  originalQueueRef.current = [...originalQueueRef.current, ...origFresh];
+                }
+              }
+              return nextQ;
             });
           })
           .catch(() => {});
@@ -699,7 +745,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
       await startStream(track, true);
     },
-    [recordRecentPlay, startStream],
+    [fisherYatesShuffle, recordRecentPlay, startStream],
   );
 
   const playSingleWithRadio = useCallback(
@@ -720,9 +766,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const playIndex = useCallback(
     async (idx: number) => {
-      const { queue: q } = stateRef.current;
+      const q = queueRef.current;
       if (idx < 0 || idx >= q.length) return;
       const target = q[idx];
+      currentIndexRef.current = idx;
       setCurrentIndex(idx);
       setCurrentTrack(target);
       recordRecentPlay(target);
@@ -732,24 +779,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   );
 
   const playNextTrack = useCallback(() => {
-    const { queue: q, currentIndex: idx, shuffle: isShuffle, repeat: rep } = stateRef.current;
+    const q = queueRef.current;
+    const idx = currentIndexRef.current;
+    const rep = repeatModeRef.current;
     if (q.length === 0) return;
 
-    if (isShuffle && q.length > 1) {
-      let nextIdx = idx;
-      let guard = 0;
-      while (nextIdx === idx && guard < 12) {
-        nextIdx = Math.floor(Math.random() * q.length);
-        guard += 1;
-      }
-      playIndex(nextIdx);
-      return;
-    }
-
+    // Because upcoming tracks after currentIndex are already Fisher-Yates shuffled when Shuffle is ON,
+    // advancing to idx + 1 always plays the exact next track shown at the top of UP NEXT.
     if (idx + 1 < q.length) {
       playIndex(idx + 1);
     } else if (rep === 'all') {
       playIndex(0);
+    } else if (rep === 'one' && q[idx]) {
+      playIndex(idx);
     } else {
       if (activeEngineRef.current === 'native') {
         NativeAudio.pause().catch(() => {});
@@ -761,21 +803,42 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [playIndex]);
 
   const handleTrackEnded = useCallback(() => {
-    if (stateRef.current.repeat === 'one') {
+    const rep = repeatModeRef.current;
+    if (rep === 'one') {
+      nativeTimeRef.current = 0;
+      setCurrentTime(0);
+      setIsPlaying(true);
       if (activeEngineRef.current === 'native') {
         NativeAudio.seek({ positionSec: 0 })
           .then(() => NativeAudio.play())
-          .catch(() => {});
-        nativeTimeRef.current = 0;
-        setCurrentTime(0);
+          .catch(() => {
+            const active = stateRef.current.currentTrack;
+            if (active) void startStream(active, false);
+          });
       } else if (audioRef.current) {
         audioRef.current.currentTime = 0;
-        audioRef.current.play().catch(() => {});
+        audioRef.current.play().catch(() => {
+          const active = stateRef.current.currentTrack;
+          if (active) void startStream(active, false);
+        });
       }
       return;
     }
-    playNextTrack();
-  }, [playNextTrack]);
+    const q = queueRef.current;
+    const idx = currentIndexRef.current;
+    if (idx + 1 < q.length) {
+      playIndex(idx + 1);
+    } else if (rep === 'all' && q.length > 0) {
+      playIndex(0);
+    } else {
+      if (activeEngineRef.current === 'native') {
+        NativeAudio.pause().catch(() => {});
+      } else {
+        audioRef.current?.pause();
+      }
+      setIsPlaying(false);
+    }
+  }, [playIndex, startStream]);
   handleTrackEndedRef.current = handleTrackEnded;
 
   const seekTo = useCallback(
@@ -804,7 +867,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       seekTo(0);
       return;
     }
-    const { queue: q, currentIndex: idx, repeat: rep } = stateRef.current;
+    const q = queueRef.current;
+    const idx = currentIndexRef.current;
+    const rep = repeatModeRef.current;
     if (q.length === 0) return;
     if (idx > 0) {
       playIndex(idx - 1);
@@ -1135,10 +1200,67 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setVolumeState(Math.max(0, Math.min(1, vol)));
   }, []);
 
-  const toggleShuffle = useCallback(() => setShuffle((s) => !s), []);
+  const toggleShuffle = useCallback(() => {
+    triggerHaptic('light');
+    const nextShuffle = !shuffleRef.current;
+    shuffleRef.current = nextShuffle;
+    setShuffle(nextShuffle);
+
+    const curQueue = queueRef.current;
+    const curIdx = currentIndexRef.current;
+    const curTrack = stateRef.current.currentTrack;
+
+    if (nextShuffle) {
+      // Save unshuffled queue before shuffling upcoming tracks
+      originalQueueRef.current = [...curQueue];
+      if (curIdx >= 0 && curIdx < curQueue.length - 1) {
+        const head = curQueue.slice(0, curIdx + 1);
+        const upcoming = curQueue.slice(curIdx + 1);
+        const shuffledQueue = [...head, ...fisherYatesShuffle(upcoming)];
+        queueRef.current = shuffledQueue;
+        setQueue(shuffledQueue);
+      }
+      showToast('Shuffle on');
+    } else {
+      // Restore saved original order around the currently playing track without interrupting playback
+      const saved = originalQueueRef.current;
+      if (saved && saved.length > 0) {
+        const extras = curQueue.filter((t) => !saved.some((s) => s.id === t.id));
+        const restored = extras.length > 0 ? [...saved, ...extras] : [...saved];
+        const newIdx = curTrack
+          ? restored.findIndex((t) => t.id === curTrack.id)
+          : curIdx;
+        if (newIdx >= 0) {
+          currentIndexRef.current = newIdx;
+          setCurrentIndex(newIdx);
+        }
+        queueRef.current = restored;
+        setQueue(restored);
+      }
+      originalQueueRef.current = null;
+      showToast('Shuffle off');
+    }
+  }, [fisherYatesShuffle, showToast]);
+
   const cycleRepeat = useCallback(() => {
-    setRepeat((prev) => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'));
-  }, []);
+    triggerHaptic('light');
+    const prev = repeatModeRef.current;
+    const next: RepeatMode = prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off';
+    repeatModeRef.current = next;
+    setRepeat(next);
+    if (Capacitor.isNativePlatform()) {
+      NativeAudio.setRepeatMode({ mode: next }).catch(() => {});
+    }
+    showToast(
+      next === 'one' ? 'Repeat: One' : next === 'all' ? 'Repeat: All' : 'Repeat: Off',
+    );
+  }, [showToast]);
+
+  // Keep native ExoPlayer repeatMode aligned when switching tracks or initial mount
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    NativeAudio.setRepeatMode({ mode: repeat }).catch(() => {});
+  }, [repeat]);
 
   const addPlayNext = useCallback(
     (track: Track) => {
@@ -1153,7 +1275,18 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const insertAt = curIdx >= 0 ? curIdx + 1 : 0;
         const next = [...filtered];
         next.splice(insertAt, 0, track);
-        if (curIdx >= 0) setCurrentIndex(curIdx);
+        queueRef.current = next;
+        if (curIdx >= 0) {
+          currentIndexRef.current = curIdx;
+          setCurrentIndex(curIdx);
+        }
+        if (originalQueueRef.current) {
+          const origFiltered = originalQueueRef.current.filter((t) => t.id !== track.id);
+          const origCurIdx = curId ? origFiltered.findIndex((t) => t.id === curId) : -1;
+          const origNext = [...origFiltered];
+          origNext.splice(origCurIdx >= 0 ? origCurIdx + 1 : 0, 0, track);
+          originalQueueRef.current = origNext;
+        }
         return next;
       });
       showToast(`Playing next: ${track.title}`);
@@ -1164,7 +1297,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const promoteToPlayNext = useCallback(
     (index: number) => {
-      const { queue: q, currentIndex: ci } = stateRef.current;
+      const q = queueRef.current;
+      const ci = currentIndexRef.current;
       const target = q[index];
       if (!target || index <= ci) return;
       if (index === ci + 1) {
@@ -1180,7 +1314,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const newCurIdx = curId ? next.findIndex((t) => t.id === curId) : ci;
         const insertAt = newCurIdx >= 0 ? newCurIdx + 1 : 0;
         next.splice(insertAt, 0, item);
-        if (newCurIdx >= 0) setCurrentIndex(newCurIdx);
+        queueRef.current = next;
+        if (newCurIdx >= 0) {
+          currentIndexRef.current = newCurIdx;
+          setCurrentIndex(newCurIdx);
+        }
         return next;
       });
       showToast(`Playing next: ${target.title}`);
@@ -1196,8 +1334,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           showToast('Already in queue');
           return prev;
         }
+        const next = [...prev, track];
+        queueRef.current = next;
+        if (originalQueueRef.current && !originalQueueRef.current.some((t) => t.id === track.id)) {
+          originalQueueRef.current = [...originalQueueRef.current, track];
+        }
         showToast('Added to queue');
-        return [...prev, track];
+        return next;
       });
     },
     [showToast],
@@ -1206,8 +1349,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const removeFromQueue = useCallback((index: number) => {
     setQueue((prev) => {
       if (index < 0 || index >= prev.length) return prev;
+      const removed = prev[index];
       const next = prev.filter((_, i) => i !== index);
-      setCurrentIndex((ci) => (index < ci ? ci - 1 : index === ci ? Math.min(ci, next.length - 1) : ci));
+      queueRef.current = next;
+      const ci = currentIndexRef.current;
+      const nextCi = index < ci ? ci - 1 : index === ci ? Math.min(ci, next.length - 1) : ci;
+      currentIndexRef.current = nextCi;
+      setCurrentIndex(nextCi);
+      if (originalQueueRef.current && removed) {
+        originalQueueRef.current = originalQueueRef.current.filter((t) => t.id !== removed.id);
+      }
       return next;
     });
   }, []);
@@ -1226,10 +1377,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       const next = [...prev];
       const [moved] = next.splice(fromIndex, 1);
       next.splice(toIndex, 0, moved);
+      queueRef.current = next;
       const curTrackId = stateRef.current.currentTrack?.id;
       if (curTrackId) {
         const newIdx = next.findIndex((t) => t.id === curTrackId);
-        if (newIdx !== -1) setCurrentIndex(newIdx);
+        if (newIdx !== -1) {
+          currentIndexRef.current = newIdx;
+          setCurrentIndex(newIdx);
+        }
       }
       return next;
     });
@@ -1237,9 +1392,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const clearUpcoming = useCallback(() => {
     setQueue((prev) => {
-      const idx = stateRef.current.currentIndex;
-      if (idx < 0 || idx >= prev.length) return [];
-      return prev.slice(0, idx + 1);
+      const idx = currentIndexRef.current;
+      const next = idx < 0 || idx >= prev.length ? [] : prev.slice(0, idx + 1);
+      queueRef.current = next;
+      if (originalQueueRef.current) {
+        originalQueueRef.current = [...next];
+      }
+      return next;
     });
     showToast('Cleared Up Next queue');
   }, [showToast]);

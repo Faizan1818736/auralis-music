@@ -57,6 +57,15 @@ export interface NativeAudioErrorEvent {
   message: string;
 }
 
+export interface AudioVisualizerFrameEvent {
+  bass: number;
+  mid: number;
+  energy: number;
+  beat: number;
+  calmness: number;
+  timestampMs?: number;
+}
+
 export interface EqualizerBand {
   index: number;
   centerHz: number;
@@ -88,6 +97,8 @@ export interface NativeAudioPluginInterface {
   stop(): Promise<{ stopped: boolean }>;
   seek(options: { positionSec: number }): Promise<{ currentTime: number }>;
   setVolume(options: { volume: number }): Promise<{ volume: number }>;
+  setRepeatMode(options: { mode: 'off' | 'all' | 'one' }): Promise<{ mode: string }>;
+  setVisualizerActive(options: { active: boolean }): Promise<{ active: boolean }>;
   getState(): Promise<NativeAudioStateEvent>;
   getEqualizerState(): Promise<EqualizerState>;
   setEqualizerEnabled(options: { enabled: boolean }): Promise<EqualizerState>;
@@ -109,6 +120,10 @@ export interface NativeAudioPluginInterface {
   addListener(
     eventName: 'error',
     listenerFunc: (data: NativeAudioErrorEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'audioVisualizerFrame',
+    listenerFunc: (data: AudioVisualizerFrameEvent) => void,
   ): Promise<PluginListenerHandle>;
 }
 

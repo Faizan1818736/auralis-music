@@ -30,7 +30,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { AuralisLogo } from '../components/AuralisLogo';
-import type { AudioQuality, GlassMode, SourceMode } from '../types/music';
+import type { AudioQuality, GlassMode, ReactiveLightsMode, SourceMode } from '../types/music';
 import { APP_STYLE_OPTIONS, THEME_OPTIONS, useTheme } from '../context/ThemeContext';
 import { useLibrary } from '../context/LibraryContext';
 import { triggerHaptic } from '../utils/haptics';
@@ -79,6 +79,12 @@ const GLASS_OPTIONS: { id: GlassMode; label: string; desc: string }[] = [
   { id: 'crystal', label: 'Crystal', desc: 'Ultra translucent' },
   { id: 'frosted', label: 'Frosted', desc: 'iPhone default' },
   { id: 'oled-solid', label: 'Solid OLED', desc: 'Max contrast' },
+];
+
+const REACTIVE_LIGHTS_OPTIONS: { id: ReactiveLightsMode; label: string; desc: string }[] = [
+  { id: 'off', label: 'Off', desc: '0% overhead' },
+  { id: 'subtle', label: 'Subtle', desc: 'Gentle glow' },
+  { id: 'vibrant', label: 'Vibrant', desc: 'Full beat aura' },
 ];
 
 const QUALITY_OPTIONS: { id: AudioQuality; label: string; desc: string }[] = [
@@ -178,6 +184,8 @@ export function SettingsScreen() {
     setGlassMode,
     glassBlurPx,
     setGlassBlurPx,
+    reactiveLightsMode,
+    setReactiveLightsMode,
   } = useTheme();
   const { settings, updateSettings, showToast, openEq, downloads, totalDownloadBytes } =
     useLibrary();
@@ -630,6 +638,49 @@ export function SettingsScreen() {
               );
             })}
           </div>
+        </div>
+
+        {/* Reactive Player Lights (default OFF -> 0% CPU overhead) */}
+        <div className="space-y-2.5 pt-3 border-t border-white/10">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[var(--accent-primary)]" />
+              <h3 className="text-[13.5px] font-bold text-white">Reactive Player Lights</h3>
+            </div>
+            <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-white/75">
+              {reactiveLightsMode}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {REACTIVE_LIGHTS_OPTIONS.map((opt) => {
+              const active = reactiveLightsMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  id={`reactive-lights-${opt.id}`}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setReactiveLightsMode(opt.id);
+                    showToast(`Reactive Player Lights: ${opt.label}`);
+                  }}
+                  className={`rounded-2xl py-2.5 px-2 min-h-[54px] text-center transition-colors transition-transform active:scale-95 border ${
+                    active
+                      ? 'bg-accent border-transparent shadow-md'
+                      : 'bg-white/[0.05] border-white/10 text-white/85 hover:bg-white/10'
+                  }`}
+                >
+                  <p className="text-[13px] font-bold leading-tight">{opt.label}</p>
+                  <p className={`text-[10.5px] mt-0.5 ${active ? 'opacity-85' : 'text-white/65'}`}>
+                    {opt.desc}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-white/55 leading-snug">
+            Live beat & mood lighting in Now Playing via read-only Media3 audio tap (no mic permission).
+          </p>
         </div>
 
         {/* Color Theme */}

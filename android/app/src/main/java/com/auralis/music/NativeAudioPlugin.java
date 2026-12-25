@@ -9,17 +9,23 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import androidx.media3.exoplayer.audio.TeeAudioProcessor;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
 import com.getcapacitor.JSArray;
@@ -55,7 +61,13 @@ public class NativeAudioPlugin extends Plugin {
     private ExoPlayer player;
     private String currentUrl = "";
     private float currentVolume = 1.0f;
+    private int currentRepeatMode = Player.REPEAT_MODE_OFF;
     private boolean isTickerRunning = false;
+
+    // Non-blocking read-only Media3 audio tap for reactive beat/mood lighting (default OFF)
+    private AuralisAudioAnalyzerSink analyzerSink;
+    private volatile boolean jsVisualizerRequested = false;
+    private volatile boolean appInForeground = true;
 
     // Android built-in Equalizer & BassBoost attached to ExoPlayer's audioSessionId
     private Equalizer equalizer;
@@ -366,6 +378,28 @@ public class NativeAudioPlugin extends Plugin {
         notifyListeners("stateChange", data);
     }
 
+    private void updateVisualizerActiveState() {
+        if (analyzerSink == null) return;
+        boolean shouldRun =
+            jsVisualizerRequested &&
+            appInForeground &&
+            player != null &&
+            player.isPlaying();
+        boolean wasRunning = analyzerSink.getVisualizerActive();
+        analyzerSink.setVisualizerActive(shouldRun);
+        if (!shouldRun && wasRunning) {
+            analyzerSink.resetState();
+        }
+    }
+
+    private AuralisAudioAnalyzerSink ensureAnalyzerSink() {
+        if (analyzerSink == null) {
+            analyzerSink = new AuralisAudioAnalyzerSink(payload -> notifyListeners("audioVisualizerFrame", payload));
+            analyzerSink.setDispatchRunnable(() -> mainHandler.post(analyzerSink::dispatchPendingFrame));
+        }
+        return analyzerSink;
+    }
+
     private ExoPlayer ensurePlayer() {
         if (player != null) {
             attachAudioEffectsIfNeeded(player.getAudioSessionId());
@@ -377,13 +411,32 @@ public class NativeAudioPlugin extends Plugin {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build();
 
-        player = new ExoPlayer.Builder(getContext())
+        final TeeAudioProcessor teeAudioProcessor = new TeeAudioProcessor(ensureAnalyzerSink());
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(getContext()) {
+            @Nullable
+            @Override
+            protected AudioSink buildAudioSink(
+                @NonNull Context context,
+                boolean enableFloatOutput,
+                boolean enableAudioTrackPlaybackParams
+            ) {
+                return new DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(new AudioProcessor[] { teeAudioProcessor })
+                    .build();
+            }
+        };
+
+        player = new ExoPlayer.Builder(getContext(), renderersFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build();
         player.setVolume(currentVolume);
+        player.setRepeatMode(currentRepeatMode);
 
         attachAudioEffectsIfNeeded(player.getAudioSessionId());
+        updateVisualizerActiveState();
 
         player.addListener(
             new Player.Listener() {
@@ -401,6 +454,7 @@ public class NativeAudioPlugin extends Plugin {
                     }
                     if (playbackState == Player.STATE_ENDED) {
                         stopTicker();
+                        updateVisualizerActiveState();
                         emitTimeUpdate();
                         notifyListeners("ended", new JSObject());
                     }
@@ -409,6 +463,7 @@ public class NativeAudioPlugin extends Plugin {
                 @Override
                 public void onIsPlayingChanged(boolean isPlaying) {
                     emitStateChange();
+                    updateVisualizerActiveState();
                     if (isPlaying) {
                         attachAudioEffectsIfNeeded(player.getAudioSessionId());
                         startTicker();
@@ -421,6 +476,7 @@ public class NativeAudioPlugin extends Plugin {
                 @Override
                 public void onPlayerError(@NonNull PlaybackException error) {
                     stopTicker();
+                    updateVisualizerActiveState();
                     Integer httpStatus = null;
                     Throwable cause = error.getCause();
                     while (cause != null) {
@@ -694,12 +750,17 @@ public class NativeAudioPlugin extends Plugin {
                     call.resolve(new JSObject().put("isPlaying", false));
                     return;
                 }
-                if (player.getPlaybackState() == Player.STATE_ENDED) {
+                int state = player.getPlaybackState();
+                if (state == Player.STATE_ENDED) {
                     player.seekTo(0);
+                    player.prepare();
+                } else if (state == Player.STATE_IDLE && !currentUrl.isEmpty()) {
+                    player.prepare();
                 }
                 attachAudioEffectsIfNeeded(player.getAudioSessionId());
                 player.setPlayWhenReady(true);
                 player.play();
+                updateVisualizerActiveState();
                 JSObject res = new JSObject();
                 res.put("isPlaying", true);
                 call.resolve(res);
@@ -717,6 +778,7 @@ public class NativeAudioPlugin extends Plugin {
                     player.pause();
                 }
                 stopTicker();
+                updateVisualizerActiveState();
                 JSObject res = new JSObject();
                 res.put("isPlaying", false);
                 call.resolve(res);
@@ -736,6 +798,7 @@ public class NativeAudioPlugin extends Plugin {
                     player.clearMediaItems();
                 }
                 currentUrl = "";
+                updateVisualizerActiveState();
                 call.resolve(new JSObject().put("stopped", true));
             } catch (Exception ex) {
                 call.reject("Failed to stop: " + ex.getMessage(), ex);
@@ -785,6 +848,33 @@ public class NativeAudioPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setRepeatMode(PluginCall call) {
+        final String mode = call.getString("mode", "off");
+        currentRepeatMode = "one".equals(mode) ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF;
+        runOnUi(() -> {
+            try {
+                if (player != null) {
+                    player.setRepeatMode(currentRepeatMode);
+                }
+                call.resolve(new JSObject().put("mode", mode != null ? mode : "off"));
+            } catch (Exception ex) {
+                call.reject("Failed to set repeat mode: " + ex.getMessage(), ex);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setVisualizerActive(PluginCall call) {
+        final boolean active = Boolean.TRUE.equals(call.getBoolean("active", false));
+        jsVisualizerRequested = active;
+        runOnUi(() -> {
+            updateVisualizerActiveState();
+            boolean actual = analyzerSink != null && analyzerSink.getVisualizerActive();
+            call.resolve(new JSObject().put("active", actual));
+        });
+    }
+
+    @PluginMethod
     public void getState(PluginCall call) {
         runOnUi(() -> {
             JSObject data = new JSObject();
@@ -808,7 +898,31 @@ public class NativeAudioPlugin extends Plugin {
     }
 
     @Override
+    protected void handleOnPause() {
+        appInForeground = false;
+        updateVisualizerActiveState();
+        super.handleOnPause();
+    }
+
+    @Override
+    protected void handleOnStop() {
+        appInForeground = false;
+        updateVisualizerActiveState();
+        super.handleOnStop();
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        appInForeground = true;
+        updateVisualizerActiveState();
+    }
+
+    @Override
     protected void handleOnDestroy() {
+        jsVisualizerRequested = false;
+        appInForeground = false;
+        updateVisualizerActiveState();
         stopTicker();
         releaseAudioEffects();
         if (player != null) {

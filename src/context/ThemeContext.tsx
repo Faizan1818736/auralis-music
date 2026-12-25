@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { AppStyleId, ExtractedPalette, GlassMode, ThemeId } from '../types/music';
+import type { AppStyleId, ExtractedPalette, GlassMode, ReactiveLightsMode, ThemeId } from '../types/music';
 import { DEFAULT_ADAPTIVE_PALETTE, deterministicPalette, extractPaletteFromImage } from '../utils/colorExtractor';
 
 export interface ThemeDefinition {
@@ -77,6 +77,7 @@ const THEME_STORAGE_KEY = 'auralis_theme';
 const GLASS_STORAGE_KEY = 'auralis_glass';
 const GLASS_BLUR_STORAGE_KEY = 'auralis_glass_blur';
 const APP_STYLE_STORAGE_KEY = 'auralis_app_style';
+export const REACTIVE_LIGHTS_STORAGE_KEY = 'auralis_reactive_lights';
 export const DEFAULT_GLASS_BLUR_PX = 18;
 
 interface ThemeContextValue {
@@ -88,6 +89,8 @@ interface ThemeContextValue {
   setGlassMode: (mode: GlassMode) => void;
   glassBlurPx: number;
   setGlassBlurPx: (px: number) => void;
+  reactiveLightsMode: ReactiveLightsMode;
+  setReactiveLightsMode: (mode: ReactiveLightsMode) => void;
   adaptivePalette: ExtractedPalette;
   updateAdaptiveFromArtwork: (artworkUrl: string, seed?: string) => void;
 }
@@ -142,6 +145,16 @@ function readInitialGlassBlur(): number {
   return DEFAULT_GLASS_BLUR_PX;
 }
 
+function readInitialReactiveLights(): ReactiveLightsMode {
+  try {
+    const saved = localStorage.getItem(REACTIVE_LIGHTS_STORAGE_KEY) as ReactiveLightsMode | null;
+    if (saved === 'off' || saved === 'subtle' || saved === 'vibrant') return saved;
+  } catch {
+    // ignore
+  }
+  return 'off';
+}
+
 function applyAdaptiveVars(palette: ExtractedPalette) {
   const root = document.documentElement;
   root.style.setProperty('--adaptive-primary', palette.primary);
@@ -157,6 +170,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [appStyle, setAppStyleState] = useState<AppStyleId>(readInitialAppStyle);
   const [glassMode, setGlassModeState] = useState<GlassMode>(readInitialGlass);
   const [glassBlurPx, setGlassBlurPxState] = useState<number>(readInitialGlassBlur);
+  const [reactiveLightsMode, setReactiveLightsModeState] = useState<ReactiveLightsMode>(
+    readInitialReactiveLights,
+  );
   const [adaptivePalette, setAdaptivePalette] = useState<ExtractedPalette>(DEFAULT_ADAPTIVE_PALETTE);
 
   const setTheme = useCallback((next: ThemeId) => {
@@ -191,6 +207,15 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setGlassBlurPxState(clamped);
     try {
       localStorage.setItem(GLASS_BLUR_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setReactiveLightsMode = useCallback((next: ReactiveLightsMode) => {
+    setReactiveLightsModeState(next);
+    try {
+      localStorage.setItem(REACTIVE_LIGHTS_STORAGE_KEY, next);
     } catch {
       // ignore
     }
@@ -246,6 +271,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setGlassMode,
       glassBlurPx,
       setGlassBlurPx,
+      reactiveLightsMode,
+      setReactiveLightsMode,
       adaptivePalette,
       updateAdaptiveFromArtwork,
     }),
@@ -258,6 +285,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setGlassMode,
       glassBlurPx,
       setGlassBlurPx,
+      reactiveLightsMode,
+      setReactiveLightsMode,
       adaptivePalette,
       updateAdaptiveFromArtwork,
     ],
