@@ -54,7 +54,7 @@ export function ActionSheet() {
       {/* Track Options Action Sheet */}
       {actionSheetTrack && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-sm animate-fade-in"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 animate-fade-in"
           onClick={closeActionSheet}
         >
           <div
@@ -200,7 +200,7 @@ export function ActionSheet() {
       {/* Add to Playlist Picker Modal */}
       {playlistPickerTrack && (
         <div
-          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in sm:p-4"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/65 animate-fade-in sm:p-4"
           onClick={closePlaylistPicker}
         >
           <div

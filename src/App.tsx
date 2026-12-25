@@ -42,7 +42,7 @@ function AuralisShell() {
       <main className="relative z-10 mx-auto w-full max-w-[560px] min-h-screen">
         {activeTab === 'home' && <HomeScreen onGoToSearch={() => setActiveTab('search')} />}
         {activeTab === 'search' && <SearchScreen />}
-        {activeTab === 'library' && <LibraryScreen />}
+        {activeTab === 'library' && <LibraryScreen onGoToSearch={() => setActiveTab('search')} />}
         {activeTab === 'settings' && <SettingsScreen />}
       </main>
 

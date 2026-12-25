@@ -137,13 +137,13 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
               type="button"
               id={`nav-${id}`}
               onClick={() => onSelectTab(id)}
-              className={`relative flex-1 flex flex-col items-center justify-center gap-0.5 py-2 rounded-[22px] transition-all duration-300 active:scale-95 ${
+              className={`relative flex-1 flex flex-col items-center justify-center gap-0.5 py-2 rounded-[22px] transition-colors transition-transform duration-200 active:scale-95 ${
                 active ? 'text-white' : 'text-white/55 hover:text-white/85'
               }`}
             >
               {active && (
                 <span
-                  className="absolute inset-0 rounded-[22px] transition-all duration-300"
+                  className="absolute inset-0 rounded-[22px] transition-opacity duration-200"
                   style={{
                     background:
                       'linear-gradient(180deg, rgba(var(--accent-rgb), 0.24) 0%, rgba(var(--accent-rgb), 0.10) 100%)',

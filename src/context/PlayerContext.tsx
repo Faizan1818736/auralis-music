@@ -17,6 +17,7 @@ import {
   findAlternateProviderTrack,
 } from '../services/musicProvider';
 import { getOfflineBlobRecord } from '../services/downloadStore';
+import { addListenSeconds, recordValidPlay } from '../services/statsStore';
 import { useLibrary } from './LibraryContext';
 import { useTheme } from './ThemeContext';
 
@@ -65,7 +66,7 @@ function describeMediaError(err: MediaError | null): string {
 }
 
 export function PlayerProvider({ children }: { children: ReactNode }) {
-  const { settings, recordRecentPlay, showToast } = useLibrary();
+  const { settings, recordRecentPlay, notifyStatsChanged, showToast } = useLibrary();
   const { updateAdaptiveFromArtwork } = useTheme();
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -80,6 +81,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     bitrateIdx: 0,
     triedAlternate: false,
     usingOfflineBlob: false,
+  });
+  const listenTrackerRef = useRef<{
+    trackId: string;
+    lastTime: number;
+    accumulatedSec: number;
+    flushedExtraSec: number;
+    recordedPlay: boolean;
+  }>({
+    trackId: '',
+    lastTime: 0,
+    accumulatedSec: 0,
+    flushedExtraSec: 0,
+    recordedPlay: false,
   });
   const playRequestIdRef = useRef(0);
   const fetchingRelatedForRef = useRef('');
@@ -200,6 +214,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           bitrateIdx: 0,
           triedAlternate: false,
           usingOfflineBlob: false,
+        };
+        listenTrackerRef.current = {
+          trackId: track.id,
+          lastTime: 0,
+          accumulatedSec: 0,
+          flushedExtraSec: 0,
+          recordedPlay: false,
         };
       }
 
@@ -407,7 +428,44 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const onPause = () => setIsPlaying(false);
     const onWaiting = () => setIsLoadingAudio(true);
     const onCanPlay = () => setIsLoadingAudio(false);
-    const onTimeUpdate = () => setCurrentTime(audio.currentTime);
+    const onTimeUpdate = () => {
+      const t = audio.currentTime;
+      setCurrentTime(t);
+
+      const active = stateRef.current.currentTrack;
+      if (!active) return;
+
+      const tracker = listenTrackerRef.current;
+      if (tracker.trackId !== active.id) {
+        tracker.trackId = active.id;
+        tracker.lastTime = t;
+        tracker.accumulatedSec = 0;
+        tracker.flushedExtraSec = 0;
+        tracker.recordedPlay = false;
+        return;
+      }
+
+      const delta = t - tracker.lastTime;
+      tracker.lastTime = t;
+      // Ignore seeks / jumps and pauses
+      if (delta > 0 && delta < 3) {
+        tracker.accumulatedSec += delta;
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : active.durationSec;
+        const threshold = dur > 0 && dur < 50 ? Math.max(8, dur * 0.5) : 25;
+
+        if (!tracker.recordedPlay && tracker.accumulatedSec >= threshold) {
+          tracker.recordedPlay = true;
+          tracker.flushedExtraSec = tracker.accumulatedSec;
+          const saved = recordValidPlay({ ...active, durationSec: dur || active.durationSec }, tracker.accumulatedSec);
+          if (saved) notifyStatsChanged();
+        } else if (tracker.recordedPlay && tracker.accumulatedSec - tracker.flushedExtraSec >= 10) {
+          const extra = tracker.accumulatedSec - tracker.flushedExtraSec;
+          tracker.flushedExtraSec = tracker.accumulatedSec;
+          addListenSeconds(active.id, extra);
+          notifyStatsChanged();
+        }
+      }
+    };
     const onLoadedMetadata = () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         setDuration(audio.duration);

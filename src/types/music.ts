@@ -62,11 +62,14 @@ export interface LyricsLine {
   text: string;
 }
 
+export type LyricsSourceId = 'lrclib' | 'kugou' | 'ytmusic' | 'jiosaavn' | 'lyricsovh' | 'none';
+
 export interface LyricsData {
   synced: boolean;
   lines: LyricsLine[];
   plainText?: string;
-  source: 'lrclib' | 'none';
+  source: LyricsSourceId;
+  sourceLabel?: string;
   trackName?: string;
   artistName?: string;
 }
@@ -76,6 +79,9 @@ export interface AppSettings {
   saavnApiOverride: string;
   pipedInstances: string;
   autoFallback: boolean;
+  saveToPhoneStorage: boolean;
+  reduceBlur: boolean;
+  preferredRefreshHz: number;
 }
 
 export interface HomeSection {

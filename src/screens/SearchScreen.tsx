@@ -29,6 +29,8 @@ export function SearchScreen() {
     removeRecentSearch,
     clearRecentSearches,
     openActionSheet,
+    pendingSearchQuery,
+    clearPendingSearchQuery,
   } = useLibrary();
   const { playTrack, currentTrack, isPlaying } = usePlayer();
 
@@ -41,6 +43,13 @@ export function SearchScreen() {
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const searchSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (pendingSearchQuery) {
+      setQuery(pendingSearchQuery);
+      clearPendingSearchQuery();
+    }
+  }, [pendingSearchQuery, clearPendingSearchQuery]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -131,7 +140,7 @@ export function SearchScreen() {
                 key={opt.id}
                 type="button"
                 onClick={() => setFilter(opt.id)}
-                className={`shrink-0 rounded-full px-3.5 py-1.5 text-[12.5px] font-semibold transition-all active:scale-95 ${
+                className={`shrink-0 rounded-full px-3.5 py-1.5 text-[12.5px] font-semibold transition-colors transition-transform active:scale-95 ${
                   active
                     ? 'bg-accent shadow-md'
                     : 'ios-glass-tile text-white/75 hover:text-white'

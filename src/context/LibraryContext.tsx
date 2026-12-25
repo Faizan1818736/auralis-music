@@ -15,6 +15,8 @@ import {
   importLocalAudioFile,
   listDownloads,
   listLocalTracks,
+  saveAudioToPhoneStorage,
+  updateDownloadPhonePath,
   type StoredDownload,
   type StoredLocalTrack,
 } from '../services/downloadStore';
@@ -33,6 +35,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   saavnApiOverride: '',
   pipedInstances: '',
   autoFallback: true,
+  saveToPhoneStorage: true,
+  reduceBlur: false,
+  preferredRefreshHz: 0,
 };
 
 interface LibraryContextValue {
@@ -41,6 +46,7 @@ interface LibraryContextValue {
   toggleLike: (track: Track) => void;
   playlists: Playlist[];
   createPlaylist: (name: string, description?: string) => Playlist;
+  saveTracksAsPlaylist: (name: string, tracks: Track[]) => Playlist;
   renamePlaylist: (id: string, name: string) => void;
   deletePlaylist: (id: string) => void;
   addTrackToPlaylist: (playlistId: string, track: Track) => void;
@@ -55,11 +61,19 @@ interface LibraryContextValue {
   updateSettings: (patch: Partial<AppSettings>) => void;
   toast: string | null;
   showToast: (message: string) => void;
+  // Listening stats live revision signal
+  statsRevision: number;
+  notifyStatsChanged: () => void;
+  // Quick artist jump to Search
+  pendingSearchQuery: string | null;
+  triggerSearchQuery: (query: string) => void;
+  clearPendingSearchQuery: () => void;
   // Offline downloads
   downloads: StoredDownload[];
   downloadingIds: Set<string>;
   isDownloaded: (trackId: string) => boolean;
   downloadTrack: (track: Track) => Promise<void>;
+  saveExistingDownloadToPhone: (trackId: string) => Promise<void>;
   removeDownload: (trackId: string) => Promise<void>;
   totalDownloadBytes: number;
   // Local device music
@@ -103,6 +117,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [downloads, setDownloads] = useState<StoredDownload[]>([]);
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(new Set());
   const [localTracks, setLocalTracks] = useState<StoredLocalTrack[]>([]);
+  const [statsRevision, setStatsRevision] = useState(0);
+  const [pendingSearchQuery, setPendingSearchQuery] = useState<string | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
   const [actionSheetTrack, setActionSheetTrack] = useState<Track | null>(null);
@@ -114,6 +130,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   useEffect(() => safeStorageSet(SEARCHES_KEY, recentSearches), [recentSearches]);
   useEffect(() => {
     safeStorageSet(SETTINGS_KEY, settings);
+    document.documentElement.setAttribute('data-reduce-blur', settings.reduceBlur ? 'true' : 'false');
     try {
       if (settings.saavnApiOverride.trim()) {
         localStorage.setItem('saavn_api_url', settings.saavnApiOverride.trim());
@@ -125,7 +142,6 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     }
   }, [settings]);
 
-  // Hydrate offline downloads and imported local music from IndexedDB
   useEffect(() => {
     listDownloads().then(setDownloads);
     listLocalTracks().then(setLocalTracks);
@@ -137,9 +153,13 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 2800);
+    const t = window.setTimeout(() => setToast(null), 3000);
     return () => window.clearTimeout(t);
   }, [toast]);
+
+  const notifyStatsChanged = useCallback(() => setStatsRevision((n) => n + 1), []);
+  const triggerSearchQuery = useCallback((query: string) => setPendingSearchQuery(query), []);
+  const clearPendingSearchQuery = useCallback(() => setPendingSearchQuery(null), []);
 
   const likedIds = useMemo(() => new Set(likedSongs.map((t) => t.id)), [likedSongs]);
   const downloadedIds = useMemo(() => new Set(downloads.map((d) => d.trackId)), [downloads]);
@@ -173,7 +193,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (downloadedIds.has(track.id)) {
-        showToast('Already downloaded for offline play');
+        showToast('Already downloaded offline');
         return;
       }
       setDownloadingIds((prev) => {
@@ -187,16 +207,26 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         if (!playable.streamUrl) {
           throw new Error('Could not resolve audio stream for download');
         }
-        // Best-effort offline lyrics bundle
         let lyricsData;
         try {
           lyricsData = await fetchSyncedLyrics(track);
         } catch {
           lyricsData = undefined;
         }
-        const saved = await downloadTrackOffline(playable, playable.streamUrl, lyricsData);
-        setDownloads((prev) => [saved, ...prev.filter((d) => d.trackId !== saved.trackId)]);
-        showToast(`Saved "${track.title}" offline`);
+        const { record, phonePath, phoneError } = await downloadTrackOffline(
+          playable,
+          playable.streamUrl,
+          lyricsData,
+          settings.saveToPhoneStorage,
+        );
+        setDownloads((prev) => [record, ...prev.filter((d) => d.trackId !== record.trackId)]);
+        if (phonePath) {
+          showToast(`Saved to ${phonePath}`);
+        } else if (phoneError) {
+          showToast(`Saved in-app · Phone save failed: ${phoneError}`);
+        } else {
+          showToast(`Saved "${track.title}" offline`);
+        }
       } catch (err) {
         showToast(`Download failed: ${err instanceof Error ? err.message : 'network error'}`);
       } finally {
@@ -208,6 +238,28 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       }
     },
     [downloadedIds, settings, showToast],
+  );
+
+  const saveExistingDownloadToPhone = useCallback(
+    async (trackId: string) => {
+      const target = downloads.find((d) => d.trackId === trackId);
+      if (!target) return;
+      try {
+        showToast(`Saving "${target.track.title}" to Music/Auralis…`);
+        const saved = await saveAudioToPhoneStorage(target.track, {
+          blob: target.blob,
+          mimeType: target.mimeType,
+        });
+        await updateDownloadPhonePath(trackId, saved.path);
+        setDownloads((prev) =>
+          prev.map((d) => (d.trackId === trackId ? { ...d, savedToPhonePath: saved.path } : d)),
+        );
+        showToast(`Saved to ${saved.path}`);
+      } catch (err) {
+        showToast(`Phone save failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [downloads, showToast],
   );
 
   const removeDownload = useCallback(
@@ -266,6 +318,24 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       };
       setPlaylists((prev) => [playlist, ...prev]);
       showToast(`Created "${playlist.name}"`);
+      return playlist;
+    },
+    [showToast],
+  );
+
+  const saveTracksAsPlaylist = useCallback(
+    (name: string, tracks: Track[]): Playlist => {
+      const now = Date.now();
+      const playlist: Playlist = {
+        id: generateId('pl'),
+        name: name.trim() || 'Made For You',
+        description: 'Saved auto-mix playlist',
+        tracks: [...tracks],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setPlaylists((prev) => [playlist, ...prev]);
+      showToast(`Saved "${playlist.name}" (${tracks.length} tracks)`);
       return playlist;
     },
     [showToast],
@@ -365,6 +435,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       toggleLike,
       playlists,
       createPlaylist,
+      saveTracksAsPlaylist,
       renamePlaylist,
       deletePlaylist,
       addTrackToPlaylist,
@@ -379,10 +450,16 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       updateSettings,
       toast,
       showToast,
+      statsRevision,
+      notifyStatsChanged,
+      pendingSearchQuery,
+      triggerSearchQuery,
+      clearPendingSearchQuery,
       downloads,
       downloadingIds,
       isDownloaded,
       downloadTrack,
+      saveExistingDownloadToPhone,
       removeDownload,
       totalDownloadBytes,
       localTracks,
@@ -401,6 +478,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       toggleLike,
       playlists,
       createPlaylist,
+      saveTracksAsPlaylist,
       renamePlaylist,
       deletePlaylist,
       addTrackToPlaylist,
@@ -415,10 +493,16 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       updateSettings,
       toast,
       showToast,
+      statsRevision,
+      notifyStatsChanged,
+      pendingSearchQuery,
+      triggerSearchQuery,
+      clearPendingSearchQuery,
       downloads,
       downloadingIds,
       isDownloaded,
       downloadTrack,
+      saveExistingDownloadToPhone,
       removeDownload,
       totalDownloadBytes,
       localTracks,

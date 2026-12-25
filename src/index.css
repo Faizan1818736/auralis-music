@@ -404,27 +404,43 @@
   padding-top: max(env(safe-area-inset-top, 0px), 12px);
 }
 
-/* Lyrics subtle blur transition */
+/* Global Max-FPS override when user enables Reduce Glass Blur */
+[data-reduce-blur='true'] {
+  --glass-blur: none;
+  --glass-bg: rgba(14, 15, 22, 0.94);
+  --glass-bg-strong: rgba(11, 12, 18, 0.98);
+}
+
+[data-reduce-blur='true'] .ios-glass,
+[data-reduce-blur='true'] .ios-glass-strong {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Virtualized scrolling performance for long track lists */
+.track-row-perf {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 68px;
+}
+
+/* Pure GPU-composited lyric transitions (zero blur filters inside scroll containers) */
 .lyric-line {
-  transition: transform 0.45s var(--spring-ios), opacity 0.38s ease, filter 0.38s ease, color 0.35s ease;
+  transition: transform 0.34s var(--spring-ios), opacity 0.28s ease, color 0.25s ease;
   will-change: transform, opacity;
 }
 
 .lyric-line-inactive {
-  opacity: 0.42;
-  filter: blur(0.8px);
+  opacity: 0.44;
 }
 
 .lyric-line-inactive:hover {
-  opacity: 0.78;
-  filter: blur(0px);
+  opacity: 0.80;
 }
 
 .lyric-line-active {
   opacity: 1;
-  filter: blur(0px);
   color: #ffffff;
-  text-shadow: 0 0 28px rgba(var(--accent-rgb), 0.55), 0 2px 12px rgba(0, 0, 0, 0.35);
+  text-shadow: 0 0 22px rgba(var(--accent-rgb), 0.48), 0 2px 10px rgba(0, 0, 0, 0.32);
 }
 
 /* Reduced motion */

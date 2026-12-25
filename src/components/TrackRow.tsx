@@ -24,7 +24,7 @@ export function TrackRow({
 
   return (
     <div
-      className={`group flex items-center gap-3 px-2.5 py-2 rounded-2xl transition-colors duration-200 cursor-pointer ${
+      className={`track-row-perf group flex items-center gap-3 px-2.5 py-2 rounded-2xl transition-colors duration-150 cursor-pointer ${
         isActive ? 'bg-white/10' : 'hover:bg-white/[0.06] active:bg-white/10'
       }`}
       onClick={onPlay}

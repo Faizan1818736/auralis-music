@@ -1,40 +1,62 @@
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   ChevronLeft,
   Download,
+  Flame,
   FolderOpen,
   Heart,
   ListMusic,
+  Loader2,
   Pencil,
   Play,
   Plus,
+  RefreshCw,
+  Shuffle,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import type { Playlist } from '../types/music';
 import { formatBytes } from '../services/downloadStore';
+import {
+  buildMadeForYouMix,
+  getCachedMadeForYou,
+  getFavoriteArtists,
+  getTopTracks,
+  type MadeForYouMix,
+} from '../services/statsStore';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { TrackRow } from '../components/TrackRow';
 
-type LibraryTab = 'collections' | 'downloads' | 'local';
+type LibraryTab = 'collections' | 'foryou' | 'downloads' | 'local';
 type LibraryView = { type: 'root' } | { type: 'liked' } | { type: 'playlist'; id: string };
 
-export function LibraryScreen() {
+interface LibraryScreenProps {
+  onGoToSearch?: () => void;
+}
+
+export function LibraryScreen({ onGoToSearch }: LibraryScreenProps) {
   const {
     likedSongs,
     playlists,
     downloads,
     removeDownload,
+    saveExistingDownloadToPhone,
     totalDownloadBytes,
     localTracks,
     importLocalFiles,
     removeLocalTrack,
     createPlaylist,
+    saveTracksAsPlaylist,
     renamePlaylist,
     deletePlaylist,
     removeTrackFromPlaylist,
+    statsRevision,
+    settings,
+    triggerSearchQuery,
     openActionSheet,
   } = useLibrary();
   const { playTrack, currentTrack, isPlaying } = usePlayer();
@@ -46,7 +68,39 @@ export function LibraryScreen() {
   const [editingPlaylist, setEditingPlaylist] = useState<Playlist | null>(null);
   const [editName, setEditName] = useState('');
 
+  const [madeForYou, setMadeForYou] = useState<MadeForYouMix | null>(() => getCachedMadeForYou());
+  const [refreshingMix, setRefreshingMix] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const topStats = useMemo(() => getTopTracks(25), [statsRevision]);
+  const favoriteArtists = useMemo(() => getFavoriteArtists(6), [statsRevision]);
+  const topTracks = useMemo(() => topStats.map((s) => s.track), [topStats]);
+
+  useEffect(() => {
+    if (tab !== 'foryou') return;
+    if (madeForYou && madeForYou.tracks.length > 0) return;
+    setRefreshingMix(true);
+    buildMadeForYouMix(settings, { fallbackTracks: likedSongs })
+      .then(setMadeForYou)
+      .finally(() => setRefreshingMix(false));
+  }, [tab]);
+
+  const handleRefreshMix = async () => {
+    setRefreshingMix(true);
+    try {
+      const mix = await buildMadeForYouMix(settings, { forceRefresh: true, fallbackTracks: likedSongs });
+      setMadeForYou(mix);
+    } finally {
+      setRefreshingMix(false);
+    }
+  };
+
+  const handleShuffleTop = () => {
+    if (topTracks.length === 0) return;
+    const shuffled = [...topTracks].sort(() => Math.random() - 0.5);
+    playTrack(shuffled[0], shuffled);
+  };
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,7 +118,6 @@ export function LibraryScreen() {
     setEditName('');
   };
 
-  // Detail View: Liked Songs
   if (view.type === 'liked') {
     return (
       <div className="pt-safe px-4 pb-44">
@@ -89,7 +142,7 @@ export function LibraryScreen() {
             <button
               type="button"
               onClick={() => playTrack(likedSongs[0], likedSongs)}
-              className="rounded-full h-11 w-11 flex items-center justify-center bg-accent shadow-lg active:scale-95 transition"
+              className="rounded-full h-11 w-11 flex items-center justify-center bg-accent shadow-lg active:scale-95 transition-transform"
               aria-label="Play liked songs"
             >
               <Play className="w-5 h-5 translate-x-[1px]" fill="currentColor" />
@@ -123,7 +176,6 @@ export function LibraryScreen() {
     );
   }
 
-  // Detail View: Custom Playlist
   if (view.type === 'playlist') {
     const playlist = playlists.find((p) => p.id === view.id);
     if (!playlist) {
@@ -188,7 +240,7 @@ export function LibraryScreen() {
             <button
               type="button"
               onClick={() => playTrack(playlist.tracks[0], playlist.tracks)}
-              className="inline-flex items-center gap-2 rounded-full px-6 py-2.5 text-sm font-bold bg-accent shadow-lg active:scale-95 transition"
+              className="inline-flex items-center gap-2 rounded-full px-6 py-2.5 text-sm font-bold bg-accent shadow-lg active:scale-95 transition-transform"
             >
               <Play className="w-4 h-4" fill="currentColor" />
               Play Playlist
@@ -221,7 +273,7 @@ export function LibraryScreen() {
                   type="button"
                   aria-label={`Remove ${track.title} from playlist`}
                   onClick={() => removeTrackFromPlaylist(playlist.id, track.id)}
-                  className="p-2 rounded-full text-white/40 hover:text-rose-300 hover:bg-rose-500/15 transition shrink-0"
+                  className="p-2 rounded-full text-white/40 hover:text-rose-300 hover:bg-rose-500/15 transition-colors shrink-0"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -232,7 +284,7 @@ export function LibraryScreen() {
 
         {editingPlaylist && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
             onClick={() => setEditingPlaylist(null)}
           >
             <form
@@ -282,7 +334,7 @@ export function LibraryScreen() {
             Your Library
           </h1>
           <p className="text-[13px] text-white/55 mt-0.5">
-            Playlists, offline cache & device files
+            Playlists, For You mix, offline & local files
           </p>
         </div>
 
@@ -290,7 +342,7 @@ export function LibraryScreen() {
           <button
             type="button"
             onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-bold bg-accent shadow-lg active:scale-95 transition"
+            className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-bold bg-accent shadow-lg active:scale-95 transition-transform"
           >
             <Plus className="w-4 h-4" strokeWidth={2.6} />
             New
@@ -301,7 +353,7 @@ export function LibraryScreen() {
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12.5px] font-bold bg-accent shadow-lg active:scale-95 transition"
+            className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12.5px] font-bold bg-accent shadow-lg active:scale-95 transition-transform"
           >
             <Plus className="w-4 h-4" strokeWidth={2.6} />
             Import
@@ -309,10 +361,11 @@ export function LibraryScreen() {
         )}
       </header>
 
-      {/* Sub-Tabs: Library | Downloads | Local */}
+      {/* Sub-Tabs */}
       <div className="flex items-center gap-2 mb-5 overflow-x-auto no-scrollbar">
         {[
           { id: 'collections' as LibraryTab, label: 'Playlists' },
+          { id: 'foryou' as LibraryTab, label: 'For You' },
           { id: 'downloads' as LibraryTab, label: `Downloads (${downloads.length})` },
           { id: 'local' as LibraryTab, label: `Local (${localTracks.length})` },
         ].map((item) => {
@@ -322,7 +375,7 @@ export function LibraryScreen() {
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`shrink-0 rounded-full px-4 py-1.5 text-[12.5px] font-semibold transition-all active:scale-95 ${
+              className={`shrink-0 rounded-full px-4 py-1.5 text-[12.5px] font-semibold transition-colors transition-transform active:scale-95 ${
                 active ? 'bg-accent shadow-md' : 'ios-glass-tile text-white/75 hover:text-white'
               }`}
             >
@@ -332,7 +385,6 @@ export function LibraryScreen() {
         })}
       </div>
 
-      {/* Hidden file picker for Local Music imports */}
       <input
         ref={fileInputRef}
         type="file"
@@ -469,7 +521,179 @@ export function LibraryScreen() {
         </>
       )}
 
-      {/* TAB 2: Offline Downloads */}
+      {/* TAB 2: For You / Top Played */}
+      {tab === 'foryou' && (
+        <div className="space-y-7">
+          {/* Made For You Smart Auto-Playlist */}
+          <section className="ios-surface rounded-[26px] p-4 space-y-3.5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--accent-primary)]">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Made For You
+                </div>
+                <h2 className="font-display text-[19px] font-extrabold text-white mt-0.5">
+                  Smart Auto Mix
+                </h2>
+                <p className="text-[12px] text-white/55 mt-0.5">
+                  {madeForYou?.seedArtists?.length
+                    ? `Inspired by ${madeForYou.seedArtists.slice(0, 3).join(', ')}`
+                    : 'Blends your favorites with fresh recommendations'}
+                </p>
+              </div>
+              {refreshingMix && (
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-primary)] shrink-0 mt-1" />
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {madeForYou && madeForYou.tracks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => playTrack(madeForYou.tracks[0], madeForYou.tracks)}
+                  className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[12.5px] font-bold bg-accent active:scale-95 transition-transform"
+                >
+                  <Play className="w-3.5 h-3.5" fill="currentColor" />
+                  Play Mix
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={refreshingMix}
+                onClick={handleRefreshMix}
+                className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12.5px] font-semibold ios-glass-tile text-white disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingMix ? 'animate-spin' : ''}`} />
+                Refresh Mix
+              </button>
+              {madeForYou && madeForYou.tracks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => saveTracksAsPlaylist('Made For You Mix', madeForYou.tracks)}
+                  className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12.5px] font-semibold ios-glass-tile text-white"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Save as Playlist
+                </button>
+              )}
+            </div>
+
+            {madeForYou && madeForYou.tracks.length > 0 && (
+              <div className="flex flex-col gap-0.5 pt-1">
+                {madeForYou.tracks.slice(0, 6).map((track) => (
+                  <TrackRow
+                    key={track.id}
+                    track={track}
+                    isActive={currentTrack?.id === track.id}
+                    isPlaying={isPlaying}
+                    onPlay={() => playTrack(track, madeForYou.tracks)}
+                    onMore={() => openActionSheet(track)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Favorite Artists (Top 6) */}
+          {favoriteArtists.length > 0 && (
+            <section>
+              <h2 className="font-display text-[17px] font-bold text-white mb-3">
+                Your Favorite Artists
+              </h2>
+              <div className="grid grid-cols-2 gap-2.5">
+                {favoriteArtists.map((artist) => (
+                  <button
+                    key={artist.artist}
+                    type="button"
+                    onClick={() => {
+                      triggerSearchQuery(artist.artist);
+                      onGoToSearch?.();
+                    }}
+                    className="ios-glass-tile rounded-2xl p-2.5 flex items-center gap-2.5 text-left"
+                  >
+                    <TrackArtwork
+                      src={artist.artworkUrl}
+                      fallbackSrc={artist.originalArtworkUrl}
+                      alt={artist.artist}
+                      className="w-11 h-11 rounded-full border border-white/15"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13.5px] font-bold text-white">{artist.artist}</p>
+                      <p className="text-[11px] text-white/55">
+                        {artist.playCount} {artist.playCount === 1 ? 'play' : 'plays'}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Most Played / On Repeat (Top 25) */}
+          <section>
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-display text-[17px] font-bold text-white flex items-center gap-1.5">
+                <Flame className="w-4 h-4 text-[var(--accent-primary)]" />
+                Most Played (On Repeat)
+              </h2>
+              {topTracks.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => playTrack(topTracks[0], topTracks)}
+                    className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-bold bg-accent active:scale-95 transition-transform"
+                  >
+                    <Play className="w-3 h-3" fill="currentColor" />
+                    Play All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleShuffleTop}
+                    aria-label="Shuffle most played"
+                    className="ios-glass-tile h-8 w-8 rounded-full flex items-center justify-center text-white/80"
+                  >
+                    <Shuffle className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {topStats.length === 0 ? (
+              <div className="ios-surface rounded-[24px] p-7 text-center">
+                <Flame className="w-9 h-9 mx-auto text-white/25 mb-2.5" />
+                <p className="font-display text-base font-bold text-white">No listening stats yet</p>
+                <p className="text-sm text-white/55 mt-1">
+                  Listen to songs for 25+ seconds and your On Repeat chart builds automatically.
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-0.5">
+                {topStats.map((stat, idx) => (
+                  <div key={stat.track.id} className="flex items-center gap-1.5">
+                    <span className="w-6 text-center text-[12px] font-bold text-white/45 tabular-nums shrink-0">
+                      {idx + 1}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <TrackRow
+                        track={stat.track}
+                        isActive={currentTrack?.id === stat.track.id}
+                        isPlaying={isPlaying}
+                        onPlay={() => playTrack(stat.track, topTracks)}
+                        onMore={() => openActionSheet(stat.track)}
+                      />
+                    </div>
+                    <span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-0.5 text-[10.5px] font-bold text-white/70 tabular-nums">
+                      {stat.playCount}×
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* TAB 3: Offline Downloads */}
       {tab === 'downloads' && (
         <section className="space-y-4">
           <div className="ios-surface rounded-[22px] p-4 flex items-center justify-between">
@@ -488,7 +712,7 @@ export function LibraryScreen() {
               <button
                 type="button"
                 onClick={() => playTrack(downloadTracks[0], downloadTracks)}
-                className="rounded-full h-10 w-10 flex items-center justify-center bg-accent shadow-md active:scale-95 transition"
+                className="rounded-full h-10 w-10 flex items-center justify-center bg-accent shadow-md active:scale-95 transition-transform"
                 aria-label="Play offline downloads"
               >
                 <Play className="w-4 h-4 translate-x-[1px]" fill="currentColor" />
@@ -501,30 +725,51 @@ export function LibraryScreen() {
               <Download className="w-10 h-10 mx-auto text-white/25 mb-3" />
               <p className="font-display text-base font-bold text-white">No offline downloads</p>
               <p className="text-sm text-white/55 mt-1">
-                Tap the Download button in Now Playing or the ⋮ track menu to save songs offline.
+                Tap Download in Now Playing or the ⋮ track menu to save songs offline and into Music/Auralis.
               </p>
             </div>
           ) : (
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-1.5">
               {downloads.map((item) => (
-                <div key={item.trackId} className="flex items-center gap-1">
-                  <div className="flex-1 min-w-0">
-                    <TrackRow
-                      track={item.track}
-                      isActive={currentTrack?.id === item.trackId}
-                      isPlaying={isPlaying}
-                      onPlay={() => playTrack(item.track, downloadTracks)}
-                      onMore={() => openActionSheet(item.track)}
-                    />
+                <div key={item.trackId} className="rounded-2xl bg-white/[0.03] pr-1">
+                  <div className="flex items-center gap-1">
+                    <div className="flex-1 min-w-0">
+                      <TrackRow
+                        track={item.track}
+                        isActive={currentTrack?.id === item.trackId}
+                        isPlaying={isPlaying}
+                        onPlay={() => playTrack(item.track, downloadTracks)}
+                        onMore={() => openActionSheet(item.track)}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Delete download ${item.track.title}`}
+                      onClick={() => removeDownload(item.trackId)}
+                      className="p-2 rounded-full text-white/40 hover:text-rose-300 hover:bg-rose-500/15 transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    aria-label={`Delete download ${item.track.title}`}
-                    onClick={() => removeDownload(item.trackId)}
-                    className="p-2 rounded-full text-white/40 hover:text-rose-300 hover:bg-rose-500/15 transition shrink-0"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center justify-between px-3 pb-2 -mt-0.5">
+                    {item.savedToPhonePath ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Saved in {item.savedToPhonePath}
+                      </span>
+                    ) : (
+                      <>
+                        <span className="text-[11px] text-white/45">In-app offline cache only</span>
+                        <button
+                          type="button"
+                          onClick={() => saveExistingDownloadToPhone(item.trackId)}
+                          className="rounded-full bg-white/10 hover:bg-white/18 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                        >
+                          Save to Phone
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -532,13 +777,13 @@ export function LibraryScreen() {
         </section>
       )}
 
-      {/* TAB 3: Local Device Music */}
+      {/* TAB 4: Local Device Music */}
       {tab === 'local' && (
         <section className="space-y-4">
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="w-full ios-surface rounded-[24px] p-4 flex items-center justify-center gap-2 text-[14px] font-bold text-white hover:bg-white/10 active:scale-[0.985] transition"
+            className="w-full ios-surface rounded-[24px] p-4 flex items-center justify-center gap-2 text-[14px] font-bold text-white hover:bg-white/10 active:scale-[0.985] transition-transform transition-colors"
           >
             <FolderOpen className="w-5 h-5 text-[var(--accent-primary)]" />
             + Import Local Songs (MP3 / M4A / FLAC)
@@ -569,7 +814,7 @@ export function LibraryScreen() {
                     type="button"
                     aria-label={`Remove local track ${item.track.title}`}
                     onClick={() => removeLocalTrack(item.trackId)}
-                    className="p-2 rounded-full text-white/40 hover:text-rose-300 hover:bg-rose-500/15 transition shrink-0"
+                    className="p-2 rounded-full text-white/40 hover:text-rose-300 hover:bg-rose-500/15 transition-colors shrink-0"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -583,7 +828,7 @@ export function LibraryScreen() {
       {/* Create Playlist Modal */}
       {showCreateModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 animate-fade-in"
           onClick={() => setShowCreateModal(false)}
         >
           <form
@@ -612,7 +857,7 @@ export function LibraryScreen() {
             <button
               type="submit"
               disabled={!newName.trim()}
-              className="w-full rounded-2xl py-2.5 text-sm font-bold bg-accent disabled:opacity-40 active:scale-[0.98] transition"
+              className="w-full rounded-2xl py-2.5 text-sm font-bold bg-accent disabled:opacity-40 active:scale-[0.98] transition-transform"
             >
               Create Playlist
             </button>
@@ -623,7 +868,7 @@ export function LibraryScreen() {
       {/* Rename Modal */}
       {editingPlaylist && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 animate-fade-in"
           onClick={() => setEditingPlaylist(null)}
         >
           <form

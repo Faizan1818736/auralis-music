@@ -1,7 +1,14 @@
-import { useEffect, useState } from 'react';
-import { Heart, Play, RefreshCw, Sparkles } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Flame, Heart, Play, RefreshCw, Repeat, Sparkles } from 'lucide-react';
 import type { HomeSection, Track } from '../types/music';
 import { loadHomeFeed } from '../services/musicProvider';
+import {
+  buildMadeForYouMix,
+  getCachedMadeForYou,
+  getFavoriteSong,
+  getTopTracks,
+  type MadeForYouMix,
+} from '../services/statsStore';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { getGreeting } from '../utils/format';
@@ -12,13 +19,17 @@ interface HomeScreenProps {
 }
 
 export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
-  const { settings, likedSongs, recentlyPlayed, openActionSheet } = useLibrary();
+  const { settings, likedSongs, recentlyPlayed, statsRevision, openActionSheet } = useLibrary();
   const { playTrack, currentTrack, isPlaying } = usePlayer();
 
   const [sections, setSections] = useState<HomeSection[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
+  const [madeForYou, setMadeForYou] = useState<MadeForYouMix | null>(() => getCachedMadeForYou());
+
+  const favoriteStat = useMemo(() => getFavoriteSong(), [statsRevision]);
+  const topTracks = useMemo(() => getTopTracks(20).map((s) => s.track), [statsRevision]);
 
   const fetchFeed = async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -29,7 +40,7 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
         setSections(result.sections);
         setFeedError(null);
       } else {
-        setFeedError(result.error || 'Could not load songs from saavn.sumit.co');
+        setFeedError(result.error || 'Could not load songs from JioSaavn');
       }
     } catch (err) {
       setFeedError(err instanceof Error ? err.message : String(err));
@@ -43,7 +54,17 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
     fetchFeed();
   }, [settings.preferredQuality, settings.saavnApiOverride]);
 
-  // Quick-pick 2-column glass tiles (Liked + Recently Played + fallback from Trending)
+  // Gently build Made For You cache once Home loads if not already fresh
+  useEffect(() => {
+    if (sections.length === 0) return;
+    const fallbackPool = sections.flatMap((s) => s.tracks);
+    buildMadeForYouMix(settings, { fallbackTracks: fallbackPool })
+      .then((mix) => {
+        if (mix.tracks.length > 0) setMadeForYou(mix);
+      })
+      .catch(() => {});
+  }, [sections.length, settings.preferredQuality, settings.saavnApiOverride]);
+
   const trendingFallback = sections[0]?.tracks || [];
   const quickPickCandidates: Track[] = [];
   const seenQuick = new Set<string>();
@@ -54,6 +75,10 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
     }
     if (quickPickCandidates.length >= 6) break;
   }
+
+  const favoriteMinutes = favoriteStat
+    ? Math.max(1, Math.round(favoriteStat.totalListenSec / 60))
+    : 0;
 
   return (
     <div className="pt-safe px-4 pb-44">
@@ -85,9 +110,8 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
 
       {/* Spotify-style 2-Column Quick-Pick Glass Tiles */}
       {(quickPickCandidates.length > 0 || loading) && (
-        <section aria-label="Quick picks" className="mb-8">
+        <section aria-label="Quick picks" className="mb-7">
           <div className="grid grid-cols-2 gap-2.5">
-            {/* Special Liked Songs tile if user has liked songs */}
             {likedSongs.length > 0 && (
               <button
                 type="button"
@@ -154,6 +178,94 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
         </section>
       )}
 
+      {/* Your Top Rotation: #1 Favorite Song + On Repeat + Made For You */}
+      {(favoriteStat || (madeForYou && madeForYou.tracks.length > 0)) && (
+        <section aria-label="Your Top Rotation" className="mb-8 space-y-3">
+          <h2 className="font-display text-[20px] font-bold tracking-tight text-white">
+            Your Top Rotation
+          </h2>
+
+          {favoriteStat && (
+            <div
+              className="ios-surface rounded-[24px] p-3.5 flex items-center gap-3.5"
+              style={{
+                background:
+                  'linear-gradient(125deg, rgba(var(--accent-rgb), 0.22) 0%, rgba(255,255,255,0.03) 70%)',
+              }}
+            >
+              <TrackArtwork
+                src={favoriteStat.track.artworkUrl}
+                fallbackSrc={favoriteStat.track.originalArtworkUrl}
+                alt={favoriteStat.track.title}
+                className="w-16 h-16 rounded-2xl shadow-xl border border-white/15"
+              />
+              <div className="min-w-0 flex-1">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[var(--accent-primary)]">
+                  <Flame className="w-3 h-3" />
+                  #1 Favorite Song
+                </span>
+                <p className="truncate font-display text-[16px] font-extrabold text-white leading-tight mt-0.5">
+                  {favoriteStat.track.title}
+                </p>
+                <p className="truncate text-[12px] text-white/60 mt-0.5">
+                  {favoriteStat.playCount} {favoriteStat.playCount === 1 ? 'play' : 'plays'} · {favoriteMinutes} min listened
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={`Play favorite song ${favoriteStat.track.title}`}
+                onClick={() => playTrack(favoriteStat.track, topTracks.length > 0 ? topTracks : [favoriteStat.track])}
+                className="w-11 h-11 rounded-full flex items-center justify-center bg-accent shadow-lg active:scale-90 transition-transform shrink-0"
+              >
+                <Play className="w-5 h-5 translate-x-[1px]" fill="currentColor" />
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-2.5">
+            {topTracks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => playTrack(topTracks[0], topTracks)}
+                className="ios-glass-tile rounded-[20px] p-3.5 text-left flex flex-col gap-2"
+              >
+                <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center text-[var(--accent-primary)]">
+                  <Repeat className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="font-display text-[14.5px] font-bold text-white leading-tight">
+                    On Repeat
+                  </p>
+                  <p className="text-[11.5px] text-white/55 mt-0.5">
+                    {topTracks.length} top songs
+                  </p>
+                </div>
+              </button>
+            )}
+
+            {madeForYou && madeForYou.tracks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => playTrack(madeForYou.tracks[0], madeForYou.tracks)}
+                className="ios-glass-tile rounded-[20px] p-3.5 text-left flex flex-col gap-2"
+              >
+                <div className="w-9 h-9 rounded-xl bg-[rgba(var(--accent-rgb),0.18)] flex items-center justify-center text-[var(--accent-primary)]">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="font-display text-[14.5px] font-bold text-white leading-tight">
+                    Made For You
+                  </p>
+                  <p className="text-[11.5px] text-white/55 mt-0.5">
+                    {madeForYou.tracks.length} track auto mix
+                  </p>
+                </div>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Loading Skeleton Carousels */}
       {loading && sections.length === 0 && (
         <div className="space-y-8">
@@ -181,7 +293,7 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
             API unreachable — Retry
           </p>
           <p className="text-sm text-white/65 mb-2">
-            {feedError || 'Could not reach https://saavn.sumit.co.'}
+            {feedError || 'Could not reach JioSaavn right now.'}
           </p>
           <p className="text-xs text-white/45 mb-5">
             Check your connection or test connectivity in Settings.
@@ -197,7 +309,7 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
             <button
               type="button"
               onClick={onGoToSearch}
-              className="rounded-full px-5 py-2.5 text-sm font-semibold bg-accent active:scale-95 transition"
+              className="rounded-full px-5 py-2.5 text-sm font-semibold bg-accent active:scale-95 transition-transform"
             >
               Search Music
             </button>
@@ -242,17 +354,15 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
                         fallbackSrc={track.originalArtworkUrl}
                         alt={track.title}
                         className="w-[152px] h-[152px] sm:w-[164px] sm:h-[164px] rounded-[20px] shadow-xl border border-white/10"
-                        imgClassName="group-hover:scale-[1.04] transition-transform duration-500"
+                        imgClassName="group-hover:scale-[1.04] transition-transform duration-300"
                         isActive={active}
                         isPlaying={isPlaying}
                       />
 
-                      {/* Subtle quality pill */}
-                      <span className="absolute top-2 left-2 rounded-md bg-black/55 backdrop-blur-md border border-white/15 px-1.5 py-[2px] text-[9.5px] font-bold tracking-wide text-white/90 uppercase">
+                      <span className="absolute top-2 left-2 rounded-md bg-black/60 border border-white/15 px-1.5 py-[2px] text-[9.5px] font-bold tracking-wide text-white/90 uppercase">
                         {track.source === 'youtube' ? 'YT' : track.qualityLabel || '320k'}
                       </span>
 
-                      {/* Quick play button */}
                       <button
                         type="button"
                         aria-label={`Play ${track.title}`}
@@ -260,8 +370,10 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
                           e.stopPropagation();
                           playTrack(track, section.tracks);
                         }}
-                        className={`absolute bottom-2 right-2 w-9 h-9 rounded-full flex items-center justify-center bg-accent shadow-lg transition-all duration-300 ${
-                          active ? 'opacity-100 scale-100' : 'opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0'
+                        className={`absolute bottom-2 right-2 w-9 h-9 rounded-full flex items-center justify-center bg-accent shadow-lg transition-opacity transition-transform duration-200 ${
+                          active
+                            ? 'opacity-100 scale-100'
+                            : 'opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0'
                         }`}
                       >
                         <Play className="w-4 h-4 translate-x-[1px]" fill="currentColor" />

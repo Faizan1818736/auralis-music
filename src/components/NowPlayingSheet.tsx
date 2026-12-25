@@ -12,6 +12,7 @@ import {
   MoreVertical,
   Pause,
   Play,
+  RefreshCw,
   Repeat,
   Repeat1,
   Shuffle,
@@ -21,8 +22,8 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { LyricsData } from '../types/music';
-import { fetchSyncedLyrics } from '../services/lyricsApi';
+import type { LyricsData, LyricsSourceId } from '../types/music';
+import { LYRICS_PROVIDER_ORDER, fetchSyncedLyrics } from '../services/lyricsApi';
 import { getOfflineBlobRecord } from '../services/downloadStore';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
@@ -69,19 +70,22 @@ export function NowPlayingSheet() {
     downloadTrack,
     removeDownload,
     openActionSheet,
+    showToast,
   } = useLibrary();
   const { adaptivePalette } = useTheme();
 
   const [mode, setMode] = useState<SheetMode>('artwork');
   const [lyrics, setLyrics] = useState<LyricsData | null>(null);
   const [loadingLyrics, setLoadingLyrics] = useState(false);
+  const [skippedSources, setSkippedSources] = useState<LyricsSourceId[]>([]);
 
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubValue, setScrubValue] = useState(0);
 
-  const [dragY, setDragY] = useState(0);
-  const [isDragging, setIsDragging] = useState(false);
+  // Zero-rerender direct DOM swipe-down gesture refs
+  const sheetRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
+  const dragDeltaRef = useRef(0);
 
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
@@ -89,8 +93,10 @@ export function NowPlayingSheet() {
 
   useEffect(() => {
     if (isNowPlayingOpen) {
-      setDragY(0);
-      setIsDragging(false);
+      dragDeltaRef.current = 0;
+      if (sheetRef.current) {
+        sheetRef.current.style.transform = 'translate3d(0, 0, 0)';
+      }
       document.body.style.overflow = 'hidden';
     } else {
       document.body.style.overflow = '';
@@ -100,10 +106,11 @@ export function NowPlayingSheet() {
     };
   }, [isNowPlayingOpen]);
 
-  // Fetch synced lyrics (preferring offline bundled lyrics when downloaded)
+  // Reset skipped sources & fetch synced lyrics per track
   useEffect(() => {
     if (!currentTrack || !isNowPlayingOpen) return;
     let cancelled = false;
+    setSkippedSources([]);
     setLoadingLyrics(true);
 
     (async () => {
@@ -114,7 +121,7 @@ export function NowPlayingSheet() {
           return;
         }
         if (currentTrack.source === 'local') {
-          if (!cancelled) setLyrics({ synced: false, lines: [], source: 'none' });
+          if (!cancelled) setLyrics({ synced: false, lines: [], source: 'none', sourceLabel: 'Local file' });
           return;
         }
         const data = await fetchSyncedLyrics(currentTrack);
@@ -128,6 +135,35 @@ export function NowPlayingSheet() {
       cancelled = true;
     };
   }, [currentTrack?.id, isNowPlayingOpen]);
+
+  const handleTryNextLyricsSource = async () => {
+    if (!currentTrack || currentTrack.source === 'local') return;
+    const nextSkipped: LyricsSourceId[] =
+      lyrics?.source && lyrics.source !== 'none'
+        ? Array.from(new Set([...skippedSources, lyrics.source]))
+        : skippedSources;
+
+    // Wrap around if all 5 providers were skipped
+    const effectiveSkip =
+      nextSkipped.length >= LYRICS_PROVIDER_ORDER.length ? [] : nextSkipped;
+
+    setSkippedSources(effectiveSkip);
+    setLoadingLyrics(true);
+    try {
+      const data = await fetchSyncedLyrics(currentTrack, {
+        skipSources: effectiveSkip,
+        forceRefresh: true,
+      });
+      setLyrics(data);
+      if (data.source === 'none') {
+        showToast('No more lyrics sources matched this track');
+      } else {
+        showToast(`Loaded lyrics from ${data.sourceLabel || data.source}`);
+      }
+    } finally {
+      setLoadingLyrics(false);
+    }
+  };
 
   const activeLyricIdx = useMemo(() => {
     if (!lyrics?.synced || lyrics.lines.length === 0) return -1;
@@ -164,22 +200,38 @@ export function NowPlayingSheet() {
   const downloaded = isDownloaded(currentTrack.id);
   const isDownloading = downloadingIds.has(currentTrack.id);
 
+  // Pure DOM swipe-down handlers (ZERO React state updates during drag -> 120 FPS!)
   const handleHeaderTouchStart = (e: React.TouchEvent) => {
     touchStartYRef.current = e.touches[0].clientY;
-    setIsDragging(true);
+    dragDeltaRef.current = 0;
+    if (sheetRef.current) {
+      sheetRef.current.style.transition = 'none';
+    }
   };
 
   const handleHeaderTouchMove = (e: React.TouchEvent) => {
-    if (touchStartYRef.current === null) return;
+    if (touchStartYRef.current === null || !sheetRef.current) return;
     const delta = e.touches[0].clientY - touchStartYRef.current;
-    if (delta > 0) setDragY(delta);
+    if (delta > 0) {
+      dragDeltaRef.current = delta;
+      sheetRef.current.style.transform = `translate3d(0, ${delta}px, 0)`;
+    }
   };
 
   const handleHeaderTouchEnd = () => {
-    if (dragY > 115) closeNowPlaying();
-    setDragY(0);
-    setIsDragging(false);
+    const el = sheetRef.current;
+    const delta = dragDeltaRef.current;
     touchStartYRef.current = null;
+    dragDeltaRef.current = 0;
+
+    if (!el) return;
+    el.style.transition = 'transform 0.36s cubic-bezier(0.22, 1, 0.36, 1)';
+    if (delta > 110) {
+      el.style.transform = 'translate3d(0, 100%, 0)';
+      window.setTimeout(() => closeNowPlaying(), 220);
+    } else {
+      el.style.transform = 'translate3d(0, 0, 0)';
+    }
   };
 
   const handleScrubCommit = (val: number) => {
@@ -200,61 +252,54 @@ export function NowPlayingSheet() {
 
   return (
     <div
+      ref={sheetRef}
       className="fixed inset-0 z-[70] flex flex-col overflow-hidden bg-[#06070a]"
       style={{
-        transform: `translate3d(0, ${dragY}px, 0)`,
-        transition: isDragging ? 'none' : 'transform 0.42s cubic-bezier(0.22, 1, 0.36, 1)',
-        animation: 'slideUpSheet 0.42s cubic-bezier(0.22, 1, 0.36, 1) both',
+        transform: 'translate3d(0, 0, 0)',
+        willChange: 'transform',
+        animation: 'slideUpSheet 0.38s cubic-bezier(0.22, 1, 0.36, 1) both',
       }}
       role="dialog"
       aria-modal="true"
       aria-label="Now Playing"
     >
-      {/* Static Ambient Cover-Tinted Glow */}
+      {/* Static Cover-Tinted Ambient Glow (GPU-cheap radial gradients, zero runtime blur filters) */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
         <div
-          className="absolute inset-0 scale-125 opacity-30 blur-3xl transition-opacity duration-700"
+          className="ambient-orb"
           style={{
-            backgroundImage: `url("${currentTrack.artworkUrl}")`,
-            backgroundSize: 'cover',
-            backgroundPosition: 'center',
+            width: '82vmax',
+            height: '82vmax',
+            top: '-26vmax',
+            left: '-22vmax',
+            opacity: 0.65,
+            background: `radial-gradient(circle, rgba(${adaptivePalette.primaryRgb}, 0.64) 0%, rgba(${adaptivePalette.primaryRgb}, 0.14) 44%, transparent 72%)`,
           }}
         />
         <div
           className="ambient-orb"
           style={{
-            width: '78vmax',
-            height: '78vmax',
-            top: '-24vmax',
-            left: '-20vmax',
-            opacity: 0.62,
-            background: `radial-gradient(circle, rgba(${adaptivePalette.primaryRgb}, 0.64) 0%, rgba(${adaptivePalette.primaryRgb}, 0.14) 42%, transparent 72%)`,
-          }}
-        />
-        <div
-          className="ambient-orb"
-          style={{
-            width: '70vmax',
-            height: '70vmax',
+            width: '74vmax',
+            height: '74vmax',
             bottom: '-24vmax',
             right: '-18vmax',
-            opacity: 0.52,
-            background: `radial-gradient(circle, rgba(${adaptivePalette.secondaryRgb}, 0.55) 0%, rgba(${adaptivePalette.secondaryRgb}, 0.12) 42%, transparent 72%)`,
+            opacity: 0.54,
+            background: `radial-gradient(circle, rgba(${adaptivePalette.secondaryRgb}, 0.55) 0%, rgba(${adaptivePalette.secondaryRgb}, 0.12) 44%, transparent 72%)`,
           }}
         />
         <div
           className="absolute inset-0"
           style={{
             background:
-              'linear-gradient(180deg, rgba(6,7,11,0.46) 0%, rgba(6,7,11,0.72) 55%, rgba(6,7,11,0.94) 100%)',
+              'linear-gradient(180deg, rgba(6,7,11,0.36) 0%, rgba(6,7,11,0.64) 55%, rgba(6,7,11,0.92) 100%)',
           }}
         />
       </div>
 
-      {/* Dedicated Floating Error Pill (top-14, z-50, never overlaps title/controls) */}
+      {/* Floating Error Pill (top-14, z-50, never overlaps title/controls) */}
       {playbackError && (
         <div className="absolute top-14 inset-x-4 z-50 flex justify-center pointer-events-none animate-fade-in">
-          <div className="pointer-events-auto max-w-[420px] flex items-center gap-2 rounded-full bg-rose-950/90 border border-rose-400/35 px-3.5 py-2 text-[12px] font-semibold text-rose-100 shadow-2xl">
+          <div className="pointer-events-auto max-w-[420px] flex items-center gap-2 rounded-full bg-rose-950/95 border border-rose-400/35 px-3.5 py-2 text-[12px] font-semibold text-rose-100 shadow-2xl">
             <span className="truncate">{playbackError}</span>
             <button
               type="button"
@@ -270,7 +315,7 @@ export function NowPlayingSheet() {
 
       {/* Main Content Container */}
       <div className="relative z-10 flex h-full w-full max-w-[520px] mx-auto flex-col gap-4 px-6 pt-safe pb-safe">
-        {/* Top Bar */}
+        {/* Top Bar (direct DOM swipe-down drag handle) */}
         <div
           className="pt-1 pb-1 shrink-0 touch-none"
           onTouchStart={handleHeaderTouchStart}
@@ -283,7 +328,7 @@ export function NowPlayingSheet() {
               type="button"
               onClick={closeNowPlaying}
               aria-label="Collapse now playing"
-              className="p-2 -ml-2 rounded-full text-white/80 hover:text-white hover:bg-white/10 active:scale-90 transition shrink-0"
+              className="p-2 -ml-2 rounded-full text-white/80 hover:text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors shrink-0"
             >
               <ChevronDown className="w-6 h-6" />
             </button>
@@ -312,7 +357,7 @@ export function NowPlayingSheet() {
               type="button"
               onClick={() => openActionSheet(currentTrack)}
               aria-label="Track options"
-              className="p-2 -mr-2 rounded-full text-white/80 hover:text-white hover:bg-white/10 active:scale-90 transition shrink-0"
+              className="p-2 -mr-2 rounded-full text-white/80 hover:text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors shrink-0"
             >
               <MoreVertical className="w-5 h-5" />
             </button>
@@ -329,12 +374,12 @@ export function NowPlayingSheet() {
               onTouchEnd={handleHeaderTouchEnd}
             >
               <div
-                className="w-[min(72vw,34vh,290px)] aspect-square shrink-0 transition-transform duration-500"
+                className="w-[min(72vw,34vh,290px)] aspect-square shrink-0 transition-transform duration-300"
                 style={{
                   transform: isPlaying ? 'scale(1)' : 'scale(0.88)',
                   transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
                   boxShadow: isPlaying
-                    ? `0 24px 56px -10px rgba(${adaptivePalette.primaryRgb}, 0.50), 0 18px 42px rgba(0, 0, 0, 0.65)`
+                    ? `0 22px 50px -10px rgba(${adaptivePalette.primaryRgb}, 0.48), 0 16px 36px rgba(0, 0, 0, 0.65)`
                     : '0 14px 30px rgba(0, 0, 0, 0.5)',
                   borderRadius: '26px',
                 }}
@@ -350,79 +395,95 @@ export function NowPlayingSheet() {
           )}
 
           {mode === 'lyrics' && (
-            <div
-              ref={lyricsContainerRef}
-              onScroll={() => {
-                userScrollingLyricsRef.current = Date.now();
-              }}
-              onTouchStart={() => {
-                userScrollingLyricsRef.current = Date.now();
-              }}
-              className="h-full overflow-y-auto no-scrollbar py-8 px-1"
-              style={{
-                maskImage:
-                  'linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%)',
-                WebkitMaskImage:
-                  'linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%)',
-              }}
-            >
-              {loadingLyrics ? (
-                <div className="h-full flex flex-col items-center justify-center gap-3 text-white/60">
-                  <Loader2 className="w-6 h-6 animate-spin text-[var(--accent-primary)]" />
-                  <p className="text-sm font-medium">Fetching live synced lyrics…</p>
-                </div>
-              ) : lyrics?.synced && lyrics.lines.length > 0 ? (
-                <div className="flex flex-col gap-5 py-8">
-                  {lyrics.lines.map((line, idx) => {
-                    const isActive = idx === activeLyricIdx;
-                    const isPast = idx < activeLyricIdx;
-                    return (
-                      <button
-                        key={`${line.timeSec}-${idx}`}
-                        ref={isActive ? activeLyricRef : null}
-                        type="button"
-                        onClick={() => {
-                          userScrollingLyricsRef.current = 0;
-                          seekTo(line.timeSec);
-                        }}
-                        className={`lyric-line text-left font-display font-extrabold tracking-tight leading-[1.2] cursor-pointer ${
-                          isActive
-                            ? 'lyric-line-active text-[25px] sm:text-[28px] scale-[1.02] origin-left'
-                            : isPast
-                              ? 'lyric-line-inactive text-[20px] sm:text-[22px] text-white/50'
-                              : 'lyric-line-inactive text-[20px] sm:text-[22px] text-white/60'
-                        }`}
-                      >
-                        {line.text}
-                      </button>
-                    );
-                  })}
-                  <p className="text-[11px] text-white/35 pt-8">
-                    Synced lyrics via LRCLIB · Tap any line to seek
-                  </p>
-                </div>
-              ) : lyrics?.plainText ? (
-                <div className="space-y-4 py-6">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-white/45">
-                    Lyrics (unsynced)
-                  </p>
-                  <p className="whitespace-pre-line text-[17px] font-semibold leading-relaxed text-white/85">
-                    {lyrics.plainText}
-                  </p>
-                </div>
-              ) : (
-                <div className="h-full flex flex-col items-center justify-center text-center px-4">
-                  <MicVocal className="w-10 h-10 text-white/25 mb-3" />
-                  <p className="font-display text-lg font-bold text-white/85">
-                    No lyrics available
-                  </p>
-                  <p className="text-sm text-white/50 mt-1">
-                    {currentTrack.source === 'local'
-                      ? 'Offline local file — no synced lyrics attached.'
-                      : "LRCLIB didn't have synced lyrics for this track yet."}
-                  </p>
-                </div>
-              )}
+            <div className="flex flex-col h-full min-h-0">
+              {/* Lyrics Source Badge + Try Next Source Button */}
+              <div className="shrink-0 flex items-center justify-between gap-2 pb-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/15 px-2.5 py-1 text-[11px] font-semibold text-white/85">
+                  {lyrics?.sourceLabel || (loadingLyrics ? 'Searching 5 sources…' : 'Lyrics')}
+                </span>
+                {currentTrack.source !== 'local' && (
+                  <button
+                    type="button"
+                    disabled={loadingLyrics}
+                    onClick={handleTryNextLyricsSource}
+                    className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/18 px-3 py-1 text-[11px] font-semibold text-white/90 active:scale-95 transition-transform transition-colors disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${loadingLyrics ? 'animate-spin' : ''}`} />
+                    Try Next Source
+                  </button>
+                )}
+              </div>
+
+              {/* Zero backdrop-filter scrollable lyrics view */}
+              <div
+                ref={lyricsContainerRef}
+                onScroll={() => {
+                  userScrollingLyricsRef.current = Date.now();
+                }}
+                onTouchStart={() => {
+                  userScrollingLyricsRef.current = Date.now();
+                }}
+                className="flex-1 min-h-0 overflow-y-auto no-scrollbar py-6 px-1"
+                style={{
+                  maskImage:
+                    'linear-gradient(to bottom, transparent 0%, black 10%, black 88%, transparent 100%)',
+                  WebkitMaskImage:
+                    'linear-gradient(to bottom, transparent 0%, black 10%, black 88%, transparent 100%)',
+                }}
+              >
+                {loadingLyrics ? (
+                  <div className="h-full flex flex-col items-center justify-center gap-3 text-white/60">
+                    <Loader2 className="w-6 h-6 animate-spin text-[var(--accent-primary)]" />
+                    <p className="text-sm font-medium">Searching LRCLIB, KuGou, YT Music & JioSaavn…</p>
+                  </div>
+                ) : lyrics?.synced && lyrics.lines.length > 0 ? (
+                  <div className="flex flex-col gap-5 py-8">
+                    {lyrics.lines.map((line, idx) => {
+                      const isActive = idx === activeLyricIdx;
+                      return (
+                        <button
+                          key={`${line.timeSec}-${idx}`}
+                          ref={isActive ? activeLyricRef : null}
+                          type="button"
+                          onClick={() => {
+                            userScrollingLyricsRef.current = 0;
+                            seekTo(line.timeSec);
+                          }}
+                          className={`lyric-line text-left font-display font-extrabold tracking-tight leading-[1.2] cursor-pointer ${
+                            isActive
+                              ? 'lyric-line-active text-[25px] sm:text-[28px] scale-[1.02] origin-left'
+                              : 'lyric-line-inactive text-[20px] sm:text-[22px] text-white/55'
+                          }`}
+                        >
+                          {line.text}
+                        </button>
+                      );
+                    })}
+                    <p className="text-[11px] text-white/35 pt-8">
+                      {lyrics.sourceLabel} · Tap any line to seek
+                    </p>
+                  </div>
+                ) : lyrics?.plainText ? (
+                  <div className="space-y-4 py-4">
+                    <p className="whitespace-pre-line text-[17.5px] font-semibold leading-relaxed text-white/88">
+                      {lyrics.plainText}
+                    </p>
+                    <p className="text-[11px] text-white/35 pt-4">
+                      Plain lyrics via {lyrics.sourceLabel}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="h-full flex flex-col items-center justify-center text-center px-4">
+                    <MicVocal className="w-10 h-10 text-white/25 mb-3" />
+                    <p className="font-display text-lg font-bold text-white/85">
+                      No lyrics found
+                    </p>
+                    <p className="text-sm text-white/50 mt-1">
+                      Checked LRCLIB, KuGou, YT Music, JioSaavn & Lyrics.ovh.
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -475,7 +536,7 @@ export function NowPlayingSheet() {
                     {upcomingQueue.map(({ track, idx }, pos) => (
                       <div
                         key={`${track.id}-${idx}`}
-                        className="flex items-center gap-2 rounded-2xl bg-white/[0.05] hover:bg-white/10 p-2 transition"
+                        className="flex items-center gap-2 rounded-2xl bg-white/[0.05] hover:bg-white/10 p-2 transition-colors"
                       >
                         <button
                           type="button"
@@ -537,7 +598,6 @@ export function NowPlayingSheet() {
 
         {/* Bottom Controls */}
         <div className="shrink-0 space-y-3.5 pb-1">
-          {/* Title, Artist, Download & Like */}
           <div className="flex items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1">
               <h2 className="truncate font-display text-[21px] sm:text-[23px] font-extrabold text-white leading-tight">
@@ -557,7 +617,7 @@ export function NowPlayingSheet() {
                     downloaded ? removeDownload(currentTrack.id) : downloadTrack(currentTrack)
                   }
                   aria-label={downloaded ? 'Remove offline download' : 'Download offline'}
-                  className={`h-10 w-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/18 active:scale-90 transition ${
+                  className={`h-10 w-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/18 active:scale-90 transition-transform transition-colors ${
                     downloaded ? 'text-emerald-400' : 'text-white/80'
                   }`}
                 >
@@ -575,7 +635,7 @@ export function NowPlayingSheet() {
                 type="button"
                 onClick={() => toggleLike(currentTrack)}
                 aria-label={liked ? 'Unlike track' : 'Like track'}
-                className={`h-10 w-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/18 active:scale-90 transition ${
+                className={`h-10 w-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/18 active:scale-90 transition-transform transition-colors ${
                   liked ? 'text-[var(--accent-primary)]' : 'text-white/80'
                 }`}
               >
@@ -584,16 +644,14 @@ export function NowPlayingSheet() {
             </div>
           </div>
 
-          {/* Scrub Bar */}
           <div>
             <div className="relative h-6 flex items-center">
-              <div className="w-full h-[6px] rounded-full bg-white/18 overflow-hidden shadow-inner">
+              <div className="w-full h-[6px] rounded-full bg-white/18 overflow-hidden">
                 <div
-                  className="h-full rounded-full transition-[width] duration-100"
+                  className="h-full rounded-full"
                   style={{
                     width: `${progressPct}%`,
                     background: 'linear-gradient(90deg, rgba(255,255,255,0.75), #ffffff)',
-                    boxShadow: `0 0 12px rgba(${adaptivePalette.primaryRgb}, 0.65)`,
                   }}
                 />
               </div>
@@ -619,13 +677,12 @@ export function NowPlayingSheet() {
             </div>
           </div>
 
-          {/* Transport Controls */}
           <div className="flex items-center justify-between px-1">
             <button
               type="button"
               onClick={toggleShuffle}
               aria-label="Toggle shuffle"
-              className={`p-2.5 rounded-full active:scale-90 transition ${
+              className={`p-2.5 rounded-full active:scale-90 transition-transform transition-colors ${
                 shuffle ? 'text-[var(--accent-primary)] bg-white/10' : 'text-white/60 hover:text-white'
               }`}
             >
@@ -636,7 +693,7 @@ export function NowPlayingSheet() {
               type="button"
               onClick={playPrevTrack}
               aria-label="Previous track"
-              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition"
+              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors"
             >
               <SkipBack className="w-7 h-7" fill="currentColor" />
             </button>
@@ -647,7 +704,7 @@ export function NowPlayingSheet() {
               aria-label={isPlaying ? 'Pause' : 'Play'}
               className="w-[70px] h-[70px] rounded-full flex items-center justify-center bg-white text-[#07090d] shadow-2xl active:scale-92 transition-transform"
               style={{
-                boxShadow: `0 12px 32px rgba(${adaptivePalette.primaryRgb}, 0.40)`,
+                boxShadow: `0 10px 28px rgba(${adaptivePalette.primaryRgb}, 0.36)`,
               }}
             >
               {isLoadingAudio ? (
@@ -663,7 +720,7 @@ export function NowPlayingSheet() {
               type="button"
               onClick={playNextTrack}
               aria-label="Next track"
-              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition"
+              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors"
             >
               <SkipForward className="w-7 h-7" fill="currentColor" />
             </button>
@@ -672,7 +729,7 @@ export function NowPlayingSheet() {
               type="button"
               onClick={cycleRepeat}
               aria-label={`Repeat mode: ${repeat}`}
-              className={`p-2.5 rounded-full active:scale-90 transition ${
+              className={`p-2.5 rounded-full active:scale-90 transition-transform transition-colors ${
                 repeat !== 'off'
                   ? 'text-[var(--accent-primary)] bg-white/10'
                   : 'text-white/60 hover:text-white'
@@ -686,7 +743,6 @@ export function NowPlayingSheet() {
             </button>
           </div>
 
-          {/* Volume Bar (Desktop / Tablet) */}
           <div className="hidden sm:flex items-center gap-2.5 px-2">
             <Volume2 className="w-4 h-4 text-white/50 shrink-0" />
             <div className="relative flex-1 h-4 flex items-center">
@@ -709,12 +765,11 @@ export function NowPlayingSheet() {
             </div>
           </div>
 
-          {/* Mode Switcher */}
           <div className="flex items-center justify-center gap-3.5 pt-0.5">
             <button
               type="button"
               onClick={() => setMode((m) => (m === 'lyrics' ? 'artwork' : 'lyrics'))}
-              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[12.5px] font-semibold transition-all active:scale-95 ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[12.5px] font-semibold transition-colors transition-transform active:scale-95 ${
                 mode === 'lyrics'
                   ? 'bg-white text-[#08090d] shadow-md'
                   : 'bg-white/10 text-white/75 hover:bg-white/16'
@@ -727,7 +782,7 @@ export function NowPlayingSheet() {
             <button
               type="button"
               onClick={() => setMode((m) => (m === 'queue' ? 'artwork' : 'queue'))}
-              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[12.5px] font-semibold transition-all active:scale-95 ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[12.5px] font-semibold transition-colors transition-transform active:scale-95 ${
                 mode === 'queue'
                   ? 'bg-white text-[#08090d] shadow-md'
                   : 'bg-white/10 text-white/75 hover:bg-white/16'

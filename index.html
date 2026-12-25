@@ -37,6 +37,13 @@
           var glass = allowedGlass.indexOf(savedGlass) !== -1 ? savedGlass : 'frosted';
           document.documentElement.setAttribute('data-theme', theme);
           document.documentElement.setAttribute('data-glass', glass);
+          var rawSettings = localStorage.getItem('auralis_settings');
+          if (rawSettings) {
+            var parsed = JSON.parse(rawSettings);
+            if (parsed && parsed.reduceBlur) {
+              document.documentElement.setAttribute('data-reduce-blur', 'true');
+            }
+          }
           var bgMap = {
             adaptive: '#08090d',
             'emerald-luxe': '#09090B',
