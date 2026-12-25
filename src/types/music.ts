@@ -109,6 +109,7 @@ export interface AppSettings {
   saveToPhoneStorage: boolean;
   reduceBlur: boolean;
   preferredRefreshHz: number;
+  hapticsEnabled?: boolean;
 }
 
 export interface HomeSection {

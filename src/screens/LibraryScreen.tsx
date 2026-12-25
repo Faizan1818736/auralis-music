@@ -146,7 +146,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
 
   if (view.type === 'liked') {
     return (
-      <div className="pt-safe px-4 pb-44">
+      <div className="pt-safe px-4 pb-dock">
         <header className="pt-2 pb-4 flex items-center gap-2">
           <button
             type="button"
@@ -160,7 +160,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
             <h1 className="font-display text-2xl font-extrabold text-white truncate">
               Liked Songs
             </h1>
-            <p className="text-xs text-white/55">
+            <p className="text-xs text-white/65">
               {likedSongs.length} {likedSongs.length === 1 ? 'track' : 'tracks'}
             </p>
           </div>
@@ -180,7 +180,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
           <div className="ios-surface rounded-[28px] p-8 text-center mt-6">
             <Heart className="w-10 h-10 mx-auto text-white/30 mb-3" />
             <p className="font-display text-base font-bold text-white">No liked songs yet</p>
-            <p className="text-sm text-white/55 mt-1">
+            <p className="text-sm text-white/65 mt-1">
               Tap the heart icon on any track to save it here.
             </p>
           </div>
@@ -206,7 +206,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
     const playlist = playlists.find((p) => p.id === view.id);
     if (!playlist) {
       return (
-        <div className="pt-safe px-4 pb-44">
+        <div className="pt-safe px-4 pb-dock">
           <button
             type="button"
             onClick={() => setView({ type: 'root' })}
@@ -219,7 +219,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
     }
 
     return (
-      <div className="pt-safe px-4 pb-44">
+      <div className="pt-safe px-4 pb-dock">
         <header className="pt-2 pb-4 flex items-center gap-2">
           <button
             type="button"
@@ -233,7 +233,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
             <h1 className="font-display text-2xl font-extrabold text-white truncate">
               {playlist.name}
             </h1>
-            <p className="text-xs text-white/55">
+            <p className="text-xs text-white/65">
               {playlist.tracks.length} {playlist.tracks.length === 1 ? 'track' : 'tracks'}
             </p>
           </div>
@@ -278,7 +278,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
           <div className="ios-surface rounded-[28px] p-8 text-center mt-4">
             <ListMusic className="w-10 h-10 mx-auto text-white/30 mb-3" />
             <p className="font-display text-base font-bold text-white">Playlist is empty</p>
-            <p className="text-sm text-white/55 mt-1">
+            <p className="text-sm text-white/65 mt-1">
               Use the ⋮ menu on any song to add tracks here.
             </p>
           </div>
@@ -353,13 +353,13 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
   const localTrackList = localTracks.map((l) => l.track);
 
   return (
-    <div className="pt-safe px-4 pb-44">
+    <div className="pt-safe px-4 pb-dock">
       <header className="pt-2 pb-4 flex items-center justify-between">
         <div>
           <h1 className="font-display text-[28px] sm:text-[32px] font-extrabold tracking-tight text-white">
             Your Library
           </h1>
-          <p className="text-[13px] text-white/55 mt-0.5">
+          <p className="text-[13px] text-white/65 mt-0.5">
             Playlists, For You mix, offline & local files
           </p>
         </div>
@@ -475,7 +475,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
                 <p className="font-display text-base font-bold text-white">
                   Build your first playlist
                 </p>
-                <p className="text-sm text-white/55 mt-1 mb-4">
+                <p className="text-sm text-white/65 mt-1 mb-4">
                   Organize favorite studio masters and YouTube lo-fi gems.
                 </p>
                 <button
@@ -518,7 +518,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
 
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[15px] font-bold text-white">{pl.name}</p>
-                        <p className="text-[12.5px] text-white/55 mt-0.5">
+                        <p className="text-[12.5px] text-white/65 mt-0.5">
                           {pl.tracks.length} {pl.tracks.length === 1 ? 'track' : 'tracks'}
                         </p>
                       </div>
@@ -598,7 +598,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
                 <h2 className="font-display text-[19px] font-extrabold text-white mt-0.5">
                   Smart Auto Mix
                 </h2>
-                <p className="text-[12px] text-white/55 mt-0.5">
+                <p className="text-[12px] text-white/65 mt-0.5">
                   {madeForYou?.seedArtists?.length
                     ? `Inspired by ${madeForYou.seedArtists.slice(0, 3).join(', ')}`
                     : 'Blends your favorites with fresh recommendations'}
@@ -682,7 +682,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
                     />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[13.5px] font-bold text-white">{artist.artist}</p>
-                      <p className="text-[11px] text-white/55">
+                      <p className="text-[11px] text-white/65">
                         {artist.playCount} {artist.playCount === 1 ? 'play' : 'plays'}
                       </p>
                     </div>
@@ -725,7 +725,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
               <div className="ios-surface rounded-[24px] p-7 text-center">
                 <Flame className="w-9 h-9 mx-auto text-white/25 mb-2.5" />
                 <p className="font-display text-base font-bold text-white">No listening stats yet</p>
-                <p className="text-sm text-white/55 mt-1">
+                <p className="text-sm text-white/65 mt-1">
                   Listen to songs for 25+ seconds and your On Repeat chart builds automatically.
                 </p>
               </div>
@@ -766,7 +766,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
               </div>
               <div>
                 <p className="text-[14px] font-bold text-white">Offline Storage</p>
-                <p className="text-[12px] text-white/55">
+                <p className="text-[12px] text-white/65">
                   {downloads.length} {downloads.length === 1 ? 'song' : 'songs'} · {formatBytes(totalDownloadBytes)}
                 </p>
               </div>
@@ -787,7 +787,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
             <div className="ios-surface rounded-[26px] p-8 text-center">
               <Download className="w-10 h-10 mx-auto text-white/25 mb-3" />
               <p className="font-display text-base font-bold text-white">No offline downloads</p>
-              <p className="text-sm text-white/55 mt-1">
+              <p className="text-sm text-white/65 mt-1">
                 Tap Download in Now Playing or the ⋮ track menu to save songs offline and into Music/Auralis.
               </p>
             </div>
@@ -856,7 +856,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
             <div className="ios-surface rounded-[26px] p-8 text-center">
               <FolderOpen className="w-10 h-10 mx-auto text-white/25 mb-3" />
               <p className="font-display text-base font-bold text-white">No local files imported</p>
-              <p className="text-sm text-white/55 mt-1">
+              <p className="text-sm text-white/65 mt-1">
                 Import MP3, M4A, or FLAC files stored on your device to play them right inside Auralis.
               </p>
             </div>

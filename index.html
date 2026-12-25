@@ -38,6 +38,14 @@
           document.documentElement.setAttribute('data-theme', theme);
           document.documentElement.setAttribute('data-glass', glass);
           document.documentElement.setAttribute('data-app-style', appStyle);
+          var rawBlur = localStorage.getItem('auralis_glass_blur');
+          var blurPx = rawBlur !== null ? Math.max(0, Math.min(32, parseInt(rawBlur, 10))) : 18;
+          if (!isNaN(blurPx)) {
+            document.documentElement.style.setProperty('--auralis-glass-blur', blurPx + 'px');
+            if (blurPx === 0) {
+              document.documentElement.setAttribute('data-glass-zero', 'true');
+            }
+          }
           var rawSettings = localStorage.getItem('auralis_settings');
           if (rawSettings) {
             var parsed = JSON.parse(rawSettings);

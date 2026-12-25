@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { makeFallbackArtwork } from '../utils/format';
 
 interface TrackArtworkProps {
@@ -11,7 +11,7 @@ interface TrackArtworkProps {
   isPlaying?: boolean;
 }
 
-export function TrackArtwork({
+export const TrackArtwork = memo(function TrackArtwork({
   src,
   fallbackSrc,
   alt,
@@ -21,9 +21,12 @@ export function TrackArtwork({
   isPlaying = false,
 }: TrackArtworkProps) {
   const [stage, setStage] = useState<'primary' | 'original' | 'monogram'>('primary');
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    setStage(src ? 'primary' : fallbackSrc ? 'original' : 'monogram');
+    const nextStage = src ? 'primary' : fallbackSrc ? 'original' : 'monogram';
+    setStage(nextStage);
+    setLoaded(nextStage === 'monogram' || (src || '').startsWith('data:'));
   }, [src, fallbackSrc]);
 
   const activeSrc =
@@ -38,19 +41,29 @@ export function TrackArtwork({
       setStage('original');
     } else if (stage !== 'monogram') {
       setStage('monogram');
+      setLoaded(true);
     }
   };
 
   return (
-    <div className={`relative overflow-hidden bg-white/5 shrink-0 ${className}`}>
+    <div className={`relative overflow-hidden bg-white/[0.05] shrink-0 ${className}`}>
+      {!loaded && (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 artwork-shimmer pointer-events-none"
+        />
+      )}
       <img
         src={activeSrc}
         alt={alt}
         loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
+        onLoad={() => setLoaded(true)}
         onError={handleError}
-        className={`h-full w-full object-cover ${imgClassName}`}
+        className={`h-full w-full object-cover transition-opacity duration-300 ${
+          loaded ? 'opacity-100' : 'opacity-0'
+        } ${imgClassName}`}
       />
       {isActive && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/45">
@@ -75,4 +88,4 @@ export function TrackArtwork({
       )}
     </div>
   );
-}
+});

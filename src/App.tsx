@@ -21,7 +21,10 @@ function ToastBanner() {
   const { toast } = useLibrary();
   if (!toast) return null;
   return (
-    <div className="fixed top-4 inset-x-0 z-[150] flex justify-center px-4 pointer-events-none">
+    <div
+      className="fixed inset-x-0 z-[150] flex justify-center px-4 pointer-events-none"
+      style={{ top: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 0.75rem)' }}
+    >
       <div className="ios-glass-strong rounded-full px-4 py-2 text-[13px] font-semibold text-white shadow-2xl animate-fade-in">
         {toast}
       </div>

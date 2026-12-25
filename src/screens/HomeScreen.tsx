@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, Heart, Pin, Play, RefreshCw, Sparkles } from 'lucide-react';
 import type { HomeSection, Track } from '../types/music';
 import { loadHomeFeed } from '../services/musicProvider';
@@ -15,10 +15,77 @@ import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
 import { dedupeTracks } from '../utils/dedupe';
 import { getGreeting } from '../utils/format';
+import { triggerHaptic } from '../utils/haptics';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { AuralisLogo } from '../components/AuralisLogo';
 import { WrappedModal } from '../components/WrappedModal';
 import { AiDjModal } from '../components/AiDjModal';
+
+interface SpeedDialTileProps {
+  track: Track;
+  active: boolean;
+  isPlaying: boolean;
+  pinned: boolean;
+  onClick: (track: Track) => void;
+  onTouchStart: (track: Track) => void;
+  onTouchEnd: () => void;
+  onContextMenu: (track: Track) => void;
+}
+
+const SpeedDialTile = memo(function SpeedDialTile({
+  track,
+  active,
+  isPlaying,
+  pinned,
+  onClick,
+  onTouchStart,
+  onTouchEnd,
+  onContextMenu,
+}: SpeedDialTileProps) {
+  return (
+    <button
+      type="button"
+      onClick={() => onClick(track)}
+      onTouchStart={() => onTouchStart(track)}
+      onTouchEnd={onTouchEnd}
+      onTouchMove={onTouchEnd}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onContextMenu(track);
+      }}
+      className={`aspect-square rounded-xl overflow-hidden relative text-left bg-white/[0.05] active:scale-[0.96] transition-transform ${
+        active ? 'ring-2 ring-white shadow-lg' : ''
+      }`}
+    >
+      <TrackArtwork
+        src={track.localArtwork || track.artworkUrl}
+        fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
+        alt={track.title}
+        className="w-full h-full rounded-none"
+        isActive={active}
+        isPlaying={isPlaying}
+      />
+      <div
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2"
+        style={{
+          background:
+            'linear-gradient(to top, rgba(0,0,0,0.84) 0%, rgba(0,0,0,0.32) 55%, transparent 100%)',
+        }}
+      />
+      {pinned && (
+        <span
+          className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/55 flex items-center justify-center"
+          aria-label="Pinned"
+        >
+          <Pin className="w-3 h-3 text-white rotate-45" fill="currentColor" />
+        </span>
+      )}
+      <p className="absolute inset-x-2 bottom-1.5 text-[11px] font-semibold text-white truncate leading-tight drop-shadow">
+        {track.title}
+      </p>
+    </button>
+  );
+});
 
 interface HomeScreenProps {
   onGoToSearch: () => void;
@@ -55,8 +122,10 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const topTracks = useMemo(() => getTopTracks(20).map((s) => s.track), [statsRevision]);
 
   const fetchFeed = async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    if (isRefresh) {
+      triggerHaptic('light');
+      setRefreshing(true);
+    } else setLoading(true);
     try {
       const result = await loadHomeFeed(settings, { forceRefresh: isRefresh });
       if (result.sections.length > 0) {
@@ -134,6 +203,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     cancelLongPress();
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTriggeredRef.current = true;
+      triggerHaptic('medium');
       openActionSheet(track);
     }, 450);
   };
@@ -151,7 +221,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const isVinylStyle = appStyle === 'vinyl_studio';
 
   return (
-    <div className="pt-safe px-4 pb-44 space-y-6">
+    <div className="pt-safe px-4 pb-dock space-y-6">
       {/* Compact Single-Line Header Row */}
       <header className="flex items-center justify-between gap-2 pt-2">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -166,7 +236,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
             type="button"
             onClick={() => setAiDjOpen(true)}
             aria-label="Ask AI DJ"
-            className="ios-glass-tile inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-medium text-white/95 hover:text-white active:scale-95 transition-transform"
+            className="ios-glass-tile inline-flex items-center gap-1.5 whitespace-nowrap min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-medium text-white/95 hover:text-white active:scale-95 transition-transform"
           >
             <Sparkles className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
             <span>AI DJ</span>
@@ -175,9 +245,9 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
             type="button"
             onClick={() => fetchFeed(true)}
             aria-label="Refresh home feed"
-            className="ios-glass-tile h-8 w-8 rounded-full flex items-center justify-center text-white/80 hover:text-white active:scale-95 transition-transform shrink-0"
+            className="ios-glass-tile min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center text-white/80 hover:text-white active:scale-95 transition-transform shrink-0"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </header>
@@ -190,7 +260,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
               {isSpotifyStyle ? 'Quick picks' : 'Speed dial'}
             </h2>
             {!isSpotifyStyle && speedDialPages.length > 1 && (
-              <span className="text-[11px] text-white/45 font-medium">Hold to pin</span>
+              <span className="text-[11px] text-white/65 font-medium">Hold to pin</span>
             )}
           </div>
 
@@ -294,55 +364,19 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                       key={pIdx}
                       className="w-full shrink-0 snap-center grid grid-cols-3 gap-2.5"
                     >
-                      {pageTracks.map((track) => {
-                        const active = currentTrack?.id === track.id;
-                        const pinned = isPinned(track.id);
-                        return (
-                          <button
-                            key={track.id}
-                            type="button"
-                            onClick={() => handleTileClick(track)}
-                            onTouchStart={() => handleTileTouchStart(track)}
-                            onTouchEnd={cancelLongPress}
-                            onTouchMove={cancelLongPress}
-                            onContextMenu={(e) => {
-                              e.preventDefault();
-                              openActionSheet(track);
-                            }}
-                            className={`aspect-square rounded-xl overflow-hidden relative text-left bg-white/[0.05] active:scale-[0.96] transition-transform ${
-                              active ? 'ring-2 ring-white' : ''
-                            }`}
-                          >
-                            <TrackArtwork
-                              src={track.artworkUrl}
-                              fallbackSrc={track.originalArtworkUrl}
-                              alt={track.title}
-                              className="w-full h-full rounded-none"
-                              isActive={active}
-                              isPlaying={isPlaying}
-                            />
-                            {/* Subtle bottom dark gradient scrim */}
-                            <div
-                              className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2"
-                              style={{
-                                background:
-                                  'linear-gradient(to top, rgba(0,0,0,0.82) 0%, rgba(0,0,0,0.28) 55%, transparent 100%)',
-                              }}
-                            />
-                            {pinned && (
-                              <span
-                                className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/55 flex items-center justify-center"
-                                aria-label="Pinned"
-                              >
-                                <Pin className="w-3 h-3 text-white rotate-45" fill="currentColor" />
-                              </span>
-                            )}
-                            <p className="absolute inset-x-2 bottom-1.5 text-[11px] font-semibold text-white truncate leading-tight drop-shadow">
-                              {track.title}
-                            </p>
-                          </button>
-                        );
-                      })}
+                      {pageTracks.map((track) => (
+                        <SpeedDialTile
+                          key={track.id}
+                          track={track}
+                          active={currentTrack?.id === track.id}
+                          isPlaying={isPlaying}
+                          pinned={isPinned(track.id)}
+                          onClick={handleTileClick}
+                          onTouchStart={handleTileTouchStart}
+                          onTouchEnd={cancelLongPress}
+                          onContextMenu={openActionSheet}
+                        />
+                      ))}
                     </div>
                   ))}
                 </div>
@@ -354,7 +388,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                   {speedDialPages.map((_, i) => (
                     <span
                       key={i}
-                      className={`h-1.5 rounded-full transition-all duration-200 ${
+                      className={`h-1.5 rounded-full transition-[width,background-color] duration-200 ${
                         i === dialPage ? 'w-4 bg-white' : 'w-1.5 bg-white/30'
                       }`}
                     />
@@ -423,7 +457,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
               <p className="truncate text-[13px] font-bold text-white leading-tight">
                 Made For You
               </p>
-              <p className="truncate text-[11px] text-white/55 mt-0.5">
+              <p className="truncate text-[11px] text-white/65 mt-0.5">
                 {madeForYou?.tracks?.length ? `${madeForYou.tracks.length} mix` : 'Smart mix'}
               </p>
             </div>
@@ -446,7 +480,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
               <p className="truncate text-[13px] font-bold text-white leading-tight">
                 Wrapped
               </p>
-              <p className="truncate text-[11px] text-white/55 mt-0.5">
+              <p className="truncate text-[11px] text-white/65 mt-0.5">
                 Your recap
               </p>
             </div>
@@ -517,7 +551,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                   {section.title}
                 </h2>
                 {section.subtitle && (
-                  <p className="text-[11px] text-white/50 mt-0.5 truncate">{section.subtitle}</p>
+                  <p className="text-[11px] text-white/65 mt-0.5 truncate">{section.subtitle}</p>
                 )}
               </div>
             </div>
@@ -541,8 +575,8 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                       }`}
                     >
                       <TrackArtwork
-                        src={track.artworkUrl}
-                        fallbackSrc={track.originalArtworkUrl}
+                        src={track.localArtwork || track.artworkUrl}
+                        fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
                         alt={track.title}
                         className="w-[128px] aspect-square rounded-xl shadow-lg border border-white/10"
                         imgClassName="group-hover:scale-[1.04] transition-transform duration-300"
@@ -574,7 +608,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                     >
                       {track.title}
                     </p>
-                    <p className="truncate text-[11px] text-white/60 mt-0.5">{track.artist}</p>
+                    <p className="truncate text-[11px] text-white/65 mt-0.5">{track.artist}</p>
                   </article>
                 );
               })}

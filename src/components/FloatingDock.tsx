@@ -1,8 +1,10 @@
+import { useEffect, useRef } from 'react';
 import { Heart, Home, Library, Loader2, Pause, Play, Search, Settings } from 'lucide-react';
 import type { AppTab } from '../types/music';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
+import { triggerHaptic } from '../utils/haptics';
 import { TrackArtwork } from './TrackArtwork';
 
 interface FloatingDockProps {
@@ -29,6 +31,28 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
   } = usePlayer();
   const { isLiked, toggleLike } = useLibrary();
   const { appStyle } = useTheme();
+  const dockRef = useRef<HTMLDivElement | null>(null);
+
+  // Publish exact dynamic clearance so every screen's last item scrolls fully above MiniPlayer + Nav
+  useEffect(() => {
+    const el = dockRef.current;
+    if (!el) return;
+    const applyHeight = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) {
+        document.documentElement.style.setProperty(
+          '--auralis-bottom-offset',
+          `${Math.ceil(h + 20)}px`,
+        );
+      }
+    };
+    applyHeight();
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(applyHeight);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+  }, [Boolean(currentTrack), appStyle]);
 
   const effectiveDuration = duration || currentTrack?.durationSec || 0;
   const progressPct =
@@ -41,6 +65,7 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
 
   return (
     <div
+      ref={dockRef}
       className={`fixed inset-x-0 bottom-0 z-40 pointer-events-none flex flex-col items-center ${
         isYtm
           ? 'gap-0 px-0 pb-0'
@@ -61,13 +86,13 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
               openNowPlaying();
             }
           }}
-          className={`pointer-events-auto relative overflow-hidden cursor-pointer active:scale-[0.99] transition-transform ${
+          className={`pointer-events-auto relative overflow-hidden cursor-pointer active:scale-[0.985] transition-transform ${
             isYtm
-              ? 'w-full bg-[#1a1a1a] border-t border-white/10 rounded-none'
+              ? 'w-full bg-[#1a1a1a] border-t border-white/10 rounded-none shadow-[0_-8px_24px_rgba(0,0,0,0.45)]'
               : isSpotify
-                ? 'w-[calc(100%-16px)] max-w-[460px] bg-[#282828] border border-white/[0.06] rounded-xl shadow-2xl'
+                ? 'w-[calc(100%-16px)] max-w-[460px] bg-[#242424] border border-white/10 rounded-xl shadow-[0_12px_32px_rgba(0,0,0,0.65)]'
                 : isVinyl
-                  ? 'w-full max-w-[440px] bg-[#1a1613]/95 border border-amber-100/15 rounded-2xl shadow-2xl'
+                  ? 'w-full max-w-[440px] ios-glass bg-[#1a1613]/88 border border-amber-100/15 rounded-2xl shadow-[0_16px_40px_rgba(0,0,0,0.55)]'
                   : 'w-full max-w-[440px] ios-glass rounded-[22px]'
           }`}
         >
@@ -109,8 +134,8 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
                   e.stopPropagation();
                   toggleLike(currentTrack);
                 }}
-                className={`p-2 rounded-full active:scale-90 transition ${
-                  liked ? 'text-[var(--accent-primary)]' : 'text-white/70 hover:text-white'
+                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full active:scale-90 transition-transform transition-colors ${
+                  liked ? 'text-[var(--accent-primary)]' : 'text-white/75 hover:text-white'
                 }`}
               >
                 <Heart className="w-[18px] h-[18px]" fill={liked ? 'currentColor' : 'none'} />
@@ -121,9 +146,10 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
                 aria-label={isPlaying ? 'Pause' : 'Play'}
                 onClick={(e) => {
                   e.stopPropagation();
+                  triggerHaptic('light');
                   togglePlayPause();
                 }}
-                className={`w-10 h-10 rounded-full flex items-center justify-center text-white active:scale-90 transition ${
+                className={`min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center text-white active:scale-90 transition-transform transition-colors ${
                   isYtm || isSpotify ? 'hover:bg-white/10' : 'bg-white/14 hover:bg-white/22'
                 }`}
               >
@@ -162,11 +188,11 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
         aria-label="Primary navigation"
         className={`pointer-events-auto flex items-center justify-between ${
           isYtm
-            ? 'w-full bg-[#111111] border-t border-white/10 px-2 pt-1.5 pb-[max(env(safe-area-inset-bottom,0px),10px)]'
+            ? 'w-full bg-[#111111] border-t border-white/10 px-2 pt-1.5 pb-[max(var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)),10px)]'
             : isSpotify
-              ? 'w-full bg-gradient-to-t from-[#000000] via-[#121212]/98 to-[#121212]/90 border-t border-white/[0.06] px-2 pt-1.5 pb-[max(env(safe-area-inset-bottom,0px),10px)]'
+              ? 'w-full bg-gradient-to-t from-[#000000] via-[#121212]/98 to-[#121212]/92 border-t border-white/10 px-2 pt-1.5 pb-[max(var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)),10px)]'
               : isVinyl
-                ? 'w-full max-w-[440px] bg-[#161210]/95 border border-amber-100/12 rounded-[22px] p-1.5 shadow-2xl'
+                ? 'w-full max-w-[440px] ios-glass bg-[#161210]/88 border border-amber-100/12 rounded-[22px] p-1.5 shadow-[0_16px_40px_rgba(0,0,0,0.55)]'
                 : 'w-full max-w-[440px] ios-glass rounded-[28px] p-1.5'
         }`}
       >
@@ -177,10 +203,13 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
               key={id}
               type="button"
               id={`nav-${id}`}
-              onClick={() => onSelectTab(id)}
-              className={`relative flex-1 flex flex-col items-center justify-center gap-0.5 py-2 transition-colors transition-transform duration-200 active:scale-95 ${
+              onClick={() => {
+                if (!active) triggerHaptic('light');
+                onSelectTab(id);
+              }}
+              className={`relative flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1.5 transition-colors transition-transform duration-200 active:scale-95 ${
                 isYtm || isSpotify ? 'rounded-xl' : 'rounded-[22px]'
-              } ${active ? 'text-white' : 'text-white/55 hover:text-white/85'}`}
+              } ${active ? 'text-white' : 'text-white/65 hover:text-white/90'}`}
             >
               {active && !isYtm && !isSpotify && (
                 <span
@@ -204,7 +233,7 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
               />
               <span
                 className={`relative text-[10.5px] font-semibold tracking-tight ${
-                  active ? 'text-white' : 'text-white/55'
+                  active ? 'text-white' : 'text-white/65'
                 }`}
               >
                 {label}

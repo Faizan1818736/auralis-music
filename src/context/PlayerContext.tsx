@@ -21,6 +21,7 @@ import { NativeAudio } from '../services/nativePlugins';
 import { addListenSeconds, recordValidPlay } from '../services/statsStore';
 import { isStreamUrlExpired } from '../services/youtubeApi';
 import { dedupeTracks, filterOutExistingTracks } from '../utils/dedupe';
+import { triggerHaptic } from '../utils/haptics';
 import { useLibrary } from './LibraryContext';
 import { useTheme } from './ThemeContext';
 
@@ -1138,6 +1139,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         return next;
       });
       showToast(`Playing next: ${track.title}`);
+      triggerHaptic('light');
     },
     [playTrack, showToast],
   );
@@ -1164,6 +1166,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         return next;
       });
       showToast(`Playing next: ${target.title}`);
+      triggerHaptic('light');
     },
     [showToast],
   );

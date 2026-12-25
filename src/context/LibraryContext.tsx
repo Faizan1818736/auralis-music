@@ -24,6 +24,7 @@ import {
 import { ensurePlayableTrack } from '../services/musicProvider';
 import { fetchSyncedLyrics } from '../services/lyricsApi';
 import { generateId, safeStorageGet, safeStorageSet } from '../utils/format';
+import { setHapticsEnabledCache, triggerHaptic } from '../utils/haptics';
 
 const LIKED_KEY = 'auralis_liked_songs';
 const PINNED_KEY = 'auralis_pinned_tracks';
@@ -43,6 +44,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   saveToPhoneStorage: true,
   reduceBlur: false,
   preferredRefreshHz: 0,
+  hapticsEnabled: true,
 };
 
 interface LibraryContextValue {
@@ -160,6 +162,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   useEffect(() => safeStorageSet(SEARCHES_KEY, recentSearches), [recentSearches]);
   useEffect(() => {
     safeStorageSet(SETTINGS_KEY, settings);
+    setHapticsEnabledCache(settings.hapticsEnabled ?? true);
     document.documentElement.setAttribute('data-reduce-blur', settings.reduceBlur ? 'true' : 'false');
     try {
       localStorage.setItem(SOURCE_MODE_KEY, settings.sourceMode);
@@ -206,6 +209,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
 
   const toggleLike = useCallback(
     (track: Track) => {
+      triggerHaptic('light');
       setLikedSongs((prev) => {
         const exists = prev.some((t) => t.id === track.id);
         if (exists) {
@@ -221,6 +225,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
 
   const togglePin = useCallback(
     (track: Track) => {
+      triggerHaptic('medium');
       setPinnedTracks((prev) => {
         const exists = prev.some((t) => t.id === track.id);
         if (exists) {

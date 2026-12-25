@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { MoreVertical } from 'lucide-react';
 import type { Track } from '../types/music';
 import { formatTime } from '../utils/format';
@@ -12,7 +13,7 @@ interface TrackRowProps {
   showDuration?: boolean;
 }
 
-export function TrackRow({
+export const TrackRow = memo(function TrackRow({
   track,
   isActive,
   isPlaying,
@@ -22,7 +23,7 @@ export function TrackRow({
 }: TrackRowProps) {
   return (
     <div
-      className={`track-row-perf group flex items-center gap-3 px-2.5 py-2 rounded-2xl transition-colors duration-150 cursor-pointer ${
+      className={`track-row-perf group flex items-center gap-3 px-2.5 py-2 rounded-2xl transition-colors transition-transform duration-150 active:scale-[0.985] cursor-pointer ${
         isActive ? 'bg-white/10' : 'hover:bg-white/[0.06] active:bg-white/10'
       }`}
       onClick={onPlay}
@@ -45,7 +46,7 @@ export function TrackRow({
       />
 
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 min-w-0">
           <p
             className={`truncate text-[15px] font-semibold leading-snug ${
               isActive ? 'text-[var(--accent-primary)]' : 'text-white/95'
@@ -56,13 +57,13 @@ export function TrackRow({
         </div>
 
         <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
-          <p className="truncate text-[13px] text-white/60">{track.artist}</p>
+          <p className="truncate text-[13px] text-white/65">{track.artist}</p>
         </div>
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
         {showDuration && track.durationSec > 0 && (
-          <span className="hidden sm:inline text-xs text-white/45 tabular-nums pr-1">
+          <span className="hidden sm:inline text-xs text-white/55 tabular-nums pr-1">
             {formatTime(track.durationSec)}
           </span>
         )}
@@ -73,11 +74,11 @@ export function TrackRow({
             e.stopPropagation();
             onMore();
           }}
-          className="p-2 rounded-full text-white/55 hover:text-white hover:bg-white/10 active:scale-90 transition"
+          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-white/65 hover:text-white hover:bg-white/10 active:scale-90 transition-colors transition-transform"
         >
           <MoreVertical className="w-[18px] h-[18px]" />
         </button>
       </div>
     </div>
   );
-}
+});

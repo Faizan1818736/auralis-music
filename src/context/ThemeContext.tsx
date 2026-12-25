@@ -75,7 +75,9 @@ export const THEME_OPTIONS: ThemeDefinition[] = [
 
 const THEME_STORAGE_KEY = 'auralis_theme';
 const GLASS_STORAGE_KEY = 'auralis_glass';
+const GLASS_BLUR_STORAGE_KEY = 'auralis_glass_blur';
 const APP_STYLE_STORAGE_KEY = 'auralis_app_style';
+export const DEFAULT_GLASS_BLUR_PX = 18;
 
 interface ThemeContextValue {
   theme: ThemeId;
@@ -84,6 +86,8 @@ interface ThemeContextValue {
   setAppStyle: (style: AppStyleId) => void;
   glassMode: GlassMode;
   setGlassMode: (mode: GlassMode) => void;
+  glassBlurPx: number;
+  setGlassBlurPx: (px: number) => void;
   adaptivePalette: ExtractedPalette;
   updateAdaptiveFromArtwork: (artworkUrl: string, seed?: string) => void;
 }
@@ -120,6 +124,24 @@ function readInitialGlass(): GlassMode {
   return 'frosted';
 }
 
+function clampBlurPx(px: number): number {
+  if (!Number.isFinite(px)) return DEFAULT_GLASS_BLUR_PX;
+  const snapped = Math.round(px / 2) * 2;
+  return Math.max(0, Math.min(32, snapped));
+}
+
+function readInitialGlassBlur(): number {
+  try {
+    const raw = localStorage.getItem(GLASS_BLUR_STORAGE_KEY);
+    if (raw !== null) {
+      return clampBlurPx(parseInt(raw, 10));
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_GLASS_BLUR_PX;
+}
+
 function applyAdaptiveVars(palette: ExtractedPalette) {
   const root = document.documentElement;
   root.style.setProperty('--adaptive-primary', palette.primary);
@@ -134,6 +156,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemeId>(readInitialTheme);
   const [appStyle, setAppStyleState] = useState<AppStyleId>(readInitialAppStyle);
   const [glassMode, setGlassModeState] = useState<GlassMode>(readInitialGlass);
+  const [glassBlurPx, setGlassBlurPxState] = useState<number>(readInitialGlassBlur);
   const [adaptivePalette, setAdaptivePalette] = useState<ExtractedPalette>(DEFAULT_ADAPTIVE_PALETTE);
 
   const setTheme = useCallback((next: ThemeId) => {
@@ -163,6 +186,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const setGlassBlurPx = useCallback((px: number) => {
+    const clamped = clampBlurPx(px);
+    setGlassBlurPxState(clamped);
+    try {
+      localStorage.setItem(GLASS_BLUR_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-theme', theme);
@@ -178,6 +211,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.setAttribute('data-glass', glassMode);
   }, [glassMode]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--auralis-glass-blur', `${glassBlurPx}px`);
+    if (glassBlurPx === 0) {
+      root.setAttribute('data-glass-zero', 'true');
+    } else {
+      root.removeAttribute('data-glass-zero');
+    }
+  }, [glassBlurPx]);
 
   useEffect(() => {
     applyAdaptiveVars(adaptivePalette);
@@ -201,10 +244,23 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setAppStyle,
       glassMode,
       setGlassMode,
+      glassBlurPx,
+      setGlassBlurPx,
       adaptivePalette,
       updateAdaptiveFromArtwork,
     }),
-    [theme, setTheme, appStyle, setAppStyle, glassMode, setGlassMode, adaptivePalette, updateAdaptiveFromArtwork],
+    [
+      theme,
+      setTheme,
+      appStyle,
+      setAppStyle,
+      glassMode,
+      setGlassMode,
+      glassBlurPx,
+      setGlassBlurPx,
+      adaptivePalette,
+      updateAdaptiveFromArtwork,
+    ],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

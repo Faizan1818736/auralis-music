@@ -132,20 +132,20 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
   };
 
   return (
-    <div className="pt-safe px-4 pb-44">
+    <div className="pt-safe px-4 pb-dock">
       <header className="pt-2 pb-4">
         <h1 className="font-display text-[28px] sm:text-[32px] font-extrabold tracking-tight text-white">
           Search
         </h1>
-        <p className="text-[13px] text-white/55 mt-0.5">
+        <p className="text-[13px] text-white/65 mt-0.5">
           Search songs, artists, covers & lo-fi
         </p>
       </header>
 
       {/* Sticky Glass Search Bar + Filter Pills */}
       <div className="sticky top-0 z-20 -mx-4 px-4 pt-1 pb-3">
-        <div className="ios-glass rounded-[22px] flex items-center gap-2.5 px-3.5 py-2.5">
-          <Search className="w-[18px] h-[18px] text-white/60 shrink-0" />
+        <div className="ios-glass rounded-[22px] flex items-center gap-2.5 pl-3.5 pr-1.5 py-1.5 focus-within:border-[var(--accent-primary)]/70 focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/25 transition-colors">
+          <Search className="w-[18px] h-[18px] text-white/65 shrink-0" />
           <input
             ref={inputRef}
             id="search-input"
@@ -153,18 +153,20 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Songs, artists, covers, lo-fi…"
-            className="w-full bg-transparent text-[15px] text-white placeholder:text-white/45 focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+            className="w-full py-1.5 bg-transparent text-[15px] text-white placeholder:text-white/45 focus:outline-none [&::-webkit-search-cancel-button]:hidden"
           />
           {loading ? (
-            <Loader2 className="w-[18px] h-[18px] text-[var(--accent-primary)] animate-spin shrink-0" />
+            <span className="min-w-[40px] min-h-[40px] flex items-center justify-center shrink-0">
+              <Loader2 className="w-[18px] h-[18px] text-[var(--accent-primary)] animate-spin" />
+            </span>
           ) : query ? (
             <button
               type="button"
               onClick={() => setQuery('')}
               aria-label="Clear search"
-              className="p-1 rounded-full bg-white/12 text-white/80 hover:text-white"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-white/75 hover:text-white hover:bg-white/12 active:scale-90 transition-transform"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           ) : null}
         </div>
@@ -206,7 +208,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
             <section>
               <div className="flex items-center justify-between mb-2.5">
                 <h2 className="text-[14px] font-bold text-white/85 flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-white/55" />
+                  <Clock className="w-3.5 h-3.5 text-white/65" />
                   Recent searches
                 </h2>
                 <button
@@ -306,7 +308,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
           ) : hasSearched ? (
             <div className="ios-surface rounded-[26px] p-8 text-center mt-6">
               <p className="font-display text-base font-bold text-white">No tracks found</p>
-              <p className="text-sm text-white/55 mt-1">
+              <p className="text-sm text-white/65 mt-1">
                 {sourceMode === 'both'
                   ? 'Try another keyword or switch filter tabs.'
                   : 'Try another keyword or switch Music Sources in Settings.'}
