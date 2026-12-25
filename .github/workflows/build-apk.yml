@@ -12,6 +12,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -20,17 +22,22 @@ jobs:
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '20'
           cache: 'npm'
 
-      - name: Set up Java 17
+      - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
 
       - name: Build web bundle with OTA bundle ID
         env:
@@ -64,8 +71,15 @@ jobs:
           }
           EOF
 
+      - name: Upload app-debug.apk build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: auralis-debug-apk
+          path: app-debug.apk
+          if-no-files-found: error
+
       - name: Publish APK, dist.zip & version.json to GitHub Release
-        uses: softprops/action-release@v2
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Auralis v1.0.${{ github.run_number }}
