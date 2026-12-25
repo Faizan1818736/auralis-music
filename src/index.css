@@ -443,7 +443,7 @@
   text-shadow: 0 0 22px rgba(var(--accent-rgb), 0.48), 0 2px 10px rgba(0, 0, 0, 0.32);
 }
 
-/* 4 Layout Themes (independent from the 5 Color Themes) */
+/* 4 Cohesive App Styles (independent from the 5 Color Themes) */
 @keyframes vinylSpin {
   from {
     transform: rotate(0deg);
@@ -455,7 +455,7 @@
 
 .vinyl-disc {
   background:
-    radial-gradient(circle at center, #111 0%, #111 22%, #242429 22.8%, #0d0d10 24%, #1f1f24 30%, #0d0d10 31.5%, #1d1d22 39%, #0c0c0f 40.5%, #1e1e23 48%, #0d0d10 50%, #1c1c21 58%, #0b0b0e 60%, #1a1a1f 68%, #0c0c0f 70%, #16161b 82%, #0a0a0d 100%);
+    radial-gradient(circle at center, #141210 0%, #141210 22%, #282420 22.8%, #0d0c0b 24%, #211f1d 30%, #0d0c0b 31.5%, #1f1d1b 39%, #0c0b0a 40.5%, #201e1c 48%, #0d0c0b 50%, #1d1b19 58%, #0b0a09 60%, #1b1917 68%, #0c0b0a 70%, #171513 82%, #0a0908 100%);
   animation: vinylSpin 14s linear infinite;
   animation-play-state: paused;
   will-change: transform;
@@ -465,47 +465,67 @@
   animation-play-state: running;
 }
 
-/* Vinyl Studio: warm editorial cards & anchored dock bar */
-[data-layout='vinyl-studio'] .ios-surface,
-[data-layout='vinyl-studio'] .ios-glass-tile {
-  background: linear-gradient(160deg, rgba(255, 244, 224, 0.065), rgba(20, 17, 15, 0.72));
-  border-color: rgba(255, 232, 198, 0.14);
+/* 1) Auralis Special (Default) — deep obsidian glass */
+[data-app-style='auralis_special'] .ambient-mesh {
+  background-color: var(--bg-base);
 }
 
-[data-layout='vinyl-studio'] .dock-nav-bar {
-  max-width: 100%;
-  border-radius: 20px 20px 0 0;
-  border-bottom: none;
-}
-
-/* Poster Luxe: bold hero surfaces & cinema polish */
-[data-layout='poster-luxe'] .ios-surface,
-[data-layout='poster-luxe'] .ios-glass-tile {
-  border-radius: 28px;
-  border-color: rgba(255, 255, 255, 0.16);
-}
-
-/* Minimal Zen: high-contrast OLED ultra-clean cards (zero blur for max smoothness) */
-[data-layout='minimal-zen'] {
-  --bg-base: #000000;
+/* 2) YouTube Music — pure pitch-black (#030303) OLED surface */
+[data-app-style='youtube_music'] {
+  --bg-base: #030303;
+  --glass-bg: #111111;
+  --glass-bg-strong: #151515;
   --glass-blur: none;
-  --glass-bg: rgba(8, 8, 10, 0.96);
-  --glass-bg-strong: rgba(5, 5, 7, 0.98);
   --orb-opacity: 0.14;
 }
 
-[data-layout='minimal-zen'] .ios-surface,
-[data-layout='minimal-zen'] .ios-glass-tile {
-  background: #0a0a0d;
-  border-color: rgba(255, 255, 255, 0.13);
+[data-app-style='youtube_music'] .ios-surface,
+[data-app-style='youtube_music'] .ios-glass-tile {
+  background: #141414;
+  border-color: rgba(255, 255, 255, 0.08);
   box-shadow: none;
 }
 
-[data-layout='minimal-zen'] .ios-glass,
-[data-layout='minimal-zen'] .ios-glass-strong {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+/* 3) Spotify — deep charcoal (#121212) base with subtle top ambient wash */
+[data-app-style='spotify'] {
+  --bg-base: #121212;
+  --glass-bg: #181818;
+  --glass-bg-strong: #202020;
+  --glass-blur: none;
+  --orb-opacity: 0.24;
+}
+
+[data-app-style='spotify'] .ios-surface,
+[data-app-style='spotify'] .ios-glass-tile {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.06);
   box-shadow: none;
+}
+
+/* 4) Vinyl Studio — warm matte dark studio finish with subtle hairline borders */
+[data-app-style='vinyl_studio'] {
+  --bg-base: #100d0b;
+  --orb-opacity: 0.28;
+}
+
+[data-app-style='vinyl_studio'] .ios-surface,
+[data-app-style='vinyl_studio'] .ios-glass-tile {
+  background: linear-gradient(160deg, rgba(255, 240, 214, 0.06), rgba(22, 18, 15, 0.78));
+  border-color: rgba(255, 232, 198, 0.13);
+}
+
+.vinyl-sleeve-card::after {
+  content: '';
+  position: absolute;
+  top: 7%;
+  bottom: 7%;
+  right: -7px;
+  width: 14px;
+  border-radius: 0 9999px 9999px 0;
+  background: radial-gradient(circle at left center, #25221e 0%, #0d0c0b 65%, #1d1a17 100%);
+  border: 1px solid rgba(255, 236, 204, 0.12);
+  border-left: none;
+  z-index: -1;
 }
 
 /* Reduced motion */

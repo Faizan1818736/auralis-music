@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpToLine,
   CheckCircle2,
   ChevronDown,
   Download,
   Heart,
+  ListEnd,
   ListMusic,
   Loader2,
   MicVocal,
@@ -16,6 +18,7 @@ import {
   Repeat,
   Repeat1,
   Scissors,
+  Share2,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -73,6 +76,9 @@ export function NowPlayingSheet() {
     setVolume,
     toggleShuffle,
     cycleRepeat,
+    addPlayNext,
+    addToQueue,
+    promoteToPlayNext,
     removeFromQueue,
     moveQueueItem,
     clearUpcoming,
@@ -88,7 +94,7 @@ export function NowPlayingSheet() {
     openActionSheet,
     showToast,
   } = useLibrary();
-  const { adaptivePalette, layoutTheme } = useTheme();
+  const { adaptivePalette, appStyle } = useTheme();
 
   const [mode, setMode] = useState<SheetMode>('artwork');
   const [lyrics, setLyrics] = useState<LyricsData | null>(null);
@@ -474,26 +480,31 @@ export function NowPlayingSheet() {
       aria-modal="true"
       aria-label="Now Playing"
     >
-      {/* Static Cover-Tinted Ambient Glow / Poster Luxe Full-Bleed Backdrop */}
+      {/* Cohesive Backdrop per App Style */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
-        {layoutTheme === 'poster-luxe' ? (
+        {appStyle === 'youtube_music' ? (
           <>
-            <img
-              src={currentTrack.artworkUrl}
-              alt=""
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover scale-105 opacity-75"
-            />
             <div
               className="absolute inset-0"
               style={{
-                background:
-                  'linear-gradient(180deg, rgba(6,7,11,0.58) 0%, rgba(6,7,11,0.22) 34%, rgba(6,7,11,0.78) 68%, rgba(6,7,11,0.97) 100%)',
+                background: `radial-gradient(circle at 50% 28%, rgba(${adaptivePalette.primaryRgb}, 0.22) 0%, #030303 65%)`,
               }}
             />
           </>
-        ) : layoutTheme === 'minimal-zen' ? (
-          <div className="absolute inset-0 bg-[#000000]" />
+        ) : appStyle === 'spotify' ? (
+          <div
+            className="absolute inset-0"
+            style={{
+              background: `linear-gradient(180deg, rgba(${adaptivePalette.primaryRgb}, 0.42) 0%, rgba(18,18,18,0.92) 55%, #121212 100%)`,
+            }}
+          />
+        ) : appStyle === 'vinyl_studio' ? (
+          <div
+            className="absolute inset-0"
+            style={{
+              background: `radial-gradient(circle at 50% 26%, rgba(${adaptivePalette.primaryRgb}, 0.24) 0%, #100d0b 68%)`,
+            }}
+          />
         ) : (
           <>
             <div
@@ -603,18 +614,18 @@ export function NowPlayingSheet() {
               onTouchEnd={handleArtworkTouchEnd}
               onClick={handleArtworkClick}
             >
-              {layoutTheme === 'vinyl-studio' ? (
-                <div className="relative flex items-center justify-center w-[min(74vw,35vh,296px)] aspect-square shrink-0">
-                  {/* Subtle tonearm accent */}
+              {appStyle === 'vinyl_studio' ? (
+                <div className="relative flex items-center justify-center w-[min(86vw,340px)] h-[min(60vw,28vh,228px)] shrink-0">
+                  {/* Emerging spinning vinyl disc behind sleeve */}
                   <div
-                    className="pointer-events-none absolute -top-2 right-3 w-2 h-24 rounded-full bg-gradient-to-b from-amber-200/80 to-white/30 origin-top shadow-lg z-20 transition-transform duration-500"
-                    style={{ transform: isPlaying ? 'rotate(24deg)' : 'rotate(6deg)' }}
-                  />
-                  {/* Spinning grooved vinyl disc */}
-                  <div
-                    className={`vinyl-disc ${isPlaying ? 'vinyl-disc-playing' : ''} relative w-full h-full rounded-full border border-white/15 shadow-2xl flex items-center justify-center`}
+                    className={`vinyl-disc ${isPlaying ? 'vinyl-disc-playing' : ''} absolute right-[4%] top-1/2 -translate-y-1/2 w-[min(56vw,26vh,212px)] aspect-square rounded-full border border-white/15 shadow-2xl flex items-center justify-center transition-transform duration-700`}
+                    style={{
+                      transform: isPlaying
+                        ? 'translate3d(0, -50%, 0)'
+                        : 'translate3d(-24%, -50%, 0)',
+                    }}
                   >
-                    <div className="w-[46%] h-[46%] rounded-full overflow-hidden border-[3px] border-black/80 shadow-inner">
+                    <div className="w-[38%] h-[38%] rounded-full overflow-hidden border-[3px] border-black/85">
                       <TrackArtwork
                         src={currentTrack.artworkUrl}
                         fallbackSrc={currentTrack.originalArtworkUrl}
@@ -622,39 +633,50 @@ export function NowPlayingSheet() {
                         className="w-full h-full rounded-full"
                       />
                     </div>
-                    <div className="pointer-events-none absolute w-4 h-4 rounded-full bg-[#09090b] border border-white/30" />
+                    <div className="pointer-events-none absolute w-3 h-3 rounded-full bg-[#100d0b] border border-amber-200/35" />
                   </div>
-                </div>
-              ) : layoutTheme === 'poster-luxe' ? (
-                <div className="w-full h-full flex items-end justify-center pb-2">
-                  <span className="rounded-full bg-black/45 border border-white/15 px-3 py-1 text-[10.5px] font-semibold text-white/75 tracking-wide">
-                    Double-tap left / right to seek ±10s
-                  </span>
+                  {/* Album sleeve in front */}
+                  <div className="relative z-10 -translate-x-[16%] w-[min(58vw,27vh,220px)] aspect-square rounded-2xl shadow-[0_18px_40px_rgba(0,0,0,0.75)] border border-amber-100/15 overflow-hidden">
+                    <TrackArtwork
+                      src={currentTrack.artworkUrl}
+                      fallbackSrc={currentTrack.originalArtworkUrl}
+                      alt={currentTrack.title}
+                      className="w-full h-full rounded-2xl"
+                    />
+                  </div>
                 </div>
               ) : (
                 <div
                   className={`${
-                    layoutTheme === 'minimal-zen'
-                      ? 'w-[min(58vw,28vh,228px)]'
-                      : 'w-[min(72vw,34vh,290px)]'
+                    appStyle === 'youtube_music'
+                      ? 'w-[min(78vw,36vh,310px)] rounded-xl'
+                      : appStyle === 'spotify'
+                        ? 'w-[min(78vw,36vh,306px)] rounded-xl'
+                        : 'w-[min(72vw,34vh,290px)] rounded-[26px]'
                   } aspect-square shrink-0 transition-transform duration-300`}
                   style={{
-                    transform: isPlaying ? 'scale(1)' : 'scale(0.88)',
+                    transform:
+                      appStyle === 'auralis_special'
+                        ? isPlaying
+                          ? 'scale(1)'
+                          : 'scale(0.88)'
+                        : 'scale(1)',
                     transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
                     boxShadow:
-                      layoutTheme === 'minimal-zen'
-                        ? 'none'
+                      appStyle === 'youtube_music'
+                        ? '0 18px 42px rgba(0, 0, 0, 0.72)'
                         : isPlaying
-                          ? `0 22px 50px -10px rgba(${adaptivePalette.primaryRgb}, 0.48), 0 16px 36px rgba(0, 0, 0, 0.65)`
+                          ? `0 22px 50px -10px rgba(${adaptivePalette.primaryRgb}, 0.44), 0 16px 36px rgba(0, 0, 0, 0.65)`
                           : '0 14px 30px rgba(0, 0, 0, 0.5)',
-                    borderRadius: '26px',
                   }}
                 >
                   <TrackArtwork
                     src={currentTrack.artworkUrl}
                     fallbackSrc={currentTrack.originalArtworkUrl}
                     alt={currentTrack.title}
-                    className="w-full h-full rounded-[26px] border border-white/15"
+                    className={`w-full h-full border border-white/12 ${
+                      appStyle === 'auralis_special' ? 'rounded-[26px]' : 'rounded-xl'
+                    }`}
                   />
                 </div>
               )}
@@ -937,6 +959,17 @@ export function NowPlayingSheet() {
                         </button>
 
                         <div className="flex items-center shrink-0">
+                          {pos > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => promoteToPlayNext(idx)}
+                              aria-label="Play next"
+                              title="Play next"
+                              className="p-1.5 text-[var(--accent-primary)] hover:text-white transition-colors"
+                            >
+                              <ArrowUpToLine className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={pos === 0}
@@ -976,10 +1009,17 @@ export function NowPlayingSheet() {
         </div>
 
         {/* Bottom Controls */}
-        <div className="shrink-0 space-y-3.5 pb-1">
+        <div className="shrink-0 space-y-3 pb-1">
+          {/* Title + Heart / Download */}
           <div className="flex items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1">
-              <h2 className="truncate font-display text-[21px] sm:text-[23px] font-extrabold text-white leading-tight">
+              <h2
+                className={`truncate font-display text-white leading-tight ${
+                  appStyle === 'spotify'
+                    ? 'text-[23px] font-extrabold tracking-tight'
+                    : 'text-[21px] sm:text-[23px] font-extrabold'
+                }`}
+              >
                 {currentTrack.title}
               </h2>
               <p className="truncate text-[14.5px] font-medium text-white/68 mt-0.5">
@@ -987,7 +1027,84 @@ export function NowPlayingSheet() {
               </p>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            {appStyle !== 'youtube_music' && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {appStyle !== 'spotify' && currentTrack.source !== 'local' && (
+                  <button
+                    type="button"
+                    disabled={isDownloading}
+                    onClick={() =>
+                      downloaded ? removeDownload(currentTrack.id) : downloadTrack(currentTrack)
+                    }
+                    aria-label={downloaded ? 'Remove offline download' : 'Download offline'}
+                    className={`h-10 w-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/18 active:scale-90 transition-transform transition-colors ${
+                      downloaded ? 'text-emerald-400' : 'text-white/80'
+                    }`}
+                  >
+                    {isDownloading ? (
+                      <Loader2 className="w-[18px] h-[18px] animate-spin" />
+                    ) : downloaded ? (
+                      <CheckCircle2 className="w-[18px] h-[18px]" />
+                    ) : (
+                      <Download className="w-[18px] h-[18px]" />
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => toggleLike(currentTrack)}
+                  aria-label={liked ? 'Unlike track' : 'Like track'}
+                  className={`h-10 w-10 rounded-full flex items-center justify-center active:scale-90 transition-transform transition-colors ${
+                    appStyle === 'spotify'
+                      ? liked
+                        ? 'text-[var(--accent-primary)]'
+                        : 'text-white/75 hover:text-white'
+                      : liked
+                        ? 'bg-white/10 text-[var(--accent-primary)]'
+                        : 'bg-white/10 text-white/80 hover:bg-white/18'
+                  }`}
+                >
+                  <Heart className="w-5 h-5" fill={liked ? 'currentColor' : 'none'} />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* YouTube Music Style Scrollable Action Pill Bar */}
+          {appStyle === 'youtube_music' && (
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-1 px-1">
+              <button
+                type="button"
+                onClick={() => toggleLike(currentTrack)}
+                className={`shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold border ${
+                  liked
+                    ? 'bg-white/18 border-white/25 text-[var(--accent-primary)]'
+                    : 'bg-[#1c1c1c] border-white/10 text-white/90'
+                }`}
+              >
+                <Heart className="w-3.5 h-3.5" fill={liked ? 'currentColor' : 'none'} />
+                {liked ? 'Liked' : 'Like'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => addPlayNext(currentTrack)}
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold bg-[#1c1c1c] border border-white/10 text-white/90"
+              >
+                <ListMusic className="w-3.5 h-3.5" />
+                Play Next
+              </button>
+
+              <button
+                type="button"
+                onClick={() => addToQueue(currentTrack)}
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold bg-[#1c1c1c] border border-white/10 text-white/90"
+              >
+                <ListEnd className="w-3.5 h-3.5" />
+                Queue
+              </button>
+
               {currentTrack.source !== 'local' && (
                 <button
                   type="button"
@@ -995,42 +1112,54 @@ export function NowPlayingSheet() {
                   onClick={() =>
                     downloaded ? removeDownload(currentTrack.id) : downloadTrack(currentTrack)
                   }
-                  aria-label={downloaded ? 'Remove offline download' : 'Download offline'}
-                  className={`h-10 w-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/18 active:scale-90 transition-transform transition-colors ${
-                    downloaded ? 'text-emerald-400' : 'text-white/80'
-                  }`}
+                  className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold bg-[#1c1c1c] border border-white/10 text-white/90 disabled:opacity-50"
                 >
                   {isDownloading ? (
-                    <Loader2 className="w-[18px] h-[18px] animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : downloaded ? (
-                    <CheckCircle2 className="w-[18px] h-[18px]" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
                   ) : (
-                    <Download className="w-[18px] h-[18px]" />
+                    <Download className="w-3.5 h-3.5" />
                   )}
+                  {downloaded ? 'Saved' : 'Download'}
                 </button>
               )}
 
               <button
                 type="button"
-                onClick={() => toggleLike(currentTrack)}
-                aria-label={liked ? 'Unlike track' : 'Like track'}
-                className={`h-10 w-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/18 active:scale-90 transition-transform transition-colors ${
-                  liked ? 'text-[var(--accent-primary)]' : 'text-white/80'
-                }`}
+                onClick={() => {
+                  const info = `${currentTrack.title} — ${currentTrack.artist} (via Auralis)`;
+                  if (typeof navigator.share === 'function') {
+                    navigator.share({ title: currentTrack.title, text: info }).catch(() => {});
+                  } else {
+                    navigator.clipboard?.writeText(info).catch(() => {});
+                    showToast('Track info copied');
+                  }
+                }}
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold bg-[#1c1c1c] border border-white/10 text-white/90"
               >
-                <Heart className="w-5 h-5" fill={liked ? 'currentColor' : 'none'} />
+                <Share2 className="w-3.5 h-3.5" />
+                Share
               </button>
             </div>
-          </div>
+          )}
 
+          {/* Scrubber + Timestamps */}
           <div>
             <div className="relative h-6 flex items-center">
-              <div className="w-full h-[6px] rounded-full bg-white/18 overflow-hidden">
+              <div
+                className={`w-full rounded-full bg-white/18 overflow-hidden ${
+                  appStyle === 'spotify' ? 'h-[4px]' : 'h-[6px]'
+                }`}
+              >
                 <div
                   className="h-full rounded-full"
                   style={{
                     width: `${progressPct}%`,
-                    background: 'linear-gradient(90deg, rgba(255,255,255,0.75), #ffffff)',
+                    background:
+                      appStyle === 'vinyl_studio'
+                        ? 'var(--accent-primary)'
+                        : 'linear-gradient(90deg, rgba(255,255,255,0.75), #ffffff)',
                   }}
                 />
               </div>
@@ -1050,12 +1179,23 @@ export function NowPlayingSheet() {
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
               />
             </div>
-            <div className="flex justify-between text-[12px] font-medium text-white/55 tabular-nums -mt-1">
+            <div
+              className={`flex justify-between text-[12px] font-medium tabular-nums -mt-1 ${
+                appStyle === 'vinyl_studio'
+                  ? 'font-mono text-[var(--accent-primary)] drop-shadow-[0_0_8px_rgba(var(--accent-rgb),0.6)]'
+                  : 'text-white/55'
+              }`}
+            >
               <span>{formatTime(displayTime)}</span>
-              <span>-{formatTime(Math.max(0, effectiveDuration - displayTime))}</span>
+              <span>
+                {appStyle === 'spotify' || appStyle === 'youtube_music'
+                  ? formatTime(effectiveDuration)
+                  : `-${formatTime(Math.max(0, effectiveDuration - displayTime))}`}
+              </span>
             </div>
           </div>
 
+          {/* Transport Controls */}
           <div className="flex items-center justify-between px-1">
             <button
               type="button"
@@ -1072,36 +1212,33 @@ export function NowPlayingSheet() {
               type="button"
               onClick={playPrevTrack}
               aria-label="Previous track"
-              className={`${
-                layoutTheme === 'minimal-zen' ? 'p-4' : 'p-3'
-              } rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors`}
+              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors"
             >
-              <SkipBack className={layoutTheme === 'minimal-zen' ? 'w-9 h-9' : 'w-7 h-7'} fill="currentColor" />
+              <SkipBack className="w-7 h-7" fill="currentColor" />
             </button>
 
             <button
               type="button"
               onClick={togglePlayPause}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className={`${
-                layoutTheme === 'minimal-zen' ? 'w-[86px] h-[86px]' : 'w-[70px] h-[70px]'
-              } rounded-full flex items-center justify-center bg-white text-[#07090d] shadow-2xl active:scale-92 transition-transform`}
+              className={`w-[68px] h-[68px] rounded-full flex items-center justify-center active:scale-92 transition-transform shadow-2xl ${
+                appStyle === 'vinyl_studio'
+                  ? 'bg-accent text-[#0a0908] ring-4 ring-white/10'
+                  : 'bg-white text-[#07090d]'
+              }`}
               style={{
                 boxShadow:
-                  layoutTheme === 'minimal-zen'
+                  appStyle === 'spotify' || appStyle === 'youtube_music'
                     ? 'none'
                     : `0 10px 28px rgba(${adaptivePalette.primaryRgb}, 0.36)`,
               }}
             >
               {isLoadingAudio ? (
-                <Loader2 className={layoutTheme === 'minimal-zen' ? 'w-9 h-9 animate-spin' : 'w-7 h-7 animate-spin'} />
+                <Loader2 className="w-7 h-7 animate-spin" />
               ) : isPlaying ? (
-                <Pause className={layoutTheme === 'minimal-zen' ? 'w-9 h-9' : 'w-7 h-7'} fill="currentColor" />
+                <Pause className="w-7 h-7" fill="currentColor" />
               ) : (
-                <Play
-                  className={layoutTheme === 'minimal-zen' ? 'w-9 h-9 translate-x-[2px]' : 'w-7 h-7 translate-x-[2px]'}
-                  fill="currentColor"
-                />
+                <Play className="w-7 h-7 translate-x-[2px]" fill="currentColor" />
               )}
             </button>
 
@@ -1109,11 +1246,9 @@ export function NowPlayingSheet() {
               type="button"
               onClick={playNextTrack}
               aria-label="Next track"
-              className={`${
-                layoutTheme === 'minimal-zen' ? 'p-4' : 'p-3'
-              } rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors`}
+              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors"
             >
-              <SkipForward className={layoutTheme === 'minimal-zen' ? 'w-9 h-9' : 'w-7 h-7'} fill="currentColor" />
+              <SkipForward className="w-7 h-7" fill="currentColor" />
             </button>
 
             <button
@@ -1156,46 +1291,135 @@ export function NowPlayingSheet() {
             </div>
           </div>
 
-          <div className="flex items-center justify-center gap-2.5 pt-0.5">
-            <button
-              type="button"
-              onClick={() => setMode((m) => (m === 'lyrics' ? 'artwork' : 'lyrics'))}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold transition-colors transition-transform active:scale-95 ${
-                mode === 'lyrics'
-                  ? 'bg-white text-[#08090d] shadow-md'
-                  : 'bg-white/10 text-white/75 hover:bg-white/16'
-              }`}
-            >
-              <MicVocal className="w-4 h-4" />
-              Lyrics
-            </button>
+          {/* Style-Matched Bottom Tabs / Expandable Lyrics Card */}
+          {appStyle === 'youtube_music' ? (
+            <div className="grid grid-cols-3 border-t border-white/10 pt-2.5 -mx-2 text-center">
+              <button
+                type="button"
+                onClick={() => setMode((m) => (m === 'queue' ? 'artwork' : 'queue'))}
+                className={`py-1.5 text-[11.5px] font-bold uppercase tracking-wider border-b-2 transition-colors ${
+                  mode === 'queue'
+                    ? 'text-white border-white'
+                    : 'text-white/55 border-transparent hover:text-white/85'
+                }`}
+              >
+                Up Next
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode((m) => (m === 'lyrics' ? 'artwork' : 'lyrics'))}
+                className={`py-1.5 text-[11.5px] font-bold uppercase tracking-wider border-b-2 transition-colors ${
+                  mode === 'lyrics'
+                    ? 'text-white border-white'
+                    : 'text-white/55 border-transparent hover:text-white/85'
+                }`}
+              >
+                Lyrics
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode((m) => (m === 'stems' ? 'artwork' : 'stems'))}
+                className={`py-1.5 text-[11.5px] font-bold uppercase tracking-wider border-b-2 transition-colors ${
+                  mode === 'stems'
+                    ? 'text-white border-white'
+                    : 'text-white/55 border-transparent hover:text-white/85'
+                }`}
+              >
+                Stems
+              </button>
+            </div>
+          ) : appStyle === 'spotify' ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMode((m) => (m === 'lyrics' ? 'artwork' : 'lyrics'))}
+                  className="flex-1 rounded-2xl px-4 py-2.5 text-left flex items-center justify-between bg-[rgba(var(--accent-rgb),0.24)] border border-white/10 active:scale-[0.985] transition-transform"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-white/75">
+                      Lyrics
+                    </p>
+                    <p className="truncate text-[13px] font-semibold text-white">
+                      {mode === 'lyrics'
+                        ? 'Tap to return to cover'
+                        : lyrics?.synced && lyrics.lines[Math.max(0, activeLyricIdx)]
+                          ? lyrics.lines[Math.max(0, activeLyricIdx)].text
+                          : 'Tap to view synced lyrics'}
+                    </p>
+                  </div>
+                  <MicVocal className="w-4 h-4 text-white/85 shrink-0 ml-2" />
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setMode((m) => (m === 'stems' ? 'artwork' : 'stems'))}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold transition-colors transition-transform active:scale-95 ${
-                mode === 'stems'
-                  ? 'bg-white text-[#08090d] shadow-md'
-                  : 'bg-white/10 text-white/75 hover:bg-white/16'
-              }`}
-            >
-              <Scissors className="w-4 h-4" />
-              Stems
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setMode((m) => (m === 'stems' ? 'artwork' : 'stems'))}
+                  aria-label="Vocal splitter"
+                  className={`h-[52px] w-12 rounded-2xl flex items-center justify-center border shrink-0 ${
+                    mode === 'stems'
+                      ? 'bg-white text-[#121212] border-transparent'
+                      : 'bg-white/10 text-white border-white/10'
+                  }`}
+                >
+                  <Scissors className="w-4 h-4" />
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setMode((m) => (m === 'queue' ? 'artwork' : 'queue'))}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold transition-colors transition-transform active:scale-95 ${
-                mode === 'queue'
-                  ? 'bg-white text-[#08090d] shadow-md'
-                  : 'bg-white/10 text-white/75 hover:bg-white/16'
-              }`}
-            >
-              <ListMusic className="w-4 h-4" />
-              Queue
-            </button>
-          </div>
+                <button
+                  type="button"
+                  onClick={() => setMode((m) => (m === 'queue' ? 'artwork' : 'queue'))}
+                  aria-label="Queue"
+                  className={`h-[52px] w-12 rounded-2xl flex items-center justify-center border shrink-0 ${
+                    mode === 'queue'
+                      ? 'bg-white text-[#121212] border-transparent'
+                      : 'bg-white/10 text-white border-white/10'
+                  }`}
+                >
+                  <ListMusic className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-center gap-2.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setMode((m) => (m === 'lyrics' ? 'artwork' : 'lyrics'))}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold transition-colors transition-transform active:scale-95 ${
+                  mode === 'lyrics'
+                    ? 'bg-white text-[#08090d] shadow-md'
+                    : 'bg-white/10 text-white/75 hover:bg-white/16'
+                }`}
+              >
+                <MicVocal className="w-4 h-4" />
+                Lyrics
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode((m) => (m === 'stems' ? 'artwork' : 'stems'))}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold transition-colors transition-transform active:scale-95 ${
+                  mode === 'stems'
+                    ? 'bg-white text-[#08090d] shadow-md'
+                    : 'bg-white/10 text-white/75 hover:bg-white/16'
+                }`}
+              >
+                <Scissors className="w-4 h-4" />
+                Stems
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode((m) => (m === 'queue' ? 'artwork' : 'queue'))}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold transition-colors transition-transform active:scale-95 ${
+                  mode === 'queue'
+                    ? 'bg-white text-[#08090d] shadow-md'
+                    : 'bg-white/10 text-white/75 hover:bg-white/16'
+                }`}
+              >
+                <ListMusic className="w-4 h-4" />
+                Queue
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

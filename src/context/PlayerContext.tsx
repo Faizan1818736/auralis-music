@@ -51,6 +51,8 @@ interface PlayerContextValue {
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   addPlayNext: (track: Track) => void;
+  playNext: (track: Track) => void;
+  promoteToPlayNext: (index: number) => void;
   addToQueue: (track: Track) => void;
   removeFromQueue: (index: number) => void;
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
@@ -1062,18 +1064,47 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const addPlayNext = useCallback(
     (track: Track) => {
+      if (!stateRef.current.currentTrack) {
+        void playTrack(track, [track]);
+        return;
+      }
       setQueue((prev) => {
+        const curId = stateRef.current.currentTrack?.id;
         const filtered = prev.filter((t) => t.id !== track.id);
-        const curIdx = stateRef.current.currentTrack
-          ? filtered.findIndex((t) => t.id === stateRef.current.currentTrack?.id)
-          : -1;
+        const curIdx = curId ? filtered.findIndex((t) => t.id === curId) : -1;
         const insertAt = curIdx >= 0 ? curIdx + 1 : 0;
         const next = [...filtered];
         next.splice(insertAt, 0, track);
         if (curIdx >= 0) setCurrentIndex(curIdx);
         return next;
       });
-      showToast('Will play next');
+      showToast(`Playing next: ${track.title}`);
+    },
+    [playTrack, showToast],
+  );
+
+  const promoteToPlayNext = useCallback(
+    (index: number) => {
+      const { queue: q, currentIndex: ci } = stateRef.current;
+      const target = q[index];
+      if (!target || index <= ci) return;
+      if (index === ci + 1) {
+        showToast(`Already next: ${target.title}`);
+        return;
+      }
+      setQueue((prev) => {
+        const curId = stateRef.current.currentTrack?.id;
+        const item = prev[index];
+        if (!item) return prev;
+        const next = [...prev];
+        next.splice(index, 1);
+        const newCurIdx = curId ? next.findIndex((t) => t.id === curId) : ci;
+        const insertAt = newCurIdx >= 0 ? newCurIdx + 1 : 0;
+        next.splice(insertAt, 0, item);
+        if (newCurIdx >= 0) setCurrentIndex(newCurIdx);
+        return next;
+      });
+      showToast(`Playing next: ${target.title}`);
     },
     [showToast],
   );
@@ -1219,6 +1250,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       toggleShuffle,
       cycleRepeat,
       addPlayNext,
+      playNext: addPlayNext,
+      promoteToPlayNext,
       addToQueue,
       removeFromQueue,
       moveQueueItem,
@@ -1250,6 +1283,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       toggleShuffle,
       cycleRepeat,
       addPlayNext,
+      promoteToPlayNext,
       addToQueue,
       removeFromQueue,
       moveQueueItem,

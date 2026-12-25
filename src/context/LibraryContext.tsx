@@ -27,6 +27,7 @@ import { fetchSyncedLyrics } from '../services/lyricsApi';
 import { generateId, safeStorageGet, safeStorageSet } from '../utils/format';
 
 const LIKED_KEY = 'auralis_liked_songs';
+const PINNED_KEY = 'auralis_pinned_tracks';
 const PLAYLISTS_KEY = 'auralis_playlists';
 const RECENTS_KEY = 'auralis_recently_played';
 const SEARCHES_KEY = 'auralis_recent_searches';
@@ -47,6 +48,9 @@ interface LibraryContextValue {
   likedSongs: Track[];
   isLiked: (trackId: string) => boolean;
   toggleLike: (track: Track) => void;
+  pinnedTracks: Track[];
+  isPinned: (trackId: string) => boolean;
+  togglePin: (track: Track) => void;
   playlists: Playlist[];
   createPlaylist: (name: string, description?: string) => Playlist;
   saveTracksAsPlaylist: (name: string, tracks: Track[]) => Playlist;
@@ -100,6 +104,7 @@ const LibraryContext = createContext<LibraryContextValue | null>(null);
 
 export function LibraryProvider({ children }: { children: ReactNode }) {
   const [likedSongs, setLikedSongs] = useState<Track[]>(() => safeStorageGet<Track[]>(LIKED_KEY, []));
+  const [pinnedTracks, setPinnedTracks] = useState<Track[]>(() => safeStorageGet<Track[]>(PINNED_KEY, []));
   const [playlists, setPlaylists] = useState<Playlist[]>(() => safeStorageGet<Playlist[]>(PLAYLISTS_KEY, []));
   const [recentlyPlayed, setRecentlyPlayed] = useState<Track[]>(() => safeStorageGet<Track[]>(RECENTS_KEY, []));
   const [recentSearches, setRecentSearches] = useState<string[]>(() =>
@@ -139,6 +144,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [isEqOpen, setIsEqOpen] = useState(false);
 
   useEffect(() => safeStorageSet(LIKED_KEY, likedSongs), [likedSongs]);
+  useEffect(() => safeStorageSet(PINNED_KEY, pinnedTracks), [pinnedTracks]);
   useEffect(() => safeStorageSet(PLAYLISTS_KEY, playlists), [playlists]);
   useEffect(() => safeStorageSet(RECENTS_KEY, recentlyPlayed), [recentlyPlayed]);
   useEffect(() => safeStorageSet(SEARCHES_KEY, recentSearches), [recentSearches]);
@@ -176,6 +182,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const clearPendingSearchQuery = useCallback(() => setPendingSearchQuery(null), []);
 
   const likedIds = useMemo(() => new Set(likedSongs.map((t) => t.id)), [likedSongs]);
+  const pinnedIds = useMemo(() => new Set(pinnedTracks.map((t) => t.id)), [pinnedTracks]);
   const downloadedIds = useMemo(() => new Set(downloads.map((d) => d.trackId)), [downloads]);
   const totalDownloadBytes = useMemo(
     () => downloads.reduce((sum, item) => sum + (item.blob?.size || 0), 0),
@@ -183,6 +190,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   );
 
   const isLiked = useCallback((trackId: string) => likedIds.has(trackId), [likedIds]);
+  const isPinned = useCallback((trackId: string) => pinnedIds.has(trackId), [pinnedIds]);
   const isDownloaded = useCallback((trackId: string) => downloadedIds.has(trackId), [downloadedIds]);
 
   const toggleLike = useCallback(
@@ -195,6 +203,21 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         }
         showToast('Added to Liked Songs');
         return [track, ...prev];
+      });
+    },
+    [showToast],
+  );
+
+  const togglePin = useCallback(
+    (track: Track) => {
+      setPinnedTracks((prev) => {
+        const exists = prev.some((t) => t.id === track.id);
+        if (exists) {
+          showToast(`Unpinned "${track.title}"`);
+          return prev.filter((t) => t.id !== track.id);
+        }
+        showToast(`Pinned to Speed Dial`);
+        return [track, ...prev].slice(0, 27);
       });
     },
     [showToast],
@@ -535,6 +558,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       likedSongs,
       isLiked,
       toggleLike,
+      pinnedTracks,
+      isPinned,
+      togglePin,
       playlists,
       createPlaylist,
       saveTracksAsPlaylist,
@@ -581,6 +607,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       likedSongs,
       isLiked,
       toggleLike,
+      pinnedTracks,
+      isPinned,
+      togglePin,
       playlists,
       createPlaylist,
       saveTracksAsPlaylist,

@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { AuralisLogo } from '../components/AuralisLogo';
 import type { AudioQuality, GlassMode } from '../types/music';
-import { LAYOUT_OPTIONS, THEME_OPTIONS, useTheme } from '../context/ThemeContext';
+import { APP_STYLE_OPTIONS, THEME_OPTIONS, useTheme } from '../context/ThemeContext';
 import { useLibrary } from '../context/LibraryContext';
 import {
   DEFAULT_SAAVN_ENDPOINT,
@@ -76,7 +76,7 @@ const QUALITY_OPTIONS: { id: AudioQuality; label: string; desc: string }[] = [
 ];
 
 export function SettingsScreen() {
-  const { theme, setTheme, layoutTheme, setLayoutTheme, glassMode, setGlassMode } = useTheme();
+  const { theme, setTheme, appStyle, setAppStyle, glassMode, setGlassMode } = useTheme();
   const { settings, updateSettings, showToast, openEq } = useLibrary();
 
   const [testing, setTesting] = useState(false);
@@ -178,12 +178,13 @@ export function SettingsScreen() {
 
   const BACKUP_KEYS = [
     'auralis_liked_songs',
+    'auralis_pinned_tracks',
     'auralis_playlists',
     'auralis_recently_played',
     'auralis_recent_searches',
     'auralis_settings',
     'auralis_theme',
-    'auralis_layout_theme',
+    'auralis_app_style',
     'auralis_glass',
     'auralis_eq_state',
     'auralis_lyrics_offsets',
@@ -486,24 +487,24 @@ export function SettingsScreen() {
         </div>
       </section>
 
-      {/* 3b. Layout Theme Picker (Separate from Color Themes) */}
+      {/* 3b. App Style Picker (Separate from Color Themes) */}
       <section className="ios-surface rounded-[26px] p-4">
         <div className="flex items-center gap-2 mb-3.5">
           <LayoutGrid className="w-4 h-4 text-[var(--accent-primary)]" />
-          <h2 className="font-display text-[16px] font-bold text-white">Layout Theme</h2>
+          <h2 className="font-display text-[16px] font-bold text-white">App Style</h2>
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
-          {LAYOUT_OPTIONS.map((l) => {
-            const active = layoutTheme === l.id;
+          {APP_STYLE_OPTIONS.map((styleOpt) => {
+            const active = appStyle === styleOpt.id;
             return (
               <button
-                key={l.id}
+                key={styleOpt.id}
                 type="button"
-                id={`layout-${l.id}`}
+                id={`style-${styleOpt.id}`}
                 onClick={() => {
-                  setLayoutTheme(l.id);
-                  showToast(`Layout: ${l.name}`);
+                  setAppStyle(styleOpt.id);
+                  showToast(`App Style: ${styleOpt.name}`);
                 }}
                 className={`rounded-2xl p-3 text-left transition-colors transition-transform active:scale-[0.97] border ${
                   active
@@ -512,10 +513,10 @@ export function SettingsScreen() {
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-[13.5px] font-bold text-white leading-tight">{l.name}</p>
+                  <p className="text-[13.5px] font-bold text-white leading-tight">{styleOpt.name}</p>
                   {active && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />}
                 </div>
-                <p className="text-[11px] text-white/55 mt-1">{l.tagline}</p>
+                <p className="text-[11px] text-white/55 mt-1">{styleOpt.tagline}</p>
               </button>
             );
           })}

@@ -232,6 +232,117 @@ export function getFavoriteSong(): TrackPlayStat | null {
   return getTopTracks(1)[0] || null;
 }
 
+function speedDialNormKey(track: Track): string {
+  const title = (track.title || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, '')
+    .replace(/[^a-z0-9\u0900-\u097f\u0600-\u06ff]+/g, ' ')
+    .trim();
+  const primaryArtist = (track.artist || '')
+    .split(/[,&/]/)[0]
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0900-\u097f\u0600-\u06ff]+/g, ' ')
+    .trim();
+  return `${title}::${primaryArtist}`;
+}
+
+/**
+ * Builds up to `limit` (default 27 = 3×3×3 pages) deduplicated Speed Dial tracks:
+ * 1) Pinned tracks always appear first (in pinned order).
+ * 2) Unpinned tracks are ranked by frequency + recency (plays in the last 14 days
+ *    weighted 3× higher than older plays, plus a small boost for Liked songs).
+ * 3) Remaining slots are filled from recentlyPlayed / likedSongs / fallbackTracks
+ *    (e.g. YouTube recommendations), deduplicated strictly by both id AND normalized
+ *    title + primaryArtist.
+ */
+export function buildSmartSpeedDialTracks(options: {
+  pinnedTracks: Track[];
+  likedSongs: Track[];
+  recentlyPlayed: Track[];
+  fallbackTracks: Track[];
+  limit?: number;
+}): Track[] {
+  const limit = options.limit ?? 27;
+  const result: Track[] = [];
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
+
+  const tryAdd = (track: Track): boolean => {
+    if (!track?.id || !track.title) return false;
+    const key = speedDialNormKey(track);
+    if (seenIds.has(track.id) || (key !== '::' && seenKeys.has(key))) return false;
+    seenIds.add(track.id);
+    if (key !== '::') seenKeys.add(key);
+    result.push(track);
+    return true;
+  };
+
+  // 1) Pinned tracks first
+  for (const t of options.pinnedTracks) {
+    tryAdd(t);
+    if (result.length >= limit) return result;
+  }
+
+  // 2) Score unpinned tracks from statsStore using 14-day 3× recency weighting + Liked boost
+  const now = Date.now();
+  const fourteenDaysMs = 14 * 24 * 60 * 60 * 1000;
+  const cutoff = now - fourteenDaysMs;
+  const likedIds = new Set(options.likedSongs.map((t) => t.id));
+
+  const recentCounts = new Map<string, number>();
+  const olderCounts = new Map<string, number>();
+  const history = readPlayHistory();
+  for (const h of history) {
+    if (h.timestamp >= cutoff) {
+      recentCounts.set(h.trackId, (recentCounts.get(h.trackId) || 0) + 1);
+    } else {
+      olderCounts.set(h.trackId, (olderCounts.get(h.trackId) || 0) + 1);
+    }
+  }
+
+  const statsMap = readStatsMap();
+  const scored: Array<{ track: Track; score: number; lastPlayedAt: number }> = [];
+
+  for (const entry of Object.values(statsMap)) {
+    const t = entry.track;
+    if (!t?.id || seenIds.has(t.id)) continue;
+    const recent = recentCounts.get(t.id) || 0;
+    const older = olderCounts.get(t.id) || 0;
+    // Fallback to entry.playCount if history wasn't migrated yet
+    const baseScore =
+      recent + older > 0
+        ? recent * 3 + older * 1
+        : entry.lastPlayedAt >= cutoff
+          ? entry.playCount * 3
+          : entry.playCount * 1;
+    const likeBoost = likedIds.has(t.id) ? 2 : 0;
+    const recencyBonus = entry.lastPlayedAt >= cutoff ? 1.5 : 0;
+    scored.push({
+      track: t,
+      score: baseScore + likeBoost + recencyBonus,
+      lastPlayedAt: entry.lastPlayedAt || 0,
+    });
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return b.lastPlayedAt - a.lastPlayedAt;
+  });
+
+  for (const item of scored) {
+    tryAdd(item.track);
+    if (result.length >= limit) return result;
+  }
+
+  // 3) Fill remaining slots from recently played, liked songs, then fallback/YouTube recs
+  for (const t of [...options.recentlyPlayed, ...options.likedSongs, ...options.fallbackTracks]) {
+    tryAdd(t);
+    if (result.length >= limit) return result;
+  }
+
+  return result;
+}
+
 export function getFavoriteArtists(limit = 6): ArtistStat[] {
   const map = readStatsMap();
   const artistBuckets = new Map<string, ArtistStat>();

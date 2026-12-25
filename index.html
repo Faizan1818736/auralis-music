@@ -22,18 +22,22 @@
       rel="stylesheet"
     />
     <link rel="icon" type="image/png" href="/favicon.png" />
-    <link rel="apple-touch-icon" href="/auralis-logo.png" />
+    <link rel="apple-touch-icon" href="/logo.png" />
     <script>
       (function () {
         try {
           var allowedThemes = ['adaptive', 'emerald-luxe', 'ios-sapphire', 'vinyl-gold', 'amethyst-mist'];
           var allowedGlass = ['crystal', 'frosted', 'oled-solid'];
+          var allowedStyles = ['auralis_special', 'youtube_music', 'spotify', 'vinyl_studio'];
           var savedTheme = localStorage.getItem('auralis_theme');
           var savedGlass = localStorage.getItem('auralis_glass');
+          var savedStyle = localStorage.getItem('auralis_app_style');
           var theme = allowedThemes.indexOf(savedTheme) !== -1 ? savedTheme : 'adaptive';
           var glass = allowedGlass.indexOf(savedGlass) !== -1 ? savedGlass : 'frosted';
+          var appStyle = allowedStyles.indexOf(savedStyle) !== -1 ? savedStyle : 'auralis_special';
           document.documentElement.setAttribute('data-theme', theme);
           document.documentElement.setAttribute('data-glass', glass);
+          document.documentElement.setAttribute('data-app-style', appStyle);
           var rawSettings = localStorage.getItem('auralis_settings');
           if (rawSettings) {
             var parsed = JSON.parse(rawSettings);

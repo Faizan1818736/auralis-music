@@ -11,7 +11,7 @@ export type ThemeId =
   | 'vinyl-gold'
   | 'amethyst-mist';
 
-export type LayoutThemeId = 'liquid-glass' | 'vinyl-studio' | 'poster-luxe' | 'minimal-zen';
+export type AppStyleId = 'auralis_special' | 'youtube_music' | 'spotify' | 'vinyl_studio';
 
 export type GlassMode = 'crystal' | 'frosted' | 'oled-solid';
 

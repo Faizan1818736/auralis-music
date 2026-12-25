@@ -242,7 +242,7 @@ export interface HomeFeedResult {
 }
 
 const HOME_QUERIES: { id: string; title: string; subtitle: string; query: string }[] = [
-  { id: 'arijit', title: 'Trending · Arijit Singh', subtitle: '320 kbps studio masters', query: 'Arijit Singh' },
+  { id: 'arijit', title: 'Trending · Arijit Singh', subtitle: 'Popular picks', query: 'Arijit Singh' },
   { id: 'darshan', title: 'Darshan Raval', subtitle: 'Latest romantic picks', query: 'Darshan Raval' },
   { id: 'acoustic', title: 'Bollywood Acoustic', subtitle: 'Warm chill sessions', query: 'Bollywood Acoustic' },
   { id: 'english', title: 'Top English Hits', subtitle: 'Global favorites', query: 'Top English Hits' },

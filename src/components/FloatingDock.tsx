@@ -2,6 +2,7 @@ import { Heart, Home, Library, Loader2, Pause, Play, Search, Settings } from 'lu
 import type { AppTab } from '../types/music';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
+import { useTheme } from '../context/ThemeContext';
 import { TrackArtwork } from './TrackArtwork';
 
 interface FloatingDockProps {
@@ -27,14 +28,28 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
     openNowPlaying,
   } = usePlayer();
   const { isLiked, toggleLike } = useLibrary();
+  const { appStyle } = useTheme();
 
   const effectiveDuration = duration || currentTrack?.durationSec || 0;
-  const progressPct = effectiveDuration > 0 ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100)) : 0;
+  const progressPct =
+    effectiveDuration > 0 ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100)) : 0;
   const liked = currentTrack ? isLiked(currentTrack.id) : false;
 
+  const isYtm = appStyle === 'youtube_music';
+  const isSpotify = appStyle === 'spotify';
+  const isVinyl = appStyle === 'vinyl_studio';
+
   return (
-    <div className="fixed inset-x-0 bottom-0 z-40 pointer-events-none px-3.5 pb-safe flex flex-col items-center gap-2.5">
-      {/* Floating Mini-Player */}
+    <div
+      className={`fixed inset-x-0 bottom-0 z-40 pointer-events-none flex flex-col items-center ${
+        isYtm
+          ? 'gap-0 px-0 pb-0'
+          : isSpotify
+            ? 'gap-1.5 px-0 pb-0'
+            : 'gap-2.5 px-3.5 pb-safe'
+      }`}
+    >
+      {/* Mini-Player */}
       {currentTrack && (
         <div
           onClick={openNowPlaying}
@@ -46,30 +61,42 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
               openNowPlaying();
             }
           }}
-          className="pointer-events-auto relative w-full max-w-[440px] ios-glass rounded-[22px] overflow-hidden cursor-pointer active:scale-[0.985] transition-transform"
+          className={`pointer-events-auto relative overflow-hidden cursor-pointer active:scale-[0.99] transition-transform ${
+            isYtm
+              ? 'w-full bg-[#1a1a1a] border-t border-white/10 rounded-none'
+              : isSpotify
+                ? 'w-[calc(100%-16px)] max-w-[460px] bg-[#282828] border border-white/[0.06] rounded-xl shadow-2xl'
+                : isVinyl
+                  ? 'w-full max-w-[440px] bg-[#1a1613]/95 border border-amber-100/15 rounded-2xl shadow-2xl'
+                  : 'w-full max-w-[440px] ios-glass rounded-[22px]'
+          }`}
         >
-          {/* Ambient soft tint inside mini-player */}
-          <div
-            className="pointer-events-none absolute inset-0 opacity-20"
-            style={{
-              background:
-                'linear-gradient(100deg, rgba(var(--accent-rgb), 0.35) 0%, transparent 55%)',
-            }}
-          />
+          {/* Ambient soft tint inside Auralis Special mini-player */}
+          {!isYtm && !isSpotify && (
+            <div
+              className="pointer-events-none absolute inset-0 opacity-20"
+              style={{
+                background:
+                  'linear-gradient(100deg, rgba(var(--accent-rgb), 0.35) 0%, transparent 55%)',
+              }}
+            />
+          )}
 
           <div className="relative flex items-center gap-3 px-2.5 py-2">
             <TrackArtwork
               src={currentTrack.artworkUrl}
               fallbackSrc={currentTrack.originalArtworkUrl}
               alt={currentTrack.title}
-              className="w-11 h-11 rounded-[12px] shadow-lg"
+              className={`w-11 h-11 shadow-lg ${
+                isYtm || isSpotify ? 'rounded-md' : 'rounded-[12px]'
+              }`}
             />
 
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[14px] font-semibold text-white leading-tight">
+              <p className="truncate text-[13.5px] font-semibold text-white leading-tight">
                 {currentTrack.title}
               </p>
-              <p className="truncate text-[12px] text-white/65 leading-tight mt-0.5">
+              <p className="truncate text-[11.5px] text-white/65 leading-tight mt-0.5">
                 {currentTrack.artist}
               </p>
             </div>
@@ -82,7 +109,7 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
                   e.stopPropagation();
                   toggleLike(currentTrack);
                 }}
-                className={`p-2.5 rounded-full active:scale-90 transition ${
+                className={`p-2 rounded-full active:scale-90 transition ${
                   liked ? 'text-[var(--accent-primary)]' : 'text-white/70 hover:text-white'
                 }`}
               >
@@ -96,7 +123,9 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
                   e.stopPropagation();
                   togglePlayPause();
                 }}
-                className="w-10 h-10 rounded-full flex items-center justify-center bg-white/14 hover:bg-white/22 text-white active:scale-90 transition"
+                className={`w-10 h-10 rounded-full flex items-center justify-center text-white active:scale-90 transition ${
+                  isYtm || isSpotify ? 'hover:bg-white/10' : 'bg-white/14 hover:bg-white/22'
+                }`}
               >
                 {isLoadingAudio ? (
                   <Loader2 className="w-[18px] h-[18px] animate-spin" />
@@ -109,25 +138,37 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
             </div>
           </div>
 
-          {/* Hairline glowing progress bar along bottom edge */}
-          <div className="relative h-[2.5px] w-full bg-white/10">
+          {/* Hairline progress bar */}
+          <div className="relative h-[2px] w-full bg-white/10">
             <div
               className="h-full transition-[width] duration-200 ease-linear"
               style={{
                 width: `${progressPct}%`,
-                background:
-                  'linear-gradient(90deg, rgba(var(--accent-rgb), 0.7), var(--accent-primary))',
-                boxShadow: '0 0 10px rgba(var(--accent-rgb), 0.85)',
+                background: isYtm
+                  ? '#ffffff'
+                  : isSpotify
+                    ? 'var(--accent-primary)'
+                    : 'linear-gradient(90deg, rgba(var(--accent-rgb), 0.7), var(--accent-primary))',
+                boxShadow:
+                  isYtm || isSpotify ? 'none' : '0 0 10px rgba(var(--accent-rgb), 0.85)',
               }}
             />
           </div>
         </div>
       )}
 
-      {/* Floating Rounded iOS Glass Bottom Nav Pill */}
+      {/* Bottom Navigation Bar */}
       <nav
         aria-label="Primary navigation"
-        className="dock-nav-bar pointer-events-auto w-full max-w-[440px] ios-glass rounded-[28px] p-1.5 flex items-center justify-between"
+        className={`pointer-events-auto flex items-center justify-between ${
+          isYtm
+            ? 'w-full bg-[#111111] border-t border-white/10 px-2 pt-1.5 pb-[max(env(safe-area-inset-bottom,0px),10px)]'
+            : isSpotify
+              ? 'w-full bg-gradient-to-t from-[#000000] via-[#121212]/98 to-[#121212]/90 border-t border-white/[0.06] px-2 pt-1.5 pb-[max(env(safe-area-inset-bottom,0px),10px)]'
+              : isVinyl
+                ? 'w-full max-w-[440px] bg-[#161210]/95 border border-amber-100/12 rounded-[22px] p-1.5 shadow-2xl'
+                : 'w-full max-w-[440px] ios-glass rounded-[28px] p-1.5'
+        }`}
       >
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;
@@ -137,11 +178,11 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
               type="button"
               id={`nav-${id}`}
               onClick={() => onSelectTab(id)}
-              className={`relative flex-1 flex flex-col items-center justify-center gap-0.5 py-2 rounded-[22px] transition-colors transition-transform duration-200 active:scale-95 ${
-                active ? 'text-white' : 'text-white/55 hover:text-white/85'
-              }`}
+              className={`relative flex-1 flex flex-col items-center justify-center gap-0.5 py-2 transition-colors transition-transform duration-200 active:scale-95 ${
+                isYtm || isSpotify ? 'rounded-xl' : 'rounded-[22px]'
+              } ${active ? 'text-white' : 'text-white/55 hover:text-white/85'}`}
             >
-              {active && (
+              {active && !isYtm && !isSpotify && (
                 <span
                   className="absolute inset-0 rounded-[22px] transition-opacity duration-200"
                   style={{
@@ -153,7 +194,11 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
               )}
               <Icon
                 className={`relative w-[20px] h-[20px] transition-colors ${
-                  active ? 'text-[var(--accent-primary)]' : ''
+                  active
+                    ? isYtm || isSpotify
+                      ? 'text-white'
+                      : 'text-[var(--accent-primary)]'
+                    : ''
                 }`}
                 strokeWidth={active ? 2.4 : 1.9}
               />

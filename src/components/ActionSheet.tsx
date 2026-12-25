@@ -9,6 +9,8 @@ import {
   ListMusic,
   ListPlus,
   Loader2,
+  Pin,
+  PinOff,
   Play,
   Plus,
   Share2,
@@ -27,6 +29,8 @@ export function ActionSheet() {
     closeActionSheet,
     isLiked,
     toggleLike,
+    isPinned,
+    togglePin,
     isDownloaded,
     downloadingIds,
     downloadTrack,
@@ -142,6 +146,48 @@ export function ActionSheet() {
               <button
                 type="button"
                 onClick={() => {
+                  addPlayNext(actionSheetTrack);
+                  closeActionSheet();
+                }}
+                className="flex items-center gap-3.5 px-3 py-3 rounded-2xl text-left text-[15px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors"
+              >
+                <ListMusic className="w-5 h-5 text-[var(--accent-primary)]" />
+                Play Next
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  addToQueue(actionSheetTrack);
+                  closeActionSheet();
+                }}
+                className="flex items-center gap-3.5 px-3 py-3 rounded-2xl text-left text-[15px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors"
+              >
+                <ListEnd className="w-5 h-5 text-white/80" />
+                Add to Queue
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  togglePin(actionSheetTrack);
+                  closeActionSheet();
+                }}
+                className="flex items-center gap-3.5 px-3 py-3 rounded-2xl text-left text-[15px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors"
+              >
+                {isPinned(actionSheetTrack.id) ? (
+                  <PinOff className="w-5 h-5 text-amber-300" />
+                ) : (
+                  <Pin className="w-5 h-5 text-white/80" />
+                )}
+                {isPinned(actionSheetTrack.id)
+                  ? 'Unpin from Speed Dial'
+                  : 'Pin to Speed Dial'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
                   const t = actionSheetTrack;
                   closeActionSheet();
                   openPlaylistPicker(t);
@@ -186,30 +232,6 @@ export function ActionSheet() {
                   )}
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  addPlayNext(actionSheetTrack);
-                  closeActionSheet();
-                }}
-                className="flex items-center gap-3.5 px-3 py-3 rounded-2xl text-left text-[15px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors"
-              >
-                <ListMusic className="w-5 h-5 text-white/80" />
-                Play Next
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  addToQueue(actionSheetTrack);
-                  closeActionSheet();
-                }}
-                className="flex items-center gap-3.5 px-3 py-3 rounded-2xl text-left text-[15px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors"
-              >
-                <ListEnd className="w-5 h-5 text-white/80" />
-                Add to Queue
-              </button>
 
               {actionSheetTrack.source !== 'local' && (
                 <button
