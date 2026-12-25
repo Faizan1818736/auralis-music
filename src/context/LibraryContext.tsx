@@ -13,9 +13,11 @@ import {
   deleteLocalTrack,
   downloadTrackOffline,
   importLocalAudioFile,
+  isMediaStoreSupportedMime,
   listDownloads,
   listLocalTracks,
   saveAudioToPhoneStorage,
+  stripMimeParams,
   updateDownloadPhonePath,
   type StoredDownload,
   type StoredLocalTrack,
@@ -205,6 +207,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       try {
         const playable = await ensurePlayableTrack(track, settings, {
           forceFreshYouTube: track.source === 'youtube',
+          preferContainer: track.source === 'youtube' ? 'mp4' : 'auto',
         });
         if (!playable.streamUrl) {
           throw new Error(
@@ -251,11 +254,50 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     async (trackId: string) => {
       const target = downloads.find((d) => d.trackId === trackId);
       if (!target) return;
+
+      const cleanCachedMime = stripMimeParams(target.mimeType || target.blob?.type);
+
+      // Cached YouTube audio/webm (or any unsupported container) -> re-fetch audio/mp4 (itag 140),
+      // update the IndexedDB cache to audio/mp4, and export as .m4a to Music/Auralis.
+      if (target.track.source === 'youtube' && !isMediaStoreSupportedMime(cleanCachedMime)) {
+        try {
+          showToast(`Fetching M4A for "${target.track.title}"…`);
+          const playable = await ensurePlayableTrack(target.track, settings, {
+            forceFreshYouTube: true,
+            preferContainer: 'mp4',
+          });
+          if (!playable.streamUrl) {
+            throw new Error('Could not resolve an audio/mp4 (itag 140) stream for this track');
+          }
+          const resolvedCleanMime = stripMimeParams(playable.streamMimeType);
+          if (resolvedCleanMime && !isMediaStoreSupportedMime(resolvedCleanMime)) {
+            throw new Error(`YouTube only returned ${resolvedCleanMime}; Music/Auralis requires audio/mp4`);
+          }
+
+          const { record, phonePath, phoneError } = await downloadTrackOffline(
+            playable,
+            playable.streamUrl,
+            target.lyrics,
+            true,
+          );
+          setDownloads((prev) => [record, ...prev.filter((d) => d.trackId !== record.trackId)]);
+
+          if (phonePath) {
+            showToast(`Saved to ${phonePath}`);
+          } else {
+            showToast(`Phone save failed: ${phoneError || 'Unsupported MIME type'}`);
+          }
+        } catch (err) {
+          showToast(`Phone save failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return;
+      }
+
       try {
         showToast(`Saving "${target.track.title}" to Music/Auralis…`);
         const saved = await saveAudioToPhoneStorage(target.track, {
           blob: target.blob,
-          mimeType: target.mimeType,
+          mimeType: cleanCachedMime || target.mimeType,
         });
         await updateDownloadPhonePath(trackId, saved.path);
         setDownloads((prev) =>
@@ -266,7 +308,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         showToast(`Phone save failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [downloads, showToast],
+    [downloads, settings, showToast],
   );
 
   const removeDownload = useCallback(

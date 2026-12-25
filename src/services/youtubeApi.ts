@@ -194,14 +194,19 @@ function isDrcFormat(f: AudioFormat): boolean {
   return false;
 }
 
+export type YouTubeContainerPreference = 'mp4' | 'auto';
+
 /**
  * Selects the best adaptive audio format (accepts direct url OR signatureCipher):
  * - Filters out DRC-compressed variants (isDrc / xtags / audioTrack) whenever non-DRC formats exist.
- * - On Android native (ExoPlayer): prefers non-DRC Opus (itag 251, audio/webm), falling back to non-DRC AAC (itag 140, audio/mp4).
- * - On Web preview: prefers non-DRC AAC (itag 140, audio/mp4), falling back to Opus (itag 251, audio/webm).
+ * - When preferContainer === 'mp4' (downloads / MediaStore export): strictly prefers non-DRC audio/mp4 (itag 140).
+ * - When preferContainer === 'auto' (live playback):
+ *   - On Android native (ExoPlayer): prefers non-DRC Opus (itag 251, audio/webm), falling back to non-DRC AAC (itag 140, audio/mp4).
+ *   - On Web preview: prefers non-DRC AAC (itag 140, audio/mp4), falling back to Opus (itag 251, audio/webm).
  */
 function pickBestAudioFormat(
   formats: AudioFormat[] = [],
+  preferContainer: YouTubeContainerPreference = 'auto',
 ): {
   url?: string;
   signatureCipher?: string;
@@ -241,6 +246,14 @@ function pickBestAudioFormat(
   const isNative = Capacitor.isNativePlatform();
   const score = (f: AudioFormat) => {
     const rate = f.averageBitrate || f.bitrate || 0;
+    if (preferContainer === 'mp4') {
+      // Strictly prefer ANY non-DRC audio/mp4 over webm/opus (top priority: itag 140)
+      const mp4Bonus = isMp4Audio(f) ? 50_000_000 : 0;
+      const itag140Bonus = f.itag === 140 ? 30_000_000 : 0;
+      const itag251Bonus = f.itag === 251 ? 15_000_000 : 0;
+      const webmBonus = isWebmAudio(f) ? 5_000_000 : 0;
+      return mp4Bonus + itag140Bonus + itag251Bonus + webmBonus + rate;
+    }
     if (isNative) {
       const itag251Bonus = f.itag === 251 ? 60_000_000 : 0;
       const itag140Bonus = f.itag === 140 ? 45_000_000 : 0;
@@ -451,6 +464,7 @@ async function nativeWebCipherStreams(
     skipResolvers?: string[];
     forceRefreshPoToken?: boolean;
     forceRefreshConfig?: boolean;
+    preferContainer?: YouTubeContainerPreference;
   } = {},
 ): Promise<{ stream: ResolvedYouTubeStream | null; errors: string[] }> {
   const skip = options.skipResolvers || [];
@@ -579,7 +593,7 @@ async function nativeWebCipherStreams(
       const audioOnly = (json.streamingData?.adaptiveFormats || []).filter((f) =>
         (f.mimeType || '').startsWith('audio/'),
       );
-      const picked = pickBestAudioFormat(audioOnly);
+      const picked = pickBestAudioFormat(audioOnly, options.preferContainer || 'auto');
       if (!picked) {
         errors.push(`${cfg.name}: no audio-only formats returned`);
         continue;
@@ -673,6 +687,7 @@ async function fetchJsonTimeout(url: string, timeoutMs = 7000): Promise<unknown>
 async function nativePipedStreamsFallback(
   videoId: string,
   customInstances?: string,
+  preferContainer: YouTubeContainerPreference = 'auto',
 ): Promise<ResolvedYouTubeStream | null> {
   const instances = parsePipedInstances(customInstances);
 
@@ -686,7 +701,10 @@ async function nativePipedStreamsFallback(
       });
       if (res.status < 200 || res.status >= 300) continue;
       const data = parseJsonSafe<{ audioStreams?: AudioFormat[] }>(res.data);
-      const picked = pickBestAudioFormat((data?.audioStreams || []).filter((f) => Boolean(f.url)));
+      const picked = pickBestAudioFormat(
+        (data?.audioStreams || []).filter((f) => Boolean(f.url)),
+        preferContainer,
+      );
       if (picked?.url && !isStreamUrlExpired(picked.url)) {
         const host = (() => {
           try {
@@ -820,15 +838,18 @@ export async function resolveYouTubeStream(
     skipResolvers?: string[];
     forceRefreshPoToken?: boolean;
     forceRefreshConfig?: boolean;
+    preferContainer?: YouTubeContainerPreference;
   } = {},
 ): Promise<ResolvedYouTubeStream | null> {
   if (!videoId) return null;
 
+  const prefer = options.preferContainer || 'auto';
+
   // 1) Native Android: Direct phone-IP WEB_REMIX -> WEB with zemer-cipher
   if (Capacitor.isNativePlatform()) {
-    const { stream } = await nativeWebCipherStreams(videoId, options);
+    const { stream } = await nativeWebCipherStreams(videoId, { ...options, preferContainer: prefer });
     if (stream) return stream;
-    return nativePipedStreamsFallback(videoId, options.customInstances);
+    return nativePipedStreamsFallback(videoId, options.customInstances, prefer);
   }
 
   // 2) Web preview: /api/yt proxy (untouched)
@@ -841,7 +862,10 @@ export async function resolveYouTubeStream(
       }`,
       9000,
     )) as { audioStreams?: AudioFormat[]; userAgent?: string; provider?: string };
-    const picked = pickBestAudioFormat((data.audioStreams || []).filter((f) => Boolean(f.url)));
+    const picked = pickBestAudioFormat(
+      (data.audioStreams || []).filter((f) => Boolean(f.url)),
+      prefer,
+    );
     if (!picked?.url) return null;
     return {
       url: picked.url,

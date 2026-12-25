@@ -319,6 +319,7 @@ export async function ensurePlayableTrack(
     forceFreshYouTube?: boolean;
     forceRefreshPoToken?: boolean;
     forceRefreshConfig?: boolean;
+    preferContainer?: 'mp4' | 'auto';
   } = {},
 ): Promise<Track> {
   if (track.source === 'local') {
@@ -355,12 +356,17 @@ export async function ensurePlayableTrack(
     return track;
   }
 
-  // YouTube: never reuse expired googlevideo.com URLs; always preserve exact User-Agent, headers & cipher metadata
+  // YouTube: never reuse expired googlevideo.com URLs; re-resolve if caller requests mp4 and track isn't mp4
+  const wantsMp4Upgrade =
+    options.preferContainer === 'mp4' &&
+    !(track.streamMimeType || '').toLowerCase().includes('audio/mp4');
+
   const shouldResolveFresh =
     Boolean(options.forceFreshYouTube) ||
     Boolean(options.forceRefreshPoToken) ||
     Boolean(options.forceRefreshConfig) ||
     Boolean(options.skipResolvers?.length) ||
+    wantsMp4Upgrade ||
     !track.streamUrl ||
     !track.streamUserAgent ||
     isStreamUrlExpired(track.streamUrl, track.streamExpiresAt);
@@ -375,6 +381,7 @@ export async function ensurePlayableTrack(
     skipResolvers: options.skipResolvers,
     forceRefreshPoToken: options.forceRefreshPoToken,
     forceRefreshConfig: options.forceRefreshConfig,
+    preferContainer: options.preferContainer,
   });
   if (resolved) {
     return {

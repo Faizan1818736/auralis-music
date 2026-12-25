@@ -87,10 +87,39 @@ function parseContentRangeTotal(contentRange: string): number | null {
   return Number.isFinite(total) && total > 0 ? total : null;
 }
 
+/**
+ * Strips codec/charset parameters from a MIME header so Android MediaStore.Audio
+ * receives clean types like "audio/mp4" or "audio/mpeg".
+ */
+export function stripMimeParams(rawMime?: string): string {
+  if (!rawMime) return '';
+  return rawMime.split(';')[0].trim().toLowerCase();
+}
+
+export function isMediaStoreSupportedMime(rawMime?: string): boolean {
+  const clean = stripMimeParams(rawMime);
+  return clean === 'audio/mp4' || clean === 'audio/mpeg';
+}
+
 function normalizeAudioMime(rawMime: string | undefined, track: Track, streamUrl?: string): string {
-  const lower = `${rawMime || ''} ${track.streamMimeType || ''}`.toLowerCase();
+  const cleanRaw = stripMimeParams(rawMime);
+  const cleanTrack = stripMimeParams(track.streamMimeType);
   const lowerUrl = (streamUrl || '').toLowerCase();
-  if (lower.includes('audio/webm') || lower.includes('opus') || track.streamItag === 251 || lowerUrl.includes('mime=audio%2fwebm') || lowerUrl.includes('mime=audio/webm')) {
+
+  if (cleanRaw === 'audio/mpeg' || cleanRaw === 'audio/mp3' || cleanTrack === 'audio/mpeg') {
+    return 'audio/mpeg';
+  }
+  if (cleanRaw === 'audio/mp4' || cleanRaw === 'audio/m4a' || cleanRaw === 'audio/x-m4a') {
+    return 'audio/mp4';
+  }
+  if (
+    cleanRaw === 'audio/webm' ||
+    (rawMime || '').toLowerCase().includes('opus') ||
+    cleanTrack === 'audio/webm' ||
+    track.streamItag === 251 ||
+    lowerUrl.includes('mime=audio%2fwebm') ||
+    lowerUrl.includes('mime=audio/webm')
+  ) {
     return 'audio/webm';
   }
   return 'audio/mp4';
@@ -114,8 +143,8 @@ export function buildAudioFileMeta(
   rawMimeType?: string,
   streamUrl?: string,
 ): { fileName: string; mimeType: string } {
-  const mimeType = normalizeAudioMime(rawMimeType, track, streamUrl);
-  const ext = mimeType === 'audio/webm' ? 'webm' : 'm4a';
+  const mimeType = stripMimeParams(normalizeAudioMime(rawMimeType, track, streamUrl));
+  const ext = mimeType === 'audio/webm' ? 'webm' : mimeType === 'audio/mpeg' ? 'mp3' : 'm4a';
 
   const cleanPart = (s: string) =>
     s
@@ -305,7 +334,8 @@ export async function saveAudioToPhoneStorage(
   track: Track,
   options: { url?: string; blob?: Blob; mimeType?: string },
 ): Promise<{ path: string; fileName: string }> {
-  const { fileName, mimeType } = buildAudioFileMeta(track, options.mimeType, options.url);
+  const { fileName, mimeType: rawMetaMime } = buildAudioFileMeta(track, options.mimeType, options.url);
+  const mimeType = stripMimeParams(rawMetaMime);
 
   if (!Capacitor.isNativePlatform()) {
     // Graceful web fallback: trigger standard browser download if blob present
@@ -321,6 +351,10 @@ export async function saveAudioToPhoneStorage(
       return { path: `Downloads/${fileName}`, fileName };
     }
     throw new Error('Phone storage saving is available inside the Android app');
+  }
+
+  if (!isMediaStoreSupportedMime(mimeType)) {
+    throw new Error(`Unsupported MIME type ${mimeType || 'unknown'} for Music/Auralis`);
   }
 
   // For JioSaavn, try direct native URL streaming into MediaStore first (lowest memory).
@@ -365,7 +399,8 @@ export async function downloadTrackOffline(
   if (!streamUrl) throw new Error('No playable stream URL to download');
 
   const { blob, mimeType: fetchedMime } = await fetchAudioBlob(streamUrl, track);
-  const { fileName, mimeType } = buildAudioFileMeta(track, fetchedMime, streamUrl);
+  const { fileName, mimeType: rawMetaMime } = buildAudioFileMeta(track, fetchedMime, streamUrl);
+  const mimeType = stripMimeParams(rawMetaMime);
 
   let phonePath: string | undefined;
   let phoneError: string | undefined;
@@ -388,6 +423,7 @@ export async function downloadTrackOffline(
     track: {
       ...track,
       streamUrl: '',
+      streamMimeType: mimeType,
     },
     blob,
     mimeType,
