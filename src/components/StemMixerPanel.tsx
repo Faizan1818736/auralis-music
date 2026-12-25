@@ -356,7 +356,10 @@ export function StemMixerPanel({ track }: StemMixerPanelProps) {
     const dur = Math.max(mixerDuration || cached.durationSec || track.durationSec || 1, 1);
 
     return (
-      <div className="h-full overflow-y-auto no-scrollbar py-1 space-y-3.5">
+      <div
+        className="h-full overflow-y-auto overscroll-contain no-scrollbar py-1 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] space-y-3.5"
+        style={{ WebkitOverflowScrolling: 'touch' }}
+      >
         <audio
           ref={vocalAudioRef}
           src={vocalsSrc}

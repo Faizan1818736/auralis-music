@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
   CheckCircle2,
+  Database,
   Download,
   Eye,
   EyeOff,
@@ -19,9 +20,11 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Upload,
   XCircle,
   Zap,
 } from 'lucide-react';
+import { AuralisLogo } from '../components/AuralisLogo';
 import type { AudioQuality, GlassMode } from '../types/music';
 import { LAYOUT_OPTIONS, THEME_OPTIONS, useTheme } from '../context/ThemeContext';
 import { useLibrary } from '../context/LibraryContext';
@@ -169,6 +172,78 @@ export function SettingsScreen() {
     setGeminiModelInput(val);
     setGeminiModel(val);
     setGeminiTestRes(null);
+  };
+
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const BACKUP_KEYS = [
+    'auralis_liked_songs',
+    'auralis_playlists',
+    'auralis_recently_played',
+    'auralis_recent_searches',
+    'auralis_settings',
+    'auralis_theme',
+    'auralis_layout_theme',
+    'auralis_glass',
+    'auralis_eq_state',
+    'auralis_lyrics_offsets',
+    'auralis_play_stats',
+    'auralis_play_history',
+    'auralis_made_for_you',
+  ] as const;
+
+  const handleExportBackup = () => {
+    try {
+      const data: Record<string, string> = {};
+      for (const key of BACKUP_KEYS) {
+        if (key === ('auralis_gemini_api_key' as string)) continue;
+        const val = localStorage.getItem(key);
+        if (val !== null) data[key] = val;
+      }
+      const payload = {
+        app: 'auralis-music',
+        schemaVersion: 1,
+        exportedAt: new Date().toISOString(),
+        data,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `auralis-backup-${dateTag}.json`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      showToast(`Exported backup (${Object.keys(data).length} items, API key excluded)`);
+    } catch (err) {
+      showToast(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleImportBackup = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as { app?: string; data?: Record<string, unknown> };
+      const map = parsed && typeof parsed.data === 'object' && parsed.data ? parsed.data : parsed;
+      let restored = 0;
+      const allowed = new Set<string>(BACKUP_KEYS);
+      for (const [k, v] of Object.entries(map)) {
+        // Explicitly never import Gemini API key
+        if (!allowed.has(k) || k === 'auralis_gemini_api_key') continue;
+        if (typeof v === 'string') {
+          localStorage.setItem(k, v);
+          restored += 1;
+        }
+      }
+      if (restored === 0) {
+        showToast('No compatible Auralis backup entries found in file');
+        return;
+      }
+      showToast(`Restored ${restored} items — reloading…`);
+      window.setTimeout(() => window.location.reload(), 900);
+    } catch (err) {
+      showToast(`Import failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const handleTestGemini = async () => {
@@ -984,13 +1059,53 @@ export function SettingsScreen() {
         </div>
       </section>
 
-      {/* 8. About Auralis & Copyright Branding */}
-      <section className="ios-surface rounded-[26px] p-4 flex items-center gap-3.5">
-        <img
-          src="/auralis-logo.png"
-          alt="Auralis Music"
-          className="w-12 h-12 rounded-xl object-cover border border-white/15 shadow-[0_0_20px_rgba(10,132,255,0.35)] shrink-0"
+      {/* 8. 1-Tap JSON Backup & Restore (excludes Gemini API key) */}
+      <section className="ios-surface rounded-[26px] p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <Database className="w-4 h-4 text-[var(--accent-primary)]" />
+          <h2 className="font-display text-[16px] font-bold text-white">Backup & Restore</h2>
+        </div>
+        <p className="text-[11.5px] text-white/55 -mt-1">
+          Saves playlists, liked songs, theme/layout preferences, EQ, lyric sync offsets, and
+          Monthly/Yearly Wrapped history. Your Gemini API key is excluded for safety.
+        </p>
+
+        <input
+          ref={backupFileInputRef}
+          type="file"
+          accept="application/json,.json"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void handleImportBackup(file);
+            e.target.value = '';
+          }}
         />
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={handleExportBackup}
+            className="ios-glass-tile rounded-2xl py-2.5 px-3 text-[12.5px] font-bold text-white flex items-center justify-center gap-1.5"
+          >
+            <Download className="w-4 h-4 text-[var(--accent-primary)]" />
+            Export JSON
+          </button>
+
+          <button
+            type="button"
+            onClick={() => backupFileInputRef.current?.click()}
+            className="ios-glass-tile rounded-2xl py-2.5 px-3 text-[12.5px] font-bold text-white flex items-center justify-center gap-1.5"
+          >
+            <Upload className="w-4 h-4 text-emerald-400" />
+            Import JSON
+          </button>
+        </div>
+      </section>
+
+      {/* 9. About Auralis & Copyright Branding */}
+      <section className="ios-surface rounded-[26px] p-4 flex items-center gap-3.5">
+        <AuralisLogo size="lg" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
             <h2 className="font-display text-[15px] font-extrabold text-white leading-tight">

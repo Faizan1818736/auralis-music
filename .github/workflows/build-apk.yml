@@ -1,4 +1,4 @@
-name: Build Android APK & OTA Bundle
+name: Build Signed Android Release APK & OTA Bundle
 
 on:
   push:
@@ -53,44 +53,64 @@ jobs:
       - name: Sync Capacitor Android
         run: npx cap sync android
 
+      - name: Decode release signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 repository secret."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/auralis-release.jks"
+          ls -lh "$RUNNER_TEMP/auralis-release.jks"
+
       - name: Make Gradle wrapper executable
         run: chmod +x android/gradlew
 
-      - name: Build Android debug APK
+      - name: Build signed Android release APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/auralis-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon
 
       - name: Copy APK & generate version.json
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk ./app-debug.apk
+          cp android/app/build/outputs/apk/release/app-release.apk ./app-release.apk
           cat <<EOF > version.json
           {
             "version": "1.0.${{ github.run_number }}",
             "bundleId": "ota-${{ github.run_number }}",
             "url": "https://github.com/${{ github.repository }}/releases/latest/download/dist.zip",
-            "notes": "Automated build #${{ github.run_number }}",
+            "notes": "Signed release build #${{ github.run_number }}",
             "publishedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           }
           EOF
 
-      - name: Upload app-debug.apk build artifact
+      - name: Upload app-release.apk build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: auralis-debug-apk
-          path: app-debug.apk
+          name: auralis-release-apk
+          path: app-release.apk
           if-no-files-found: error
 
-      - name: Publish APK, dist.zip & version.json to GitHub Release
+      - name: Publish signed APK, dist.zip & version.json to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Auralis v1.0.${{ github.run_number }}
           make_latest: 'true'
           body: |
-            Automated Android APK & OTA Live Update bundle for build #${{ github.run_number }}.
-            - **APK**: `app-debug.apk`
+            Automated **signed** Android release APK & OTA Live Update bundle for build #${{ github.run_number }}.
+            - **Signed Release APK**: `app-release.apk`
             - **OTA Bundle**: `dist.zip` (`ota-${{ github.run_number }}`)
           files: |
-            app-debug.apk
+            app-release.apk
             dist.zip
             version.json
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/auralis-release.jks"

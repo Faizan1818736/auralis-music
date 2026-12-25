@@ -310,13 +310,13 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
 
         {editingPlaylist && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+            className="fixed inset-0 z-[130] flex items-center justify-center bg-black/70 p-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)]"
             onClick={() => setEditingPlaylist(null)}
           >
             <form
               onSubmit={handleRename}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[380px] ios-glass-strong rounded-[28px] p-5"
+              className="w-full max-w-[380px] max-h-[88dvh] overflow-y-auto overscroll-contain ios-glass-strong rounded-[28px] p-5"
             >
               <div className="flex items-center justify-between mb-4">
                 <h2 className="font-display text-lg font-bold text-white">Rename Playlist</h2>
@@ -891,13 +891,13 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
       {/* Create Playlist Modal */}
       {showCreateModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 animate-fade-in"
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/70 p-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] animate-fade-in"
           onClick={() => setShowCreateModal(false)}
         >
           <form
             onSubmit={handleCreate}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[380px] ios-glass-strong rounded-[28px] p-5"
+            className="w-full max-w-[380px] max-h-[88dvh] overflow-y-auto overscroll-contain ios-glass-strong rounded-[28px] p-5"
           >
             <div className="flex items-center justify-between mb-4">
               <h2 className="font-display text-lg font-bold text-white">New Playlist</h2>
@@ -931,13 +931,13 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
       {/* Rename Modal */}
       {editingPlaylist && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 animate-fade-in"
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/70 p-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] animate-fade-in"
           onClick={() => setEditingPlaylist(null)}
         >
           <form
             onSubmit={handleRename}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[380px] ios-glass-strong rounded-[28px] p-5"
+            className="w-full max-w-[380px] max-h-[88dvh] overflow-y-auto overscroll-contain ios-glass-strong rounded-[28px] p-5"
           >
             <div className="flex items-center justify-between mb-4">
               <h2 className="font-display text-lg font-bold text-white">Rename Playlist</h2>

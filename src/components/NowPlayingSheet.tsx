@@ -24,8 +24,14 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { LyricsData, LyricsSourceId } from '../types/music';
-import { LYRICS_PROVIDER_ORDER, fetchSyncedLyrics } from '../services/lyricsApi';
+import type { LyricsData } from '../types/music';
+import {
+  fetchNextLyricsSource,
+  fetchSyncedLyrics,
+  getLyricsOffsetSec,
+  getLyricsPositionInfo,
+  setLyricsOffsetSec,
+} from '../services/lyricsApi';
 import { getOfflineBlobRecord } from '../services/downloadStore';
 import {
   explainAndTranslateLyrics,
@@ -87,7 +93,12 @@ export function NowPlayingSheet() {
   const [mode, setMode] = useState<SheetMode>('artwork');
   const [lyrics, setLyrics] = useState<LyricsData | null>(null);
   const [loadingLyrics, setLoadingLyrics] = useState(false);
-  const [skippedSources, setSkippedSources] = useState<LyricsSourceId[]>([]);
+  const [lyricsPos, setLyricsPos] = useState<{
+    index: number;
+    totalFound: number;
+    checkedAll: boolean;
+  }>({ index: 0, totalFound: 0, checkedAll: false });
+  const [lyricsOffsetSec, setLyricsOffsetState] = useState(0);
   const [lyricsInsight, setLyricsInsight] = useState<LyricsInsight | null>(null);
   const [loadingInsight, setLoadingInsight] = useState(false);
 
@@ -174,11 +185,11 @@ export function NowPlayingSheet() {
     };
   }, [currentTrack?.id, isNowPlayingOpen]);
 
-  // Reset skipped sources & fetch synced lyrics per track
+  // Reset position info, load timing offset & fetch synced lyrics per track
   useEffect(() => {
     if (!currentTrack || !isNowPlayingOpen) return;
     let cancelled = false;
-    setSkippedSources([]);
+    setLyricsOffsetState(getLyricsOffsetSec(currentTrack.id));
     setLyricsInsight(getCachedLyricsInsight(currentTrack.id));
     setLoadingLyrics(true);
 
@@ -186,15 +197,24 @@ export function NowPlayingSheet() {
       try {
         const offline = await getOfflineBlobRecord(currentTrack.id);
         if (offline?.lyrics && (offline.lyrics.synced || offline.lyrics.plainText)) {
-          if (!cancelled) setLyrics(offline.lyrics);
+          if (!cancelled) {
+            setLyrics(offline.lyrics);
+            setLyricsPos({ index: 1, totalFound: 1, checkedAll: false });
+          }
           return;
         }
         if (currentTrack.source === 'local') {
-          if (!cancelled) setLyrics({ synced: false, lines: [], source: 'none', sourceLabel: 'Local file' });
+          if (!cancelled) {
+            setLyrics({ synced: false, lines: [], source: 'none', sourceLabel: 'Local file' });
+            setLyricsPos({ index: 0, totalFound: 0, checkedAll: true });
+          }
           return;
         }
         const data = await fetchSyncedLyrics(currentTrack);
-        if (!cancelled) setLyrics(data);
+        if (!cancelled) {
+          setLyrics(data);
+          setLyricsPos(getLyricsPositionInfo(currentTrack.id, data.source));
+        }
       } finally {
         if (!cancelled) setLoadingLyrics(false);
       }
@@ -229,29 +249,37 @@ export function NowPlayingSheet() {
     }
   };
 
+  const handleNudgeLyrics = (delta: number) => {
+    if (!currentTrack) return;
+    const next = delta === 0 ? 0 : lyricsOffsetSec + delta;
+    const saved = setLyricsOffsetSec(currentTrack.id, next);
+    setLyricsOffsetState(saved);
+  };
+
   const handleTryNextLyricsSource = async () => {
     if (!currentTrack || currentTrack.source === 'local') return;
-    const nextSkipped: LyricsSourceId[] =
-      lyrics?.source && lyrics.source !== 'none'
-        ? Array.from(new Set([...skippedSources, lyrics.source]))
-        : skippedSources;
-
-    // Wrap around if all 5 providers were skipped
-    const effectiveSkip =
-      nextSkipped.length >= LYRICS_PROVIDER_ORDER.length ? [] : nextSkipped;
-
-    setSkippedSources(effectiveSkip);
+    const prevSource = lyrics?.source || 'none';
     setLoadingLyrics(true);
     try {
-      const data = await fetchSyncedLyrics(currentTrack, {
-        skipSources: effectiveSkip,
-        forceRefresh: true,
-      });
-      setLyrics(data);
-      if (data.source === 'none') {
-        showToast('No more lyrics sources matched this track');
+      const result = await fetchNextLyricsSource(currentTrack, prevSource);
+      if (result.data.source === 'none') {
+        setLyrics(result.data);
+        setLyricsPos({ index: 0, totalFound: 0, checkedAll: true });
+        showToast('No lyrics sources matched this track');
       } else {
-        showToast(`Loaded lyrics from ${data.sourceLabel || data.source}`);
+        setLyrics(result.data);
+        setLyricsPos({
+          index: result.index,
+          totalFound: result.totalFound,
+          checkedAll: result.checkedAll,
+        });
+        if (result.looped && result.data.source === prevSource) {
+          showToast(`Only ${result.data.sourceLabel || result.data.source} matched this track`);
+        } else if (result.looped) {
+          showToast(`Looped back to source ${result.index} (${result.data.sourceLabel || result.data.source})`);
+        } else {
+          showToast(`Loaded ${result.data.sourceLabel || result.data.source} (${result.index}/${result.totalFound})`);
+        }
       }
     } finally {
       setLoadingLyrics(false);
@@ -260,14 +288,14 @@ export function NowPlayingSheet() {
 
   const activeLyricIdx = useMemo(() => {
     if (!lyrics?.synced || lyrics.lines.length === 0) return -1;
-    const t = isScrubbing ? scrubValue : currentTime;
+    const t = (isScrubbing ? scrubValue : currentTime) + lyricsOffsetSec;
     let idx = -1;
     for (let i = 0; i < lyrics.lines.length; i += 1) {
       if (lyrics.lines[i].timeSec <= t + 0.18) idx = i;
       else break;
     }
     return idx;
-  }, [lyrics, currentTime, isScrubbing, scrubValue]);
+  }, [lyrics, currentTime, isScrubbing, scrubValue, lyricsOffsetSec]);
 
   useEffect(() => {
     if (mode !== 'lyrics' || activeLyricIdx < 0) return;
@@ -682,39 +710,81 @@ export function NowPlayingSheet() {
 
           {mode === 'lyrics' && (
             <div className="flex flex-col h-full min-h-0">
-              {/* Lyrics Source Badge + Explain & Try Next Source Buttons */}
-              <div className="shrink-0 flex items-center justify-between gap-2 pb-2 flex-wrap">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/15 px-2.5 py-1 text-[11px] font-semibold text-white/85">
-                  {lyrics?.sourceLabel || (loadingLyrics ? 'Searching 5 sources…' : 'Lyrics')}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {(lyrics?.synced || lyrics?.plainText) && (
-                    <button
-                      type="button"
-                      disabled={loadingInsight}
-                      onClick={handleExplainLyrics}
-                      className="inline-flex items-center gap-1 rounded-full bg-[rgba(var(--accent-rgb),0.18)] border border-[var(--accent-primary)]/35 hover:bg-[rgba(var(--accent-rgb),0.28)] px-2.5 py-1 text-[11px] font-semibold text-white active:scale-95 transition-transform disabled:opacity-50"
-                    >
-                      {loadingInsight ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3 h-3 text-[var(--accent-primary)]" />
-                      )}
-                      {lyricsInsight ? 'Insight' : 'Explain'}
-                    </button>
-                  )}
-                  {currentTrack.source !== 'local' && (
-                    <button
-                      type="button"
-                      disabled={loadingLyrics}
-                      onClick={handleTryNextLyricsSource}
-                      className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/18 px-3 py-1 text-[11px] font-semibold text-white/90 active:scale-95 transition-transform transition-colors disabled:opacity-50"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${loadingLyrics ? 'animate-spin' : ''}`} />
-                      Try Next Source
-                    </button>
-                  )}
+              {/* Lyrics Source Badge + Timing Nudge + Explain & Try Next Source Buttons */}
+              <div className="shrink-0 flex flex-col gap-1.5 pb-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/15 px-2.5 py-1 text-[11px] font-semibold text-white/85 tabular-nums">
+                    <span>
+                      {lyrics?.sourceLabel || (loadingLyrics ? 'Searching 5 sources…' : 'Lyrics')}
+                    </span>
+                    {lyrics?.source !== 'none' && lyricsPos.totalFound > 0 && (
+                      <span className="text-white/55 font-mono text-[10px]">
+                        ({lyricsPos.index}/{lyricsPos.totalFound}
+                        {!lyricsPos.checkedAll ? '+' : ''})
+                      </span>
+                    )}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {(lyrics?.synced || lyrics?.plainText) && (
+                      <button
+                        type="button"
+                        disabled={loadingInsight}
+                        onClick={handleExplainLyrics}
+                        className="inline-flex items-center gap-1 rounded-full bg-[rgba(var(--accent-rgb),0.18)] border border-[var(--accent-primary)]/35 hover:bg-[rgba(var(--accent-rgb),0.28)] px-2.5 py-1 text-[11px] font-semibold text-white active:scale-95 transition-transform disabled:opacity-50"
+                      >
+                        {loadingInsight ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3 h-3 text-[var(--accent-primary)]" />
+                        )}
+                        {lyricsInsight ? 'Insight' : 'Explain'}
+                      </button>
+                    )}
+                    {currentTrack.source !== 'local' && (
+                      <button
+                        type="button"
+                        disabled={loadingLyrics}
+                        onClick={handleTryNextLyricsSource}
+                        className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/18 px-3 py-1 text-[11px] font-semibold text-white/90 active:scale-95 transition-transform transition-colors disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${loadingLyrics ? 'animate-spin' : ''}`} />
+                        Try Next Source
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {lyrics?.synced && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10.5px] font-semibold text-white/45 mr-0.5">Sync</span>
+                    <button
+                      type="button"
+                      onClick={() => handleNudgeLyrics(-0.5)}
+                      className="rounded-full bg-white/[0.08] hover:bg-white/15 border border-white/10 px-2.5 py-0.5 text-[10.5px] font-mono font-semibold text-white/85 active:scale-95 transition-transform tabular-nums"
+                    >
+                      -0.5s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNudgeLyrics(0)}
+                      title="Tap to reset offset"
+                      className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-mono font-semibold active:scale-95 transition-transform tabular-nums ${
+                        lyricsOffsetSec !== 0
+                          ? 'bg-[rgba(var(--accent-rgb),0.2)] border-[var(--accent-primary)]/40 text-white'
+                          : 'bg-white/[0.05] border-white/10 text-white/60'
+                      }`}
+                    >
+                      {lyricsOffsetSec > 0 ? `+${lyricsOffsetSec.toFixed(1)}s` : `${lyricsOffsetSec.toFixed(1)}s`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNudgeLyrics(0.5)}
+                      className="rounded-full bg-white/[0.08] hover:bg-white/15 border border-white/10 px-2.5 py-0.5 text-[10.5px] font-mono font-semibold text-white/85 active:scale-95 transition-transform tabular-nums"
+                    >
+                      +0.5s
+                    </button>
+                  </div>
+                )}
               </div>
 
               {lyricsInsight && (
@@ -775,7 +845,7 @@ export function NowPlayingSheet() {
                           type="button"
                           onClick={() => {
                             userScrollingLyricsRef.current = 0;
-                            seekTo(line.timeSec);
+                            seekTo(Math.max(0, line.timeSec - lyricsOffsetSec));
                           }}
                           className={`lyric-line text-left font-display font-extrabold tracking-tight leading-[1.2] cursor-pointer ${
                             isActive

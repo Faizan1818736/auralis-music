@@ -14,6 +14,7 @@ import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
 import { getGreeting } from '../utils/format';
 import { TrackArtwork } from '../components/TrackArtwork';
+import { AuralisLogo } from '../components/AuralisLogo';
 import { WrappedModal } from '../components/WrappedModal';
 import { AiDjModal } from '../components/AiDjModal';
 
@@ -93,11 +94,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       <header className="flex items-center justify-between pt-2 pb-5">
         <div>
           <div className="flex items-center gap-2 mb-1">
-            <img
-              src="/auralis-logo.png"
-              alt="Auralis"
-              className="h-7 w-7 rounded-lg object-cover border border-white/15 shadow-[0_0_16px_rgba(10,132,255,0.45)]"
-            />
+            <AuralisLogo size="sm" />
             <span className="font-display text-[13px] font-bold tracking-[0.14em] uppercase text-white/80">
               Auralis
             </span>

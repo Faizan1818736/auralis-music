@@ -40,6 +40,7 @@ android/capacitor-cordova-android-plugins/build/
 *.aab
 *.keystore
 *.jks
+keystore-base64.txt
 
 # Remote workspace home-directory files (never commit)
 /.android/

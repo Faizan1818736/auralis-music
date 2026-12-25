@@ -29,10 +29,19 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
+# Capacitor core & plugins
+-keep class com.getcapacitor.** { *; }
+-keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
+
+# Media3 ExoPlayer
+-keep class androidx.media3.** { *; }
+
 # Custom Capacitor native plugins
 -keep class com.auralis.music.YouTubeCipherPlugin { *; }
 -keep class com.auralis.music.NativeAudioPlugin { *; }
 -keep class com.auralis.music.StemSplitterPlugin { *; }
+-keep class com.auralis.music.DisplayRefreshPlugin { *; }
+-keep class com.auralis.music.LocalDownloadPlugin { *; }
 -keep class com.auralis.music.SherpaOnnxLib** { *; }
 
 # Android audio FX (Equalizer & BassBoost)

@@ -530,6 +530,101 @@ const PROVIDER_FNS: Record<Exclude<LyricsSourceId, 'none'>, (t: Track) => Promis
   lyricsovh: fetchFromLyricsOvh,
 };
 
+export type LyricsProviderId = Exclude<LyricsSourceId, 'none'>;
+
+export interface NextLyricsResult {
+  data: LyricsData;
+  index: number;
+  totalFound: number;
+  checkedAll: boolean;
+  looped: boolean;
+}
+
+const LYRICS_OFFSETS_KEY = 'auralis_lyrics_offsets';
+
+// In-memory per-track per-provider cache (stores `null` when a provider returned nothing)
+const providerTrackCache = new Map<string, Partial<Record<LyricsProviderId, LyricsData | null>>>();
+
+function getTrackProviderBucket(
+  trackId: string,
+): Partial<Record<LyricsProviderId, LyricsData | null>> {
+  let bucket = providerTrackCache.get(trackId);
+  if (!bucket) {
+    bucket = {};
+    providerTrackCache.set(trackId, bucket);
+  }
+  return bucket;
+}
+
+export function getLyricsOffsetSec(trackId: string): number {
+  const map = safeStorageGet<Record<string, number>>(LYRICS_OFFSETS_KEY, {});
+  const val = map[trackId];
+  return typeof val === 'number' && Number.isFinite(val) ? val : 0;
+}
+
+export function setLyricsOffsetSec(trackId: string, offsetSec: number): number {
+  const rounded = Math.round(offsetSec * 2) / 2; // 0.5s steps
+  const clamped = Math.max(-15, Math.min(15, rounded));
+  const map = safeStorageGet<Record<string, number>>(LYRICS_OFFSETS_KEY, {});
+  if (clamped === 0) {
+    delete map[trackId];
+  } else {
+    map[trackId] = clamped;
+  }
+  safeStorageSet(LYRICS_OFFSETS_KEY, map);
+  return clamped;
+}
+
+export function getWorkingLyricsProviders(trackId: string): LyricsData[] {
+  const bucket = providerTrackCache.get(trackId);
+  if (!bucket) return [];
+  const hits: LyricsData[] = [];
+  for (const id of LYRICS_PROVIDER_ORDER) {
+    const entry = bucket[id];
+    if (entry && (entry.synced || entry.plainText)) {
+      hits.push(entry);
+    }
+  }
+  return hits;
+}
+
+export function getLyricsPositionInfo(
+  trackId: string,
+  source: LyricsSourceId,
+): { index: number; totalFound: number; checkedAll: boolean } {
+  const bucket = providerTrackCache.get(trackId) || {};
+  const working = getWorkingLyricsProviders(trackId);
+  const checkedAll = LYRICS_PROVIDER_ORDER.every((id) => id in bucket);
+  if (working.length === 0) {
+    return { index: 0, totalFound: 0, checkedAll };
+  }
+  const idx = working.findIndex((item) => item.source === source);
+  return {
+    index: idx >= 0 ? idx + 1 : 1,
+    totalFound: working.length,
+    checkedAll,
+  };
+}
+
+async function fetchProviderCached(
+  track: Track,
+  providerId: LyricsProviderId,
+): Promise<LyricsData | null> {
+  const bucket = getTrackProviderBucket(track.id);
+  if (providerId in bucket) {
+    return bucket[providerId] ?? null;
+  }
+  try {
+    const result = await PROVIDER_FNS[providerId](track);
+    const valid = result && (result.synced || result.plainText) ? result : null;
+    bucket[providerId] = valid;
+    return valid;
+  } catch {
+    bucket[providerId] = null;
+    return null;
+  }
+}
+
 export async function fetchSyncedLyrics(
   track: Track,
   options: { skipSources?: LyricsSourceId[]; forceRefresh?: boolean } = {},
@@ -539,6 +634,10 @@ export async function fetchSyncedLyrics(
   if (!options.forceRefresh && skip.size === 0) {
     const cached = getCachedLyrics(track.id);
     if (cached && (cached.synced || cached.plainText)) {
+      if (cached.source !== 'none') {
+        const bucket = getTrackProviderBucket(track.id);
+        bucket[cached.source] = cached;
+      }
       return cached;
     }
   }
@@ -548,18 +647,14 @@ export async function fetchSyncedLyrics(
   // Smart cascade: prefer synced LRC over plain text
   for (const providerId of LYRICS_PROVIDER_ORDER) {
     if (skip.has(providerId)) continue;
-    try {
-      const result = await PROVIDER_FNS[providerId](track);
-      if (!result) continue;
-      if (result.synced && result.lines.length > 0) {
-        persistLyrics(track.id, result);
-        return result;
-      }
-      if (!bestPlain && result.plainText) {
-        bestPlain = result;
-      }
-    } catch {
-      continue;
+    const result = await fetchProviderCached(track, providerId);
+    if (!result) continue;
+    if (result.synced && result.lines.length > 0) {
+      persistLyrics(track.id, result);
+      return result;
+    }
+    if (!bestPlain && result.plainText) {
+      bestPlain = result;
     }
   }
 
@@ -570,3 +665,63 @@ export async function fetchSyncedLyrics(
 
   return { synced: false, lines: [], source: 'none', sourceLabel: 'Unavailable' };
 }
+
+/**
+ * Cycles cleanly to the next working lyrics provider using modulo wrap-around.
+ * NEVER replaces working lyrics with "Unavailable" if at least one provider returned lyrics.
+ */
+export async function fetchNextLyricsSource(
+  track: Track,
+  currentSource: LyricsSourceId,
+): Promise<NextLyricsResult> {
+  const bucket = getTrackProviderBucket(track.id);
+  const startIdx =
+    currentSource !== 'none'
+      ? Math.max(0, LYRICS_PROVIDER_ORDER.indexOf(currentSource))
+      : -1;
+  const totalProviders = LYRICS_PROVIDER_ORDER.length;
+
+  for (let offset = 1; offset <= totalProviders; offset += 1) {
+    const rawIdx = startIdx + offset;
+    const wrapped = rawIdx >= totalProviders;
+    const idx = rawIdx % totalProviders;
+    const providerId = LYRICS_PROVIDER_ORDER[idx];
+
+    const res = await fetchProviderCached(track, providerId);
+    if (res && (res.synced || res.plainText)) {
+      persistLyrics(track.id, res);
+      const working = getWorkingLyricsProviders(track.id);
+      const pos = working.findIndex((item) => item.source === res.source);
+      const checkedAll = LYRICS_PROVIDER_ORDER.every((id) => id in bucket);
+      return {
+        data: res,
+        index: pos >= 0 ? pos + 1 : 1,
+        totalFound: working.length,
+        checkedAll,
+        looped: wrapped || res.source === currentSource,
+      };
+    }
+  }
+
+  // Fallback safeguard: keep any previously working cached entry if one exists
+  const working = getWorkingLyricsProviders(track.id);
+  if (working.length > 0) {
+    const first = working[0];
+    return {
+      data: first,
+      index: 1,
+      totalFound: working.length,
+      checkedAll: true,
+      looped: true,
+    };
+  }
+
+  return {
+    data: { synced: false, lines: [], source: 'none', sourceLabel: 'Unavailable' },
+    index: 0,
+    totalFound: 0,
+    checkedAll: true,
+    looped: false,
+  };
+}
+

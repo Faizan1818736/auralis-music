@@ -95,7 +95,8 @@ export function ActionSheet() {
           onClick={closeActionSheet}
         >
           <div
-            className="w-full max-w-[480px] ios-glass-strong rounded-t-[32px] p-5 pb-safe animate-slide-up max-h-[88vh] overflow-y-auto no-scrollbar"
+            className="w-full max-w-[480px] ios-glass-strong rounded-t-3xl p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] animate-slide-up max-h-[88dvh] overflow-y-auto overscroll-contain no-scrollbar"
+            style={{ WebkitOverflowScrolling: 'touch' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/25" />
@@ -281,7 +282,8 @@ export function ActionSheet() {
           onClick={closePlaylistPicker}
         >
           <div
-            className="w-full max-w-[440px] ios-glass-strong rounded-t-[32px] sm:rounded-[30px] p-5 pb-safe animate-slide-up"
+            className="w-full max-w-[440px] max-h-[88dvh] overflow-y-auto overscroll-contain ios-glass-strong rounded-t-3xl sm:rounded-3xl p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] animate-slide-up"
+            style={{ WebkitOverflowScrolling: 'touch' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/25 sm:hidden" />

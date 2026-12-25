@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, Loader2, Sparkles, X } from 'lucide-react';
 import type { Track } from '../types/music';
 import { hasGeminiKey, organizeTracksWithAi, type AiPlaylistDraft } from '../services/geminiApi';
@@ -82,13 +83,14 @@ export function AiOrganizeModal({ isOpen, onClose, onGoToSettings }: AiOrganizeM
     }
   };
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-[135] flex items-end sm:items-center justify-center bg-black/70 animate-fade-in sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[460px] ios-glass-strong rounded-t-[32px] sm:rounded-[30px] p-5 pb-safe max-h-[90vh] overflow-y-auto no-scrollbar animate-slide-up space-y-4"
+        className="w-full max-w-[460px] ios-glass-strong rounded-t-3xl sm:rounded-3xl p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] max-h-[88dvh] overflow-y-auto overscroll-contain no-scrollbar animate-slide-up space-y-4"
+        style={{ WebkitOverflowScrolling: 'touch' }}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -236,6 +238,7 @@ export function AiOrganizeModal({ isOpen, onClose, onGoToSettings }: AiOrganizeM
           </>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

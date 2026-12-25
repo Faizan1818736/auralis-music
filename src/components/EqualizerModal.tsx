@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import { RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { NativeAudio, type EqualizerState } from '../services/nativePlugins';
@@ -165,13 +166,14 @@ export function EqualizerModal({ isOpen, onClose }: EqualizerModalProps) {
   const maxMb = eqState.maxLevelMb ?? 1500;
   const bassPct = Math.round(((eqState.bassBoost || 0) / 1000) * 100);
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-[135] flex items-end sm:items-center justify-center bg-black/70 animate-fade-in sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[460px] ios-glass-strong rounded-t-[32px] sm:rounded-[30px] p-5 pb-safe max-h-[90vh] overflow-y-auto no-scrollbar animate-slide-up space-y-5"
+        className="w-full max-w-[460px] ios-glass-strong rounded-t-3xl sm:rounded-3xl p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] max-h-[88dvh] overflow-y-auto overscroll-contain no-scrollbar animate-slide-up space-y-5"
+        style={{ WebkitOverflowScrolling: 'touch' }}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -352,6 +354,7 @@ export function EqualizerModal({ isOpen, onClose }: EqualizerModalProps) {
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
