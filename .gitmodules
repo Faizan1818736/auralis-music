@@ -1,0 +1,3 @@
+[submodule "android/cipher"]
+	path = android/cipher
+	url = https://github.com/ZemerTeam/zemer-cipher.git

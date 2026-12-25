@@ -491,7 +491,7 @@ export function SettingsScreen() {
 
         {ytDiag && (
           <div
-            className={`mt-2.5 rounded-2xl p-3 text-[12px] border space-y-1 ${
+            className={`mt-2.5 rounded-2xl p-3 text-[12px] border space-y-1.5 ${
               ytDiag.ok
                 ? 'bg-emerald-500/10 border-emerald-400/25 text-emerald-100'
                 : 'bg-rose-500/12 border-rose-400/25 text-rose-100'
@@ -505,8 +505,65 @@ export function SettingsScreen() {
               )}
               {ytDiag.ok
                 ? `YouTube · ${ytDiag.resolver || 'Resolved'}`
-                : `YouTube Failed: ${ytDiag.error || ytDiag.rangeStatusLabel || 'Unknown error'}`}
+                : `YouTube Failed: ${ytDiag.error || ytDiag.rangeMidLabel || ytDiag.rangeStartLabel || 'Unknown error'}`}
             </div>
+
+            <div className="flex flex-wrap gap-1.5 text-[10.5px] font-mono">
+              <span
+                className={`rounded-full px-2 py-0.5 border ${
+                  ytDiag.nativeAudioAvailable
+                    ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                    : 'bg-white/10 border-white/15 text-white/65'
+                }`}
+              >
+                NativeAudio: {ytDiag.nativeAudioAvailable ? 'Ready' : 'Web'}
+              </span>
+              <span
+                className={`rounded-full px-2 py-0.5 border ${
+                  ytDiag.cipherAvailable && ytDiag.cipherStatus?.initialized
+                    ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                    : 'bg-white/10 border-white/15 text-white/65'
+                }`}
+              >
+                YouTubeCipher:{' '}
+                {ytDiag.cipherAvailable
+                  ? ytDiag.cipherStatus?.initialized
+                    ? `${ytDiag.cipherStatus.configCount} cfgs (${ytDiag.cipherStatus.configSource})`
+                    : 'Init failed'
+                  : 'Web'}
+              </span>
+              {typeof ytDiag.poTokenApplied === 'boolean' && (
+                <span
+                  className={`rounded-full px-2 py-0.5 border ${
+                    ytDiag.poTokenApplied
+                      ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                      : 'bg-amber-500/15 border-amber-400/30 text-amber-200'
+                  }`}
+                >
+                  PO Token: {ytDiag.poTokenApplied ? 'OK (&pot=)' : 'Missing'}
+                </span>
+              )}
+              {typeof ytDiag.ciphered === 'boolean' && (
+                <span className="rounded-full px-2 py-0.5 border bg-white/10 border-white/15 text-white/80">
+                  {ytDiag.ciphered ? 'Sig deciphered' : 'Direct URL'}
+                  {ytDiag.nTransformed ? ' + n-transformed' : ''}
+                  {typeof ytDiag.sts === 'number' ? ` · sts ${ytDiag.sts}` : ''}
+                </span>
+              )}
+            </div>
+
+            {ytDiag.poTokenError && !ytDiag.poTokenApplied && (
+              <p className="text-amber-200/90 text-[11px] break-words">
+                PO Token error: {ytDiag.poTokenError}
+              </p>
+            )}
+
+            {ytDiag.cipherStatus?.lastError && !ytDiag.ok && (
+              <p className="text-rose-200/90 text-[11px] break-words">
+                Cipher status error: {ytDiag.cipherStatus.lastError}
+              </p>
+            )}
+
             {ytDiag.sampleTitle && (
               <p className="text-white/80 truncate">
                 Sample: <span className="font-semibold text-white">{ytDiag.sampleTitle}</span>
@@ -517,12 +574,18 @@ export function SettingsScreen() {
                 {ytDiag.mimeType || 'audio'}
                 {ytDiag.itag ? ` · itag ${ytDiag.itag}` : ''}
                 {ytDiag.bitrateLabel ? ` · ${ytDiag.bitrateLabel}` : ''}
+                {ytDiag.playerHash ? ` · player ${ytDiag.playerHash}` : ''}
                 {typeof ytDiag.expiresInMin === 'number' ? ` · exp ${ytDiag.expiresInMin}m` : ''}
               </p>
             )}
-            {ytDiag.rangeStatusLabel && (
-              <p className="text-white/70 break-words">
-                Range (0-1024): {ytDiag.rangeStatusLabel}
+            {ytDiag.rangeStartLabel && (
+              <p className="text-white/75 break-words font-mono text-[11px]">
+                Range 0–1 KiB: {ytDiag.rangeStartLabel}
+              </p>
+            )}
+            {ytDiag.rangeMidLabel && (
+              <p className="text-white/75 break-words font-mono text-[11px]">
+                Range 1.5 MiB: {ytDiag.rangeMidLabel}
               </p>
             )}
           </div>

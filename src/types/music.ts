@@ -47,8 +47,18 @@ export interface Track {
   streamItag?: number;
   /** Epoch milliseconds when a signed stream URL expires (googlevideo expire param). */
   streamExpiresAt?: number;
-  /** Which resolver produced the stream URL (e.g. InnerTube · ANDROID_VR). */
+  /** Which resolver produced the stream URL (e.g. WEB_REMIX, WEB). */
   streamResolver?: string;
+  /** Optional HTTP request headers required by ExoPlayer (e.g. Origin/Referer for WEB_REMIX). */
+  streamHeaders?: Record<string, string>;
+  /** Whether a BotGuard streamingData poToken (&pot=) was appended to this URL. */
+  streamPoTokenApplied?: boolean;
+  /** Whether signatureCipher deobfuscation ran on this stream. */
+  streamCiphered?: boolean;
+  /** Whether n-parameter transformation ran on this stream. */
+  streamNTransformed?: boolean;
+  /** Active signatureTimestamp (sts) sent with the player request. */
+  streamSts?: number;
   /** Year or extra metadata. */
   year?: string;
   language?: string;

@@ -221,7 +221,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const isYouTube = track.source === 'youtube';
         const userAgent = isYouTube ? track.streamUserAgent || undefined : SAAVN_MOBILE_UA;
         const headers = isYouTube
-          ? undefined
+          ? track.streamHeaders
           : track.source === 'saavn'
             ? { Referer: 'https://www.jiosaavn.com/' }
             : undefined;
@@ -417,7 +417,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // 2) YouTube stream expired or returned 403/error -> refresh & cycle InnerTube clients before Smart Replace
+      // 2) YouTube stream expired or returned 403/error -> cap retries at 2 (no infinite refresh loops):
+      //    Retry 1: force fresh BotGuard PO token + remote player_configs.json refresh (onStreamRejected)
+      //    Retry 2: try alternate client (WEB_REMIX -> WEB) with fresh PO token
       if (active.source === 'youtube') {
         if (ytRefreshAttemptRef.current.trackId !== active.id) {
           ytRefreshAttemptRef.current = {
@@ -428,28 +430,39 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }
 
         const wasExpired = isStreamUrlExpired(active.streamUrl, active.streamExpiresAt);
-        if (ytRefreshAttemptRef.current.count < 3) {
+        const attemptNum = ytRefreshAttemptRef.current.count + 1;
+        if (attemptNum <= 2) {
           const skip = [...ytRefreshAttemptRef.current.skippedResolvers];
-          // If the URL wasn't simply expired, skip the client that just failed (e.g. HTTP 403)
-          if (!wasExpired && active.streamResolver && !skip.includes(active.streamResolver)) {
+          // On attempt 1, retry with fresh PO token + refreshed player_configs.json first;
+          // on attempt 2, skip the failing client (e.g. WEB_REMIX -> WEB).
+          if (
+            attemptNum === 2 &&
+            !wasExpired &&
+            active.streamResolver &&
+            !skip.includes(active.streamResolver)
+          ) {
             skip.push(active.streamResolver);
           }
           ytRefreshAttemptRef.current = {
             trackId: active.id,
             skippedResolvers: skip,
-            count: ytRefreshAttemptRef.current.count + 1,
+            count: attemptNum,
           };
 
           const resumePos = getActiveTime();
           setIsLoadingAudio(true);
           showToast(
-            httpStatus === 403 || wasExpired
-              ? 'Refreshing YouTube stream…'
-              : 'Trying alternate YouTube client…',
+            attemptNum === 1
+              ? httpStatus
+                ? `HTTP ${httpStatus} — refreshing PO token & config (1/2)…`
+                : 'Refreshing YouTube PO token & config (1/2)…'
+              : 'Switching YouTube client (2/2)…',
           );
 
           const refreshed = await ensurePlayableTrack(active, stateRef.current.settings, {
             forceFreshYouTube: true,
+            forceRefreshPoToken: true,
+            forceRefreshConfig: attemptNum === 1,
             skipResolvers: skip,
           });
           if (refreshed.streamUrl && stateRef.current.currentTrack?.id === active.id) {
@@ -463,8 +476,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
               setIsPlaying(true);
               setIsLoadingAudio(false);
               return;
-            } catch {
-              // continue to Smart Replace below
+            } catch (retryLoadErr) {
+              const retryMsg =
+                retryLoadErr instanceof Error ? retryLoadErr.message : String(retryLoadErr);
+              setIsLoadingAudio(false);
+              setIsPlaying(false);
+              setPlaybackError(retryMsg || errText);
+              showToast(retryMsg || errText);
+              return;
             }
           }
         }

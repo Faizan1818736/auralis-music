@@ -1,6 +1,11 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { Track } from '../types/music';
 import { decodeHtmlEntities, makeFallbackArtwork } from '../utils/format';
+import {
+  isPluginAvailable,
+  YouTubeCipher,
+  type YouTubeCipherStatus,
+} from './nativePlugins';
 
 // Last-resort fallback only (pipedapi.kavin.rocks intentionally removed)
 export const DEFAULT_PIPED_INSTANCES = [
@@ -10,53 +15,65 @@ export const DEFAULT_PIPED_INSTANCES = [
   'https://pipedapi.tokhmi.xyz',
 ];
 
-const INNERTUBE_SEARCH_URL = 'https://www.youtube.com/youtubei/v1/search?prettyPrint=false';
-const INNERTUBE_PLAYER_URL = 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
+// Matches PoTokenWebView's desktop Chromium UA for consistent BotGuard + CDN checks
+const WEB_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-const INNERTUBE_CLIENTS = [
+const INNERTUBE_SEARCH_URL = 'https://www.youtube.com/youtubei/v1/search?prettyPrint=false';
+const VISITOR_ID_URL = 'https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false';
+
+const WEB_CLIENTS = [
   {
-    name: 'ANDROID_VR',
-    ua: 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+    name: 'WEB_REMIX',
+    playerUrl: 'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
+    origin: 'https://music.youtube.com',
+    referer: 'https://music.youtube.com/',
+    clientId: '67',
+    clientVersion: '1.20250210.01.00',
+    ua: WEB_USER_AGENT,
     client: {
-      clientName: 'ANDROID_VR',
-      clientVersion: '1.65.10',
-      androidSdkVersion: 32,
+      clientName: 'WEB_REMIX',
+      clientVersion: '1.20250210.01.00',
       hl: 'en',
       gl: 'IN',
     },
   },
   {
-    name: 'IOS',
-    ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)',
+    name: 'WEB',
+    playerUrl: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+    origin: 'https://www.youtube.com',
+    referer: 'https://www.youtube.com/',
+    clientId: '1',
+    clientVersion: '2.20250210.01.00',
+    ua: WEB_USER_AGENT,
     client: {
-      clientName: 'IOS',
-      clientVersion: '20.10.4',
-      deviceModel: 'iPhone16,2',
-      hl: 'en',
-      gl: 'IN',
-    },
-  },
-  {
-    name: 'ANDROID',
-    ua: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
-    client: {
-      clientName: 'ANDROID',
-      clientVersion: '20.10.38',
-      androidSdkVersion: 34,
+      clientName: 'WEB',
+      clientVersion: '2.20250210.01.00',
       hl: 'en',
       gl: 'IN',
     },
   },
 ] as const;
 
+// In-memory session visitorData cache (shared with PoTokenGenerator sessionId)
+let cachedVisitorData = '';
+
 export interface ResolvedYouTubeStream {
   url: string;
   userAgent: string;
+  headers?: Record<string, string>;
   bitrateLabel: string;
   mimeType: string;
   itag?: number;
   resolver: string;
   expiresAt?: number;
+  poTokenApplied?: boolean;
+  poTokenError?: string;
+  ciphered?: boolean;
+  nTransformed?: boolean;
+  sts?: number;
+  playerHash?: string;
+  error?: string;
 }
 
 interface PipedSearchItem {
@@ -70,6 +87,8 @@ interface PipedSearchItem {
 
 interface AudioFormat {
   url?: string;
+  signatureCipher?: string;
+  cipher?: string;
   itag?: number;
   mimeType?: string;
   bitrate?: number;
@@ -113,11 +132,25 @@ export function extractStreamExpireMs(streamUrl?: string): number | undefined {
   return undefined;
 }
 
-export function isStreamUrlExpired(streamUrl?: string, explicitExpireMs?: number, bufferMs = 30_000): boolean {
+export function isStreamUrlExpired(
+  streamUrl?: string,
+  explicitExpireMs?: number,
+  bufferMs = 30_000,
+): boolean {
   if (!streamUrl) return true;
   const expiresAt = explicitExpireMs || extractStreamExpireMs(streamUrl);
   if (!expiresAt) return false;
   return Date.now() + bufferMs >= expiresAt;
+}
+
+function appendPoToken(streamUrl: string, poToken?: string): { url: string; applied: boolean } {
+  if (!poToken || !poToken.trim()) return { url: streamUrl, applied: false };
+  if (/[?&]pot=/.test(streamUrl)) return { url: streamUrl, applied: true };
+  const sep = streamUrl.includes('?') ? '&' : '?';
+  return {
+    url: `${streamUrl}${sep}pot=${encodeURIComponent(poToken.trim())}`,
+    applied: true,
+  };
 }
 
 function parseDurationText(text?: string): number {
@@ -143,32 +176,53 @@ function extractVideoId(itemUrl?: string): string {
 }
 
 /**
- * Selects the best adaptive audio stream:
- * 1. Strictly prefers audio/mp4 (M4A/AAC), giving top priority to itag 140.
- * 2. Only falls back to audio/webm (Opus) if no audio/mp4 stream exists.
+ * Selects the best adaptive audio format (accepts direct url OR signatureCipher):
+ * 1. Prefers audio/mp4 itag 140 (AAC-LC ~129k)
+ * 2. Next prefers audio/webm Opus itag 251 (decoded natively by Media3 ExoPlayer)
+ * 3. Falls back to any other audio/mp4 or audio/webm sorted by bitrate.
  */
 function pickBestAudioFormat(
   formats: AudioFormat[] = [],
-): { url: string; bitrateLabel: string; mimeType: string; itag?: number } | null {
-  const valid = formats.filter((f) => Boolean(f.url && f.url.startsWith('http')));
+): {
+  url?: string;
+  signatureCipher?: string;
+  bitrateLabel: string;
+  mimeType: string;
+  itag?: number;
+} | null {
+  const valid = formats.filter((f) => {
+    const hasUrl = Boolean(f.url && f.url.startsWith('http'));
+    const hasCipher = Boolean(
+      (f.signatureCipher && f.signatureCipher.trim()) || (f.cipher && f.cipher.trim()),
+    );
+    return hasUrl || hasCipher;
+  });
   if (valid.length === 0) return null;
 
   const isMp4Audio = (f: AudioFormat) => {
     const mime = (f.mimeType || '').toLowerCase();
-    return mime.includes('audio/mp4') || mime.includes('mp4a') || (f.format || '').toUpperCase() === 'M4A';
+    return (
+      mime.includes('audio/mp4') ||
+      mime.includes('mp4a') ||
+      (f.format || '').toUpperCase() === 'M4A'
+    );
   };
   const isWebmAudio = (f: AudioFormat) => {
     const mime = (f.mimeType || '').toLowerCase();
-    return mime.includes('audio/webm') || mime.includes('opus') || (f.format || '').toUpperCase() === 'WEBM';
+    return (
+      mime.includes('audio/webm') ||
+      mime.includes('opus') ||
+      (f.format || '').toUpperCase() === 'WEBM'
+    );
   };
 
   const score = (f: AudioFormat) => {
-    const itag140Bonus = f.itag === 140 ? 50_000_000 : 0;
-    const mp4Bonus = isMp4Audio(f) ? 20_000_000 : 0;
-    const webmBonus = isWebmAudio(f) ? 5_000_000 : 0;
+    const itag140Bonus = f.itag === 140 ? 60_000_000 : 0;
+    const itag251Bonus = f.itag === 251 ? 45_000_000 : 0;
+    const mp4Bonus = isMp4Audio(f) ? 25_000_000 : 0;
+    const webmBonus = isWebmAudio(f) ? 10_000_000 : 0;
     const rate = f.averageBitrate || f.bitrate || 0;
-    // Slight preference for normal 128-160k AAC over tiny 48k HE-AAC (itag 139)
-    return itag140Bonus + mp4Bonus + webmBonus + rate;
+    return itag140Bonus + itag251Bonus + mp4Bonus + webmBonus + rate;
   };
 
   const best = [...valid].sort((a, b) => score(b) - score(a))[0];
@@ -177,14 +231,20 @@ function pickBestAudioFormat(
   const cleanMime = (best.mimeType || (isMp4Audio(best) ? 'audio/mp4' : 'audio/webm')).trim();
 
   return {
-    url: best.url!,
-    bitrateLabel: kbps > 0 ? `${kbps}k` : isMp4Audio(best) ? 'M4A' : 'Audio',
+    url: best.url && best.url.startsWith('http') ? best.url : undefined,
+    signatureCipher: best.signatureCipher || best.cipher || undefined,
+    bitrateLabel: kbps > 0 ? `${kbps}k` : isMp4Audio(best) ? 'M4A' : 'Opus',
     mimeType: cleanMime,
     itag: best.itag,
   };
 }
 
 function parseInnerTubeSearchItems(data: Record<string, unknown>, limit: number): Track[] {
+  const rc = data.responseContext as { visitorData?: string } | undefined;
+  if (rc?.visitorData) {
+    cachedVisitorData = rc.visitorData;
+  }
+
   const tracks: Track[] = [];
   const seen = new Set<string>();
 
@@ -200,7 +260,9 @@ function parseInnerTubeSearchItems(data: Record<string, unknown>, limit: number)
       const videoId = typeof vr.videoId === 'string' ? vr.videoId : '';
       if (videoId && !seen.has(videoId)) {
         seen.add(videoId);
-        const titleObj = vr.title as { runs?: Array<{ text?: string }>; simpleText?: string } | undefined;
+        const titleObj = vr.title as
+          | { runs?: Array<{ text?: string }>; simpleText?: string }
+          | undefined;
         const title = decodeHtmlEntities(
           titleObj?.runs?.map((r) => r.text || '').join('') || titleObj?.simpleText || '',
         );
@@ -245,6 +307,71 @@ function parseInnerTubeSearchItems(data: Record<string, unknown>, limit: number)
 }
 
 /**
+ * Fetches/reuses a valid YouTube visitorData token for session BotGuard PO token binding.
+ */
+async function ensureVisitorData(forceRefresh = false): Promise<string> {
+  if (cachedVisitorData && !forceRefresh) return cachedVisitorData;
+
+  try {
+    const res = await CapacitorHttp.post({
+      url: VISITOR_ID_URL,
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': WEB_USER_AGENT,
+        'Accept-Language': 'en-IN,en;q=0.9',
+        Origin: 'https://music.youtube.com',
+        Referer: 'https://music.youtube.com/',
+        'X-YouTube-Client-Name': '67',
+        'X-YouTube-Client-Version': '1.20250210.01.00',
+      },
+      data: {
+        context: {
+          client: {
+            clientName: 'WEB_REMIX',
+            clientVersion: '1.20250210.01.00',
+            hl: 'en',
+            gl: 'IN',
+          },
+        },
+      },
+      connectTimeout: 6000,
+      readTimeout: 6000,
+    });
+    if (res.status >= 200 && res.status < 300) {
+      const json = parseJsonSafe<{ responseContext?: { visitorData?: string } }>(res.data);
+      const vd = json?.responseContext?.visitorData;
+      if (vd) {
+        cachedVisitorData = vd;
+        return vd;
+      }
+    }
+  } catch {
+    // Fall back to search/sw.js_data below
+  }
+
+  try {
+    const res = await CapacitorHttp.get({
+      url: 'https://www.youtube.com/sw.js_data',
+      headers: { 'User-Agent': WEB_USER_AGENT },
+      responseType: 'text',
+      connectTimeout: 6000,
+      readTimeout: 6000,
+    });
+    if (res.status >= 200 && res.status < 300 && typeof res.data === 'string') {
+      const match = res.data.match(/"(Cg[a-zA-Z0-9_%-]{20,})"/);
+      if (match?.[1]) {
+        cachedVisitorData = decodeURIComponent(match[1]);
+        return cachedVisitorData;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return cachedVisitorData;
+}
+
+/**
  * Direct phone-IP YouTube InnerTube search via CapacitorHttp on Android.
  */
 async function nativeInnerTubeSearch(query: string, limit: number): Promise<Track[]> {
@@ -252,8 +379,7 @@ async function nativeInnerTubeSearch(query: string, limit: number): Promise<Trac
     url: INNERTUBE_SEARCH_URL,
     headers: {
       'Content-Type': 'application/json',
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'User-Agent': WEB_USER_AGENT,
       'Accept-Language': 'en-IN,en;q=0.9',
       Origin: 'https://www.youtube.com',
       Referer: 'https://www.youtube.com/',
@@ -281,92 +407,216 @@ async function nativeInnerTubeSearch(query: string, limit: number): Promise<Trac
 }
 
 /**
- * Direct phone-IP YouTube InnerTube audio stream resolver via CapacitorHttp on Android.
- * Tries ANDROID_VR -> IOS -> ANDROID sequentially (retried with X-Goog-Visitor-Id on LOGIN_REQUIRED),
- * selecting audio/mp4 (preferring itag 140) and returning BOTH the resolved URL and the exact User-Agent.
+ * Direct phone-IP YouTube Web resolver (`WEB_REMIX` -> `WEB`) powered by `ZemerTeam/zemer-cipher`:
+ * 1. Fetches/reuses valid `visitorData`
+ * 2. Fetches active `signatureTimestamp` (`sts`) from zemer-cipher's player JS
+ * 3. Generates session `playerRequestPoToken` + per-video `streamingDataPoToken` via BotGuard WebView
+ * 4. Calls `/youtubei/v1/player` with `serviceIntegrityDimensions.poToken` + `signatureTimestamp`
+ * 5. Prefers `audio/mp4` (`itag 140`), falls back to `audio/webm` Opus (`itag 251`)
+ * 6. Runs `deobfuscateStream` (sig decipher + `n`-parameter transform) and appends `&pot=<streamingDataPoToken>`
  */
-async function nativeInnerTubeStreams(
+async function nativeWebCipherStreams(
   videoId: string,
-  skipResolvers: string[] = [],
-): Promise<ResolvedYouTubeStream | null> {
-  let visitorData = '';
+  options: {
+    skipResolvers?: string[];
+    forceRefreshPoToken?: boolean;
+    forceRefreshConfig?: boolean;
+  } = {},
+): Promise<{ stream: ResolvedYouTubeStream | null; errors: string[] }> {
+  const skip = options.skipResolvers || [];
+  const errors: string[] = [];
+  const cipherAvailable = isPluginAvailable('YouTubeCipher');
 
-  const callPlayer = async (cfg: (typeof INNERTUBE_CLIENTS)[number], visitorId?: string) => {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'User-Agent': cfg.ua,
-      'Accept-Language': 'en-IN,en;q=0.9',
-    };
-    if (visitorId) headers['X-Goog-Visitor-Id'] = visitorId;
+  if (options.forceRefreshConfig && cipherAvailable) {
+    await YouTubeCipher.onStreamRejected().catch(() => {});
+  }
 
-    const res = await CapacitorHttp.post({
-      url: INNERTUBE_PLAYER_URL,
-      headers,
-      data: {
-        context: { client: cfg.client },
-        videoId,
-        contentCheckOk: true,
-        racyCheckOk: true,
-      },
-      connectTimeout: 8000,
-      readTimeout: 8000,
-    });
-    if (res.status < 200 || res.status >= 300) return null;
-    return parseJsonSafe<InnerTubePlayerResponse>(res.data);
-  };
+  let visitorData = await ensureVisitorData(Boolean(options.forceRefreshPoToken));
 
-  for (const cfg of INNERTUBE_CLIENTS) {
-    const resolverTag = `InnerTube · ${cfg.name}`;
-    if (skipResolvers.includes(resolverTag)) continue;
-
+  // Fetch active signatureTimestamp (sts) matching the JS that will decipher the response
+  let sts: number | undefined;
+  let playerHash: string | undefined;
+  if (cipherAvailable) {
     try {
-      const json = await callPlayer(cfg, visitorData || undefined);
-      if (!json) continue;
-
-      if (json.responseContext?.visitorData && !visitorData) {
-        visitorData = json.responseContext.visitorData;
+      const stsRes = await YouTubeCipher.getSignatureTimestamp();
+      if (stsRes.ok && typeof stsRes.sts === 'number') {
+        sts = stsRes.sts;
       }
-
-      const status = json.playabilityStatus?.status;
-      if (status === 'OK') {
-        const audioOnly = (json.streamingData?.adaptiveFormats || []).filter((f) =>
-          (f.mimeType || '').startsWith('audio/'),
-        );
-        const picked = pickBestAudioFormat(audioOnly);
-        if (picked && !isStreamUrlExpired(picked.url)) {
-          return {
-            ...picked,
-            userAgent: cfg.ua,
-            resolver: resolverTag,
-            expiresAt: extractStreamExpireMs(picked.url),
-          };
-        }
-      }
-
-      // Retry same client with X-Goog-Visitor-Id if LOGIN_REQUIRED
-      if (status === 'LOGIN_REQUIRED' && visitorData) {
-        const retryJson = await callPlayer(cfg, visitorData);
-        if (retryJson?.playabilityStatus?.status === 'OK') {
-          const audioOnly = (retryJson.streamingData?.adaptiveFormats || []).filter((f) =>
-            (f.mimeType || '').startsWith('audio/'),
-          );
-          const picked = pickBestAudioFormat(audioOnly);
-          if (picked && !isStreamUrlExpired(picked.url)) {
-            return {
-              ...picked,
-              userAgent: cfg.ua,
-              resolver: resolverTag,
-              expiresAt: extractStreamExpireMs(picked.url),
-            };
-          }
-        }
-      }
-    } catch {
-      continue;
+      if (stsRes.playerHash) playerHash = stsRes.playerHash;
+    } catch (err) {
+      errors.push(`sts: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  return null;
+  // Generate session playerRequestPoToken + per-video streamingDataPoToken
+  let playerRequestPoToken: string | undefined;
+  let streamingDataPoToken: string | undefined;
+  let poTokenError: string | undefined;
+  if (cipherAvailable && visitorData) {
+    try {
+      const potRes = await YouTubeCipher.getPoToken({
+        visitorData,
+        videoId,
+        forceRefresh: Boolean(options.forceRefreshPoToken),
+      });
+      if (potRes.ok && potRes.playerRequestPoToken && potRes.streamingDataPoToken) {
+        playerRequestPoToken = potRes.playerRequestPoToken;
+        streamingDataPoToken = potRes.streamingDataPoToken;
+      } else {
+        poTokenError = potRes.error || 'PoToken generation failed';
+        errors.push(`poToken: ${poTokenError}`);
+      }
+    } catch (err) {
+      poTokenError = err instanceof Error ? err.message : String(err);
+      errors.push(`poToken: ${poTokenError}`);
+    }
+  } else if (!cipherAvailable) {
+    poTokenError = 'YouTubeCipher plugin unavailable';
+    errors.push(poTokenError);
+  } else if (!visitorData) {
+    poTokenError = 'Could not obtain YouTube visitorData';
+    errors.push(poTokenError);
+  }
+
+  for (const cfg of WEB_CLIENTS) {
+    if (skip.includes(cfg.name)) continue;
+
+    try {
+      const requestBody: Record<string, unknown> = {
+        context: {
+          client: {
+            ...cfg.client,
+            ...(visitorData ? { visitorData } : {}),
+          },
+        },
+        videoId,
+        contentCheckOk: true,
+        racyCheckOk: true,
+      };
+
+      if (typeof sts === 'number') {
+        requestBody.playbackContext = {
+          contentPlaybackContext: {
+            html5Preference: 'HTML5_PREF_WANTS',
+            signatureTimestamp: sts,
+          },
+        };
+      }
+
+      if (playerRequestPoToken) {
+        requestBody.serviceIntegrityDimensions = {
+          poToken: playerRequestPoToken,
+        };
+      }
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'User-Agent': cfg.ua,
+        'Accept-Language': 'en-IN,en;q=0.9',
+        Origin: cfg.origin,
+        Referer: cfg.referer,
+        'X-YouTube-Client-Name': cfg.clientId,
+        'X-YouTube-Client-Version': cfg.clientVersion,
+      };
+      if (visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
+
+      const res = await CapacitorHttp.post({
+        url: cfg.playerUrl,
+        headers,
+        data: requestBody,
+        connectTimeout: 9000,
+        readTimeout: 9000,
+      });
+
+      if (res.status < 200 || res.status >= 300) {
+        errors.push(`${cfg.name}: HTTP ${res.status}`);
+        continue;
+      }
+
+      const json = parseJsonSafe<InnerTubePlayerResponse>(res.data);
+      if (json.responseContext?.visitorData && !visitorData) {
+        visitorData = json.responseContext.visitorData;
+        cachedVisitorData = visitorData;
+      }
+
+      const status = json.playabilityStatus?.status;
+      if (status !== 'OK') {
+        const reason = json.playabilityStatus?.reason || status || 'Not playable';
+        errors.push(`${cfg.name}: ${reason}`);
+        continue;
+      }
+
+      const audioOnly = (json.streamingData?.adaptiveFormats || []).filter((f) =>
+        (f.mimeType || '').startsWith('audio/'),
+      );
+      const picked = pickBestAudioFormat(audioOnly);
+      if (!picked) {
+        errors.push(`${cfg.name}: no audio-only formats returned`);
+        continue;
+      }
+
+      let finalUrl = picked.url || '';
+      let ciphered = Boolean(picked.signatureCipher);
+      let nTransformed = false;
+      let resolvedSts = sts;
+      let resolvedHash = playerHash;
+
+      if (cipherAvailable) {
+        const deob = await YouTubeCipher.deobfuscateStream({
+          url: picked.url,
+          signatureCipher: picked.signatureCipher,
+          videoId,
+        });
+        if (!deob.ok || !deob.url) {
+          errors.push(`${cfg.name}: cipher failed (${deob.error || 'empty URL'})`);
+          continue;
+        }
+        finalUrl = deob.url;
+        ciphered = Boolean(deob.ciphered);
+        nTransformed = Boolean(deob.nTransformed);
+        if (typeof deob.sts === 'number') resolvedSts = deob.sts;
+        if (deob.playerHash) resolvedHash = deob.playerHash;
+      } else if (!finalUrl) {
+        errors.push(`${cfg.name}: signatureCipher requires YouTubeCipher plugin`);
+        continue;
+      }
+
+      if (isStreamUrlExpired(finalUrl)) {
+        errors.push(`${cfg.name}: resolved stream URL already expired`);
+        continue;
+      }
+
+      const withPot = appendPoToken(finalUrl, streamingDataPoToken);
+      const streamHeaders: Record<string, string> = {
+        Origin: cfg.origin,
+        Referer: cfg.referer,
+      };
+
+      return {
+        stream: {
+          url: withPot.url,
+          userAgent: cfg.ua,
+          headers: streamHeaders,
+          bitrateLabel: picked.bitrateLabel,
+          mimeType: picked.mimeType,
+          itag: picked.itag,
+          resolver: cfg.name,
+          expiresAt: extractStreamExpireMs(withPot.url),
+          poTokenApplied: withPot.applied,
+          poTokenError,
+          ciphered,
+          nTransformed,
+          sts: resolvedSts,
+          playerHash: resolvedHash,
+        },
+        errors,
+      };
+    } catch (err) {
+      errors.push(`${cfg.name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  return { stream: null, errors };
 }
 
 function parsePipedInstances(customList?: string): string[] {
@@ -395,21 +645,19 @@ async function nativePipedStreamsFallback(
   customInstances?: string,
 ): Promise<ResolvedYouTubeStream | null> {
   const instances = parsePipedInstances(customInstances);
-  const ua =
-    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36';
 
   for (const base of instances) {
     try {
       const res = await CapacitorHttp.get({
         url: `${base}/streams/${encodeURIComponent(videoId)}`,
-        headers: { 'User-Agent': ua, Accept: 'application/json' },
+        headers: { 'User-Agent': WEB_USER_AGENT, Accept: 'application/json' },
         connectTimeout: 5500,
         readTimeout: 5500,
       });
       if (res.status < 200 || res.status >= 300) continue;
       const data = parseJsonSafe<{ audioStreams?: AudioFormat[] }>(res.data);
-      const picked = pickBestAudioFormat(data?.audioStreams);
-      if (picked && !isStreamUrlExpired(picked.url)) {
+      const picked = pickBestAudioFormat((data?.audioStreams || []).filter((f) => Boolean(f.url)));
+      if (picked?.url && !isStreamUrlExpired(picked.url)) {
         const host = (() => {
           try {
             return new URL(base).hostname;
@@ -418,10 +666,14 @@ async function nativePipedStreamsFallback(
           }
         })();
         return {
-          ...picked,
-          userAgent: ua,
+          url: picked.url,
+          userAgent: WEB_USER_AGENT,
+          bitrateLabel: picked.bitrateLabel,
+          mimeType: picked.mimeType,
+          itag: picked.itag,
           resolver: `Piped fallback · ${host}`,
           expiresAt: extractStreamExpireMs(picked.url),
+          poTokenApplied: false,
         };
       }
     } catch {
@@ -448,7 +700,6 @@ export async function searchYouTube(
       // fall through to Piped last-resort search
     }
 
-    // Last-resort Piped search fallback on native
     const instances = parsePipedInstances(options.customInstances);
     for (const base of instances) {
       try {
@@ -470,7 +721,7 @@ export async function searchYouTube(
     return [];
   }
 
-  // 2) Web preview: built-in /api/yt proxy (InnerTube first, Piped last-resort fallback)
+  // 2) Web preview: built-in /api/yt proxy
   const instances = parsePipedInstances(options.customInstances);
   try {
     const customBase = instances[0] || '';
@@ -527,23 +778,30 @@ function mapPipedSearchItems(items: PipedSearchItem[], limit: number): Track[] {
 }
 
 /**
- * Always resolves YouTube streams fresh (never caches expired googlevideo.com URLs).
- * Returns BOTH the resolved URL and the exact User-Agent required for playback.
+ * Resolves a fresh YouTube audio stream URL.
+ * On Android native: uses `WEB_REMIX` -> `WEB` with `zemer-cipher` PO tokens,
+ * signature cipher deobfuscation, and `n`-parameter transformation.
+ * Demotes public Piped instances to last-resort fallback only.
  */
 export async function resolveYouTubeStream(
   videoId: string,
-  options: { customInstances?: string; skipResolvers?: string[] } = {},
+  options: {
+    customInstances?: string;
+    skipResolvers?: string[];
+    forceRefreshPoToken?: boolean;
+    forceRefreshConfig?: boolean;
+  } = {},
 ): Promise<ResolvedYouTubeStream | null> {
   if (!videoId) return null;
 
-  // 1) Native Android: Direct phone-IP InnerTube first, Piped only as last resort
+  // 1) Native Android: Direct phone-IP WEB_REMIX -> WEB with zemer-cipher
   if (Capacitor.isNativePlatform()) {
-    const nativeResolved = await nativeInnerTubeStreams(videoId, options.skipResolvers);
-    if (nativeResolved) return nativeResolved;
+    const { stream } = await nativeWebCipherStreams(videoId, options);
+    if (stream) return stream;
     return nativePipedStreamsFallback(videoId, options.customInstances);
   }
 
-  // 2) Web preview: /api/yt proxy
+  // 2) Web preview: /api/yt proxy (untouched)
   const instances = parsePipedInstances(options.customInstances);
   try {
     const customBase = instances[0] || '';
@@ -553,13 +811,14 @@ export async function resolveYouTubeStream(
       }`,
       9000,
     )) as { audioStreams?: AudioFormat[]; userAgent?: string; provider?: string };
-    const picked = pickBestAudioFormat(data.audioStreams);
-    if (!picked) return null;
+    const picked = pickBestAudioFormat((data.audioStreams || []).filter((f) => Boolean(f.url)));
+    if (!picked?.url) return null;
     return {
-      ...picked,
-      userAgent:
-        data.userAgent ||
-        'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      url: picked.url,
+      userAgent: data.userAgent || WEB_USER_AGENT,
+      bitrateLabel: picked.bitrateLabel,
+      mimeType: picked.mimeType,
+      itag: picked.itag,
       resolver: data.provider || 'Web Proxy · InnerTube',
       expiresAt: extractStreamExpireMs(picked.url),
     };
@@ -570,23 +829,108 @@ export async function resolveYouTubeStream(
 
 export interface YouTubeDiagnosticResult {
   ok: boolean;
+  nativeAudioAvailable: boolean;
+  cipherAvailable: boolean;
+  cipherStatus?: YouTubeCipherStatus;
   sampleTitle?: string;
   videoId?: string;
   resolver?: string;
   mimeType?: string;
   itag?: number;
   bitrateLabel?: string;
-  rangeHttpStatus?: number;
-  rangeStatusLabel?: string;
+  poTokenApplied?: boolean;
+  poTokenError?: string;
+  ciphered?: boolean;
+  nTransformed?: boolean;
+  sts?: number;
+  playerHash?: string;
+  rangeStartStatus?: number;
+  rangeStartLabel?: string;
+  rangeMidStatus?: number;
+  rangeMidLabel?: string;
   expiresInMin?: number;
   error?: string;
 }
 
+async function probeRange(
+  url: string,
+  userAgent: string,
+  extraHeaders: Record<string, string> | undefined,
+  rangeHeader: string,
+  fallbackMime: string,
+): Promise<{ status?: number; label: string }> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const probe = await CapacitorHttp.get({
+        url,
+        headers: {
+          'User-Agent': userAgent,
+          ...(extraHeaders || {}),
+          Range: rangeHeader,
+        },
+        responseType: 'text',
+        connectTimeout: 8000,
+        readTimeout: 8000,
+      });
+      const ct =
+        probe.headers?.['content-type'] || probe.headers?.['Content-Type'] || fallbackMime;
+      return {
+        status: probe.status,
+        label:
+          probe.status === 200 || probe.status === 206
+            ? `HTTP ${probe.status} OK (${ct})`
+            : `HTTP ${probe.status} (${probe.status === 403 ? 'Forbidden' : ct})`,
+      };
+    } catch (err) {
+      return {
+        label: `Probe error: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 7000);
+    const probe = await fetch(url, {
+      headers: { Range: rangeHeader },
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+    return {
+      status: probe.status,
+      label: `HTTP ${probe.status} (${probe.headers.get('content-type') || fallbackMime})`,
+    };
+  } catch (err) {
+    return {
+      label: `Browser CORS blocked (${err instanceof Error ? err.message : 'CORS'}) — ExoPlayer bypasses this on Android`,
+    };
+  }
+}
+
 /**
- * Tests YouTube search -> stream resolution (itag 140 / audio/mp4) -> Range: bytes=0-1024 probe
- * using the exact playback User-Agent header (zero WebView CORS interference on Android).
+ * Full diagnostic:
+ * 1. Checks NativeAudio (ExoPlayer) & YouTubeCipher (zemer-cipher) plugin availability/status
+ * 2. Searches a sample YouTube track
+ * 3. Resolves via WEB_REMIX -> WEB with BotGuard PO token + cipher + n-transform
+ * 4. Runs TWO CDN Range checks with exact playback headers:
+ *    - bytes=0-1024 (start)
+ *    - bytes=1500000-1501024 (past the 1 MiB cutoff trap)
  */
-export async function runYouTubeDiagnostic(customInstances?: string): Promise<YouTubeDiagnosticResult> {
+export async function runYouTubeDiagnostic(
+  customInstances?: string,
+): Promise<YouTubeDiagnosticResult> {
+  const nativeAudioAvailable = isPluginAvailable('NativeAudio');
+  const cipherAvailable = isPluginAvailable('YouTubeCipher');
+  let cipherStatus: YouTubeCipherStatus | undefined;
+
+  if (cipherAvailable) {
+    try {
+      cipherStatus = await YouTubeCipher.getStatus();
+    } catch {
+      // leave undefined
+    }
+  }
+
   try {
     const results = await searchYouTube('Arijit Singh Tum Hi Ho audio', {
       customInstances,
@@ -594,83 +938,105 @@ export async function runYouTubeDiagnostic(customInstances?: string): Promise<Yo
     });
     const sample = results[0];
     if (!sample || !sample.videoId) {
-      return { ok: false, error: 'YouTube search returned 0 results' };
+      return {
+        ok: false,
+        nativeAudioAvailable,
+        cipherAvailable,
+        cipherStatus,
+        error: 'YouTube search returned 0 results',
+      };
     }
 
-    const resolved = await resolveYouTubeStream(sample.videoId, { customInstances });
+    let resolved: ResolvedYouTubeStream | null = null;
+    let resolveErrors: string[] = [];
+
+    if (Capacitor.isNativePlatform()) {
+      const attempt = await nativeWebCipherStreams(sample.videoId);
+      resolved = attempt.stream;
+      resolveErrors = attempt.errors;
+      if (!resolved) {
+        resolved = await nativePipedStreamsFallback(sample.videoId, customInstances);
+      }
+    } else {
+      resolved = await resolveYouTubeStream(sample.videoId, { customInstances });
+    }
+
     if (!resolved || !resolved.url) {
       return {
         ok: false,
+        nativeAudioAvailable,
+        cipherAvailable,
+        cipherStatus,
         sampleTitle: `${sample.title} — ${sample.artist}`,
         videoId: sample.videoId,
-        error: 'Could not resolve any playable audio stream (InnerTube + Piped failed)',
+        error:
+          resolveErrors.length > 0
+            ? resolveErrors.join(' | ')
+            : 'Could not resolve any playable audio stream',
       };
+    }
+
+    if (cipherAvailable) {
+      try {
+        cipherStatus = await YouTubeCipher.getStatus();
+      } catch {
+        // ignore
+      }
     }
 
     const expiresInMin = resolved.expiresAt
       ? Math.max(0, Math.round((resolved.expiresAt - Date.now()) / 60000))
       : undefined;
 
-    let rangeHttpStatus: number | undefined;
-    let rangeStatusLabel = 'Range probe skipped';
+    const [rangeStart, rangeMid] = await Promise.all([
+      probeRange(resolved.url, resolved.userAgent, resolved.headers, 'bytes=0-1024', resolved.mimeType),
+      probeRange(
+        resolved.url,
+        resolved.userAgent,
+        resolved.headers,
+        'bytes=1500000-1501024',
+        resolved.mimeType,
+      ),
+    ]);
 
-    if (Capacitor.isNativePlatform()) {
-      try {
-        const probe = await CapacitorHttp.get({
-          url: resolved.url,
-          headers: {
-            'User-Agent': resolved.userAgent,
-            Range: 'bytes=0-1024',
-          },
-          responseType: 'text',
-          connectTimeout: 8000,
-          readTimeout: 8000,
-        });
-        rangeHttpStatus = probe.status;
-        const ct = probe.headers?.['content-type'] || probe.headers?.['Content-Type'] || resolved.mimeType;
-        rangeStatusLabel =
-          probe.status === 200 || probe.status === 206
-            ? `HTTP ${probe.status} OK (${ct})`
-            : `HTTP ${probe.status} (${probe.status === 403 ? 'Forbidden' : ct})`;
-      } catch (err) {
-        rangeStatusLabel = `Range probe error: ${err instanceof Error ? err.message : String(err)}`;
-      }
-    } else {
-      try {
-        const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 7000);
-        const probe = await fetch(resolved.url, {
-          headers: { Range: 'bytes=0-1024' },
-          signal: controller.signal,
-        });
-        window.clearTimeout(timer);
-        rangeHttpStatus = probe.status;
-        rangeStatusLabel = `HTTP ${probe.status} (${probe.headers.get('content-type') || resolved.mimeType})`;
-      } catch (err) {
-        rangeStatusLabel = `Browser probe blocked by CORS (${err instanceof Error ? err.message : 'CORS'}) — ExoPlayer bypasses this on Android`;
-      }
-    }
-
-    const rangeOk =
-      rangeHttpStatus === 200 ||
-      rangeHttpStatus === 206 ||
-      (!Capacitor.isNativePlatform() && rangeHttpStatus === undefined);
+    const startOk =
+      rangeStart.status === 200 ||
+      rangeStart.status === 206 ||
+      (!Capacitor.isNativePlatform() && rangeStart.status === undefined);
+    const midOk =
+      rangeMid.status === 200 ||
+      rangeMid.status === 206 ||
+      (!Capacitor.isNativePlatform() && rangeMid.status === undefined);
 
     return {
-      ok: Boolean(rangeOk),
+      ok: Boolean(startOk && midOk),
+      nativeAudioAvailable,
+      cipherAvailable,
+      cipherStatus,
       sampleTitle: `${sample.title} — ${sample.artist}`,
       videoId: sample.videoId,
       resolver: resolved.resolver,
       mimeType: resolved.mimeType,
       itag: resolved.itag,
       bitrateLabel: resolved.bitrateLabel,
-      rangeHttpStatus,
-      rangeStatusLabel,
+      poTokenApplied: resolved.poTokenApplied,
+      poTokenError: resolved.poTokenError,
+      ciphered: resolved.ciphered,
+      nTransformed: resolved.nTransformed,
+      sts: resolved.sts,
+      playerHash: resolved.playerHash,
+      rangeStartStatus: rangeStart.status,
+      rangeStartLabel: rangeStart.label,
+      rangeMidStatus: rangeMid.status,
+      rangeMidLabel: rangeMid.label,
       expiresInMin,
     };
   } catch (err) {
     return {
       ok: false,
+      nativeAudioAvailable,
+      cipherAvailable,
+      cipherStatus,
       error: err instanceof Error ? err.message : String(err),
     };
   }

@@ -116,7 +116,12 @@ export async function loadHomeFeed(
 export async function ensurePlayableTrack(
   track: Track,
   settings: AppSettings,
-  options: { skipResolvers?: string[]; forceFreshYouTube?: boolean } = {},
+  options: {
+    skipResolvers?: string[];
+    forceFreshYouTube?: boolean;
+    forceRefreshPoToken?: boolean;
+    forceRefreshConfig?: boolean;
+  } = {},
 ): Promise<Track> {
   if (track.source === 'local') {
     return track;
@@ -152,9 +157,11 @@ export async function ensurePlayableTrack(
     return track;
   }
 
-  // YouTube: never reuse expired googlevideo.com URLs; always preserve exact User-Agent & format metadata
+  // YouTube: never reuse expired googlevideo.com URLs; always preserve exact User-Agent, headers & cipher metadata
   const shouldResolveFresh =
     Boolean(options.forceFreshYouTube) ||
+    Boolean(options.forceRefreshPoToken) ||
+    Boolean(options.forceRefreshConfig) ||
     Boolean(options.skipResolvers?.length) ||
     !track.streamUrl ||
     !track.streamUserAgent ||
@@ -168,16 +175,23 @@ export async function ensurePlayableTrack(
   const resolved = await resolveYouTubeStream(videoId, {
     customInstances: settings.pipedInstances,
     skipResolvers: options.skipResolvers,
+    forceRefreshPoToken: options.forceRefreshPoToken,
+    forceRefreshConfig: options.forceRefreshConfig,
   });
   if (resolved) {
     return {
       ...track,
       streamUrl: resolved.url,
       streamUserAgent: resolved.userAgent,
+      streamHeaders: resolved.headers,
       streamMimeType: resolved.mimeType,
       streamItag: resolved.itag,
       streamExpiresAt: resolved.expiresAt,
       streamResolver: resolved.resolver,
+      streamPoTokenApplied: resolved.poTokenApplied,
+      streamCiphered: resolved.ciphered,
+      streamNTransformed: resolved.nTransformed,
+      streamSts: resolved.sts,
       qualityLabel: 'YT',
       sourceDetail: `YouTube · ${resolved.bitrateLabel}`,
     };
