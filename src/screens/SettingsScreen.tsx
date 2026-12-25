@@ -1,0 +1,411 @@
+import { useEffect, useState } from 'react';
+import {
+  Activity,
+  Check,
+  CheckCircle2,
+  Layers,
+  Loader2,
+  Palette,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
+import type { AudioQuality, GlassMode } from '../types/music';
+import { THEME_OPTIONS, useTheme } from '../context/ThemeContext';
+import { useLibrary } from '../context/LibraryContext';
+import {
+  DEFAULT_SAAVN_ENDPOINT,
+  runApiAndAudioDiagnostic,
+  type DiagnosticResult,
+} from '../services/saavnApi';
+import { DEFAULT_PIPED_INSTANCES } from '../services/youtubeApi';
+import {
+  checkForOtaUpdate,
+  getActiveBundleId,
+  restartToApplyOtaUpdate,
+  type OtaCheckResult,
+} from '../services/otaUpdater';
+
+const GLASS_OPTIONS: { id: GlassMode; label: string; desc: string }[] = [
+  { id: 'crystal', label: 'Crystal', desc: 'Ultra translucent' },
+  { id: 'frosted', label: 'Frosted', desc: 'iPhone default' },
+  { id: 'oled-solid', label: 'Solid OLED', desc: 'Max contrast' },
+];
+
+const QUALITY_OPTIONS: { id: AudioQuality; label: string; desc: string }[] = [
+  { id: '320k', label: '320 kbps', desc: 'Extreme studio master' },
+  { id: '160k', label: '160 kbps', desc: 'Balanced high quality' },
+  { id: '96k', label: '96 kbps', desc: 'Data saver' },
+];
+
+export function SettingsScreen() {
+  const { theme, setTheme, glassMode, setGlassMode } = useTheme();
+  const { settings, updateSettings, showToast } = useLibrary();
+
+  const [testing, setTesting] = useState(false);
+  const [diag, setDiag] = useState<DiagnosticResult | null>(null);
+
+  const [bundleId, setBundleId] = useState('...');
+  const [checkingOta, setCheckingOta] = useState(false);
+  const [otaResult, setOtaResult] = useState<OtaCheckResult | null>(null);
+
+  useEffect(() => {
+    getActiveBundleId().then(setBundleId);
+  }, []);
+
+  const handleTestApi = async () => {
+    setTesting(true);
+    setDiag(null);
+    try {
+      const result = await runApiAndAudioDiagnostic(settings.saavnApiOverride);
+      setDiag(result);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleCheckOta = async () => {
+    setCheckingOta(true);
+    setOtaResult(null);
+    try {
+      const res = await checkForOtaUpdate();
+      setOtaResult(res);
+      setBundleId(res.currentBundleId);
+    } finally {
+      setCheckingOta(false);
+    }
+  };
+
+  return (
+    <div className="pt-safe px-4 pb-44 space-y-5">
+      <header className="pt-2 pb-1">
+        <h1 className="font-display text-[28px] sm:text-[32px] font-extrabold tracking-tight text-white">
+          Settings
+        </h1>
+        <p className="text-[13px] text-white/55 mt-0.5">
+          Themes, glass mode, audio engine & OTA updates
+        </p>
+      </header>
+
+      {/* 1. App Updates (OTA Live Update) */}
+      <section className="ios-surface rounded-[26px] p-4 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Sparkles className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+            <div className="min-w-0">
+              <h2 className="font-display text-[15px] font-bold text-white leading-tight">
+                App Updates
+              </h2>
+              <p className="text-[11.5px] text-white/55 truncate">
+                Current version: <span className="font-mono text-white/80">{bundleId}</span>
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            id="check-ota-btn"
+            disabled={checkingOta}
+            onClick={handleCheckOta}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-bold ios-glass-tile text-white disabled:opacity-60"
+          >
+            {checkingOta ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            {checkingOta ? 'Checking…' : 'Check for Updates'}
+          </button>
+        </div>
+
+        {otaResult && (
+          <div
+            className={`rounded-2xl p-3 text-[12px] border flex items-center justify-between gap-3 ${
+              otaResult.status === 'update-ready'
+                ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-100'
+                : otaResult.status === 'error'
+                  ? 'bg-rose-500/12 border-rose-400/25 text-rose-100'
+                  : 'bg-white/[0.05] border-white/10 text-white/80'
+            }`}
+          >
+            <p className="min-w-0 break-words">{otaResult.message}</p>
+            {otaResult.status === 'update-ready' && (
+              <button
+                type="button"
+                onClick={() => restartToApplyOtaUpdate()}
+                className="shrink-0 rounded-full px-3 py-1.5 text-[11.5px] font-bold bg-emerald-400 text-[#05140a] active:scale-95 transition"
+              >
+                Restart to Apply
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 2. Diagnostics */}
+      <section className="ios-surface rounded-[26px] p-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Activity className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+            <div className="min-w-0">
+              <h2 className="font-display text-[15px] font-bold text-white leading-tight">
+                Diagnostics
+              </h2>
+              <p className="text-[11.5px] text-white/55 truncate">
+                Test JioSaavn direct IP & 320 kbps CDN
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            id="test-api-btn"
+            disabled={testing}
+            onClick={handleTestApi}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-bold bg-accent active:scale-95 transition disabled:opacity-60"
+          >
+            {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+            {testing ? 'Testing…' : 'Test API & Audio'}
+          </button>
+        </div>
+
+        {diag && (
+          <div
+            className={`mt-3 rounded-2xl p-3 text-[12px] border space-y-1 ${
+              diag.ok
+                ? 'bg-emerald-500/10 border-emerald-400/25 text-emerald-100'
+                : 'bg-rose-500/12 border-rose-400/25 text-rose-100'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 font-bold">
+              {diag.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              )}
+              {diag.ok
+                ? `HTTP ${diag.httpStatus} · ${diag.count} tracks (${diag.mode})`
+                : `Failed (${diag.mode}): ${diag.error}`}
+            </div>
+            {diag.firstTrackTitle && (
+              <p className="text-white/80 truncate">
+                Sample: <span className="font-semibold text-white">{diag.firstTrackTitle}</span>
+              </p>
+            )}
+            {diag.streamStatus && <p className="text-white/70 break-words">{diag.streamStatus}</p>}
+          </div>
+        )}
+      </section>
+
+      {/* 3. Visual Theme Picker */}
+      <section className="ios-surface rounded-[26px] p-4">
+        <div className="flex items-center gap-2 mb-3.5">
+          <Palette className="w-4 h-4 text-[var(--accent-primary)]" />
+          <h2 className="font-display text-[16px] font-bold text-white">Theme</h2>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          {THEME_OPTIONS.map((t) => {
+            const active = theme === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                id={`theme-${t.id}`}
+                onClick={() => setTheme(t.id)}
+                className={`relative rounded-2xl p-2.5 text-left transition-all active:scale-[0.97] border ${
+                  active
+                    ? 'border-[var(--accent-primary)] bg-white/10 shadow-[0_0_20px_rgba(var(--accent-rgb),0.22)]'
+                    : 'border-white/10 bg-white/[0.04] hover:bg-white/[0.08]'
+                }`}
+              >
+                <div
+                  className="relative h-14 w-full rounded-xl overflow-hidden mb-2 border border-white/10"
+                  style={{
+                    background: `radial-gradient(circle at 20% 20%, ${t.accentHex}88 0%, transparent 55%), radial-gradient(circle at 85% 80%, ${t.secondaryHex}66 0%, transparent 60%), ${t.baseHex}`,
+                  }}
+                >
+                  <div className="absolute inset-x-2 bottom-2 h-4 rounded-lg bg-black/45 border border-white/15 flex items-center px-1.5 gap-1">
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: t.accentHex }}
+                    />
+                    <span className="h-1 flex-1 rounded-full bg-white/25" />
+                  </div>
+                  {active && (
+                    <span
+                      className="absolute top-1.5 right-1.5 h-5 w-5 rounded-full flex items-center justify-center shadow"
+                      style={{ backgroundColor: t.accentHex, color: '#05080d' }}
+                    >
+                      <Check className="w-3 h-3" strokeWidth={3} />
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-[13px] font-bold text-white leading-tight">{t.name}</p>
+                <p className="text-[11px] text-white/50 truncate mt-0.5">{t.tagline}</p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 4. Glass Mode Toggle */}
+      <section className="ios-surface rounded-[26px] p-4">
+        <div className="flex items-center gap-2 mb-3.5">
+          <Layers className="w-4 h-4 text-[var(--accent-primary)]" />
+          <h2 className="font-display text-[16px] font-bold text-white">Glass Mode</h2>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          {GLASS_OPTIONS.map((opt) => {
+            const active = glassMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                id={`glass-${opt.id}`}
+                onClick={() => setGlassMode(opt.id)}
+                className={`rounded-2xl py-3 px-2 text-center transition-all active:scale-95 border ${
+                  active
+                    ? 'bg-accent border-transparent shadow-md'
+                    : 'bg-white/[0.05] border-white/10 text-white/80 hover:bg-white/10'
+                }`}
+              >
+                <p className="text-[13px] font-bold leading-tight">{opt.label}</p>
+                <p
+                  className={`text-[10.5px] mt-0.5 ${
+                    active ? 'opacity-80' : 'text-white/50'
+                  }`}
+                >
+                  {opt.desc}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 5. Preferred Audio Quality & Smart Replace */}
+      <section className="ios-surface rounded-[26px] p-4">
+        <div className="flex items-center gap-2 mb-3.5">
+          <Sliders className="w-4 h-4 text-[var(--accent-primary)]" />
+          <h2 className="font-display text-[16px] font-bold text-white">
+            Preferred Audio Quality
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 mb-4">
+          {QUALITY_OPTIONS.map((opt) => {
+            const active = settings.preferredQuality === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  updateSettings({ preferredQuality: opt.id });
+                  showToast(`Preferred quality set to ${opt.label}`);
+                }}
+                className={`rounded-2xl py-3 px-2 text-center transition-all active:scale-95 border ${
+                  active
+                    ? 'bg-accent border-transparent shadow-md'
+                    : 'bg-white/[0.05] border-white/10 text-white/80 hover:bg-white/10'
+                }`}
+              >
+                <p className="text-[13px] font-bold leading-tight">{opt.label}</p>
+                <p
+                  className={`text-[10px] mt-0.5 leading-tight ${
+                    active ? 'opacity-80' : 'text-white/50'
+                  }`}
+                >
+                  {opt.desc}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+
+        <label className="flex items-center justify-between gap-3 pt-3 border-t border-white/10 cursor-pointer">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+            <div>
+              <p className="text-[13.5px] font-semibold text-white">Smart Replace Auto-Recovery</p>
+              <p className="text-[11.5px] text-white/55">
+                Auto-match alternate source (JioSaavn ↔ YouTube) on failure
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.autoFallback}
+            onClick={() => updateSettings({ autoFallback: !settings.autoFallback })}
+            className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+              settings.autoFallback ? 'bg-[var(--accent-primary)]' : 'bg-white/18'
+            }`}
+          >
+            <span
+              className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                settings.autoFallback ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </label>
+      </section>
+
+      {/* 6. Optional Manual API Override */}
+      <section className="ios-surface rounded-[26px] p-4 space-y-4">
+        <div className="flex items-center gap-2">
+          <Server className="w-4 h-4 text-[var(--accent-primary)]" />
+          <h2 className="font-display text-[16px] font-bold text-white">
+            Custom Endpoints (Optional)
+          </h2>
+        </div>
+
+        <div>
+          <label
+            htmlFor="saavn-override"
+            className="block text-[12.5px] font-semibold text-white/80 mb-1.5"
+          >
+            JioSaavn API Override (optional)
+          </label>
+          <input
+            id="saavn-override"
+            type="url"
+            value={settings.saavnApiOverride}
+            onChange={(e) => updateSettings({ saavnApiOverride: e.target.value })}
+            placeholder={`Default: direct device IP (${DEFAULT_SAAVN_ENDPOINT})`}
+            className="w-full rounded-2xl bg-white/[0.06] border border-white/12 px-3.5 py-2.5 text-[13px] text-white placeholder:text-white/35 focus:outline-none focus:border-[var(--accent-primary)]"
+          />
+          <p className="text-[11px] text-white/45 mt-1">
+            Leave blank for native-first CapacitorHttp direct requests on Android.
+          </p>
+        </div>
+
+        <div>
+          <label
+            htmlFor="piped-override"
+            className="block text-[12.5px] font-semibold text-white/80 mb-1.5"
+          >
+            YouTube Piped Fallback Instances
+          </label>
+          <textarea
+            id="piped-override"
+            rows={2}
+            value={settings.pipedInstances}
+            onChange={(e) => updateSettings({ pipedInstances: e.target.value })}
+            placeholder={DEFAULT_PIPED_INSTANCES.slice(0, 2).join('\n')}
+            className="w-full rounded-2xl bg-white/[0.06] border border-white/12 px-3.5 py-2.5 text-[12.5px] text-white placeholder:text-white/35 focus:outline-none focus:border-[var(--accent-primary)] resize-none"
+          />
+        </div>
+      </section>
+
+      <footer className="text-center text-[11.5px] text-white/35 pt-2">
+        Auralis · Native-First Android · Direct JioSaavn 320 kbps + YouTube InnerTube
+      </footer>
+    </div>
+  );
+}

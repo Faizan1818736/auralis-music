@@ -1,0 +1,436 @@
+@import "tailwindcss";
+
+:root {
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
+  --spring-ios: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Adaptive dynamic defaults (updated live from album art) */
+  --adaptive-primary: #5eb5ff;
+  --adaptive-secondary: #2ed6a1;
+  --adaptive-tertiary: #3b6df6;
+  --adaptive-primary-rgb: 94, 181, 255;
+  --adaptive-secondary-rgb: 46, 214, 161;
+  --adaptive-tertiary-rgb: 59, 109, 246;
+
+  /* Active theme tokens */
+  --bg-base: #08090d;
+  --bg-elevated: #11131a;
+  --accent-primary: var(--adaptive-primary);
+  --accent-secondary: var(--adaptive-secondary);
+  --accent-tertiary: var(--adaptive-tertiary);
+  --accent-rgb: var(--adaptive-primary-rgb);
+  --accent-secondary-rgb: var(--adaptive-secondary-rgb);
+  --accent-tertiary-rgb: var(--adaptive-tertiary-rgb);
+  --accent-on-primary: #06090f;
+
+  --text-primary: rgba(255, 255, 255, 0.96);
+  --text-secondary: rgba(235, 238, 248, 0.68);
+  --text-muted: rgba(210, 216, 232, 0.45);
+
+  /* Glass defaults (frosted) */
+  --glass-bg: rgba(18, 18, 24, 0.50);
+  --glass-bg-strong: rgba(18, 18, 26, 0.66);
+  --glass-bg-soft: rgba(255, 255, 255, 0.06);
+  --glass-border: rgba(255, 255, 255, 0.13);
+  --glass-border-strong: rgba(255, 255, 255, 0.20);
+  --glass-specular: rgba(255, 255, 255, 0.22);
+  --glass-blur: blur(28px) saturate(190%);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 16px 40px rgba(0, 0, 0, 0.45);
+  --orb-opacity: 0.46;
+}
+
+/* 1. Adaptive (default) */
+[data-theme='adaptive'] {
+  --bg-base: #08090d;
+  --bg-elevated: #10131b;
+  --accent-primary: var(--adaptive-primary);
+  --accent-secondary: var(--adaptive-secondary);
+  --accent-tertiary: var(--adaptive-tertiary);
+  --accent-rgb: var(--adaptive-primary-rgb);
+  --accent-secondary-rgb: var(--adaptive-secondary-rgb);
+  --accent-tertiary-rgb: var(--adaptive-tertiary-rgb);
+  --accent-on-primary: #06090e;
+}
+
+/* 2. Emerald Luxe */
+[data-theme='emerald-luxe'] {
+  --bg-base: #09090b;
+  --bg-elevated: #111512;
+  --accent-primary: #1ed760;
+  --accent-secondary: #10b981;
+  --accent-tertiary: #065f46;
+  --accent-rgb: 30, 215, 96;
+  --accent-secondary-rgb: 16, 185, 129;
+  --accent-tertiary-rgb: 6, 95, 70;
+  --accent-on-primary: #05140a;
+}
+
+/* 3. iOS Sapphire */
+[data-theme='ios-sapphire'] {
+  --bg-base: #060913;
+  --bg-elevated: #0d1424;
+  --accent-primary: #0a84ff;
+  --accent-secondary: #38bdf8;
+  --accent-tertiary: #1d4ed8;
+  --accent-rgb: 10, 132, 255;
+  --accent-secondary-rgb: 56, 189, 248;
+  --accent-tertiary-rgb: 29, 78, 216;
+  --accent-on-primary: #ffffff;
+}
+
+/* 4. Vinyl Gold */
+[data-theme='vinyl-gold'] {
+  --bg-base: #080808;
+  --bg-elevated: #14120e;
+  --accent-primary: #f5b952;
+  --accent-secondary: #d97706;
+  --accent-tertiary: #78350f;
+  --accent-rgb: 245, 185, 82;
+  --accent-secondary-rgb: 217, 119, 6;
+  --accent-tertiary-rgb: 120, 53, 15;
+  --accent-on-primary: #140f05;
+}
+
+/* 5. Amethyst Mist */
+[data-theme='amethyst-mist'] {
+  --bg-base: #08060f;
+  --bg-elevated: #130e1e;
+  --accent-primary: #a855f7;
+  --accent-secondary: #e879f9;
+  --accent-tertiary: #6d28d9;
+  --accent-rgb: 168, 85, 247;
+  --accent-secondary-rgb: 232, 121, 249;
+  --accent-tertiary-rgb: 109, 40, 217;
+  --accent-on-primary: #ffffff;
+}
+
+/* Glass Modes — real blur kept light (14px) and used strictly on fixed overlays */
+[data-glass='crystal'] {
+  --glass-bg: rgba(20, 22, 30, 0.36);
+  --glass-bg-strong: rgba(18, 20, 28, 0.56);
+  --glass-bg-soft: rgba(255, 255, 255, 0.075);
+  --glass-border: rgba(255, 255, 255, 0.18);
+  --glass-border-strong: rgba(255, 255, 255, 0.26);
+  --glass-specular: rgba(255, 255, 255, 0.26);
+  --glass-blur: blur(16px) saturate(170%);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 14px 36px rgba(0, 0, 0, 0.36);
+  --orb-opacity: 0.54;
+}
+
+[data-glass='frosted'] {
+  --glass-bg: rgba(18, 18, 24, 0.58);
+  --glass-bg-strong: rgba(16, 16, 22, 0.78);
+  --glass-bg-soft: rgba(255, 255, 255, 0.055);
+  --glass-border: rgba(255, 255, 255, 0.13);
+  --glass-border-strong: rgba(255, 255, 255, 0.20);
+  --glass-specular: rgba(255, 255, 255, 0.20);
+  --glass-blur: blur(14px) saturate(160%);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 14px 36px rgba(0, 0, 0, 0.44);
+  --orb-opacity: 0.44;
+}
+
+[data-glass='oled-solid'] {
+  --glass-bg: rgba(14, 14, 18, 0.96);
+  --glass-bg-strong: rgba(10, 10, 14, 0.98);
+  --glass-bg-soft: rgba(255, 255, 255, 0.045);
+  --glass-border: rgba(255, 255, 255, 0.10);
+  --glass-border-strong: rgba(255, 255, 255, 0.16);
+  --glass-specular: rgba(255, 255, 255, 0.10);
+  --glass-blur: none;
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 14px 36px rgba(0, 0, 0, 0.65);
+  --orb-opacity: 0.24;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    height: 100%;
+    background-color: var(--bg-base);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+    overscroll-behavior-y: none;
+  }
+
+  body {
+    transition: background-color 0.6s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  input,
+  textarea {
+    font-family: inherit;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+/* Real Frosted Glass — STRICTLY for fixed floating overlays (Mini-Player, Bottom Dock, Modals) */
+.ios-glass {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+  transition: background-color 0.3s ease, border-color 0.3s ease, transform 0.2s var(--spring-ios);
+}
+
+.ios-glass-strong {
+  background: var(--glass-bg-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-shadow);
+}
+
+/* Lightweight GPU-cheap fake-glass surface for scrollable cards (NO backdrop-filter) */
+.ios-surface {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.025));
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+[data-glass='oled-solid'] .ios-surface {
+  background: rgba(16, 16, 22, 0.96);
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+.ios-glass-tile {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.025));
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.16s var(--spring-ios);
+}
+
+[data-glass='oled-solid'] .ios-glass-tile {
+  background: rgba(20, 20, 26, 0.96);
+}
+
+.ios-glass-tile:hover {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.ios-glass-tile:active {
+  transform: scale(0.975);
+}
+
+/* Static Ambient Glow Mesh — colors morph smoothly on song/theme change (zero infinite animation) */
+.ambient-mesh {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background-color: var(--bg-base);
+  transition: background-color 0.6s ease;
+}
+
+.ambient-orb {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  opacity: var(--orb-opacity);
+  transition: opacity 0.6s ease, background 0.6s ease;
+}
+
+.ambient-orb-1 {
+  width: 68vmax;
+  height: 68vmax;
+  top: -24vmax;
+  left: -18vmax;
+  background: radial-gradient(
+    circle at center,
+    rgba(var(--accent-rgb), 0.50) 0%,
+    rgba(var(--accent-rgb), 0.16) 40%,
+    rgba(var(--accent-rgb), 0) 70%
+  );
+}
+
+.ambient-orb-2 {
+  width: 62vmax;
+  height: 62vmax;
+  top: 22vh;
+  right: -24vmax;
+  background: radial-gradient(
+    circle at center,
+    rgba(var(--accent-secondary-rgb), 0.38) 0%,
+    rgba(var(--accent-secondary-rgb), 0.12) 42%,
+    rgba(var(--accent-secondary-rgb), 0) 72%
+  );
+}
+
+.ambient-orb-3 {
+  width: 72vmax;
+  height: 72vmax;
+  bottom: -30vmax;
+  left: 10vw;
+  background: radial-gradient(
+    circle at center,
+    rgba(var(--accent-tertiary-rgb), 0.42) 0%,
+    rgba(var(--accent-tertiary-rgb), 0.14) 42%,
+    rgba(var(--accent-tertiary-rgb), 0) 72%
+  );
+}
+
+@keyframes orbFloatA {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(8vw, 6vh, 0) scale(1.08);
+  }
+  100% {
+    transform: translate3d(-4vw, 12vh, 0) scale(0.96);
+  }
+}
+
+@keyframes orbFloatB {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1.02);
+  }
+  50% {
+    transform: translate3d(-10vw, -6vh, 0) scale(0.94);
+  }
+  100% {
+    transform: translate3d(-5vw, 9vh, 0) scale(1.08);
+  }
+}
+
+@keyframes orbFloatC {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.96);
+  }
+  50% {
+    transform: translate3d(7vw, -8vh, 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(-9vw, -3vh, 0) scale(1);
+  }
+}
+
+/* Smooth equalizer bars for active track */
+@keyframes eqBounce {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar {
+  transform-origin: bottom;
+  animation: eqBounce 0.9s ease-in-out infinite;
+}
+
+.eq-bar:nth-child(2) {
+  animation-delay: 0.2s;
+  animation-duration: 0.72s;
+}
+
+.eq-bar:nth-child(3) {
+  animation-delay: 0.4s;
+  animation-duration: 0.85s;
+}
+
+/* Accent utilities */
+.text-accent {
+  color: var(--accent-primary);
+}
+
+.bg-accent {
+  background-color: var(--accent-primary);
+  color: var(--accent-on-primary);
+}
+
+.ring-accent {
+  box-shadow: 0 0 0 1.5px rgba(var(--accent-rgb), 0.7), 0 0 22px rgba(var(--accent-rgb), 0.35);
+}
+
+/* Hide scrollbars cleanly */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Sheet enter/exit animation helpers */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideUpSheet {
+  from {
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.24s ease-out both;
+}
+
+.animate-slide-up {
+  animation: slideUpSheet 0.42s var(--spring-ios) both;
+}
+
+/* Safe area padding helpers */
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 12px);
+}
+
+.pt-safe {
+  padding-top: max(env(safe-area-inset-top, 0px), 12px);
+}
+
+/* Lyrics subtle blur transition */
+.lyric-line {
+  transition: transform 0.45s var(--spring-ios), opacity 0.38s ease, filter 0.38s ease, color 0.35s ease;
+  will-change: transform, opacity;
+}
+
+.lyric-line-inactive {
+  opacity: 0.42;
+  filter: blur(0.8px);
+}
+
+.lyric-line-inactive:hover {
+  opacity: 0.78;
+  filter: blur(0px);
+}
+
+.lyric-line-active {
+  opacity: 1;
+  filter: blur(0px);
+  color: #ffffff;
+  text-shadow: 0 0 28px rgba(var(--accent-rgb), 0.55), 0 2px 12px rgba(0, 0, 0, 0.35);
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .ambient-orb,
+  .eq-bar {
+    animation: none;
+  }
+}

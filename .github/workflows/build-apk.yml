@@ -1,0 +1,80 @@
+name: Build Android APK & OTA Bundle
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web bundle with OTA bundle ID
+        env:
+          VITE_BUNDLE_ID: ota-${{ github.run_number }}
+        run: npm run build
+
+      - name: Package OTA dist.zip (contents of dist/)
+        working-directory: dist
+        run: zip -r ../dist.zip .
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x android/gradlew
+
+      - name: Build Android debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Copy APK & generate version.json
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk ./app-debug.apk
+          cat <<EOF > version.json
+          {
+            "version": "1.0.${{ github.run_number }}",
+            "bundleId": "ota-${{ github.run_number }}",
+            "url": "https://github.com/${{ github.repository }}/releases/latest/download/dist.zip",
+            "notes": "Automated build #${{ github.run_number }}",
+            "publishedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          }
+          EOF
+
+      - name: Publish APK, dist.zip & version.json to GitHub Release
+        uses: softprops/action-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Auralis v1.0.${{ github.run_number }}
+          make_latest: 'true'
+          body: |
+            Automated Android APK & OTA Live Update bundle for build #${{ github.run_number }}.
+            - **APK**: `app-debug.apk`
+            - **OTA Bundle**: `dist.zip` (`ota-${{ github.run_number }}`)
+          files: |
+            app-debug.apk
+            dist.zip
+            version.json
