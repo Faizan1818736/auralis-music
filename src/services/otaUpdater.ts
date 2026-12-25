@@ -132,5 +132,9 @@ export async function checkForOtaUpdate(): Promise<OtaCheckResult> {
 
 export async function restartToApplyOtaUpdate(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
-  await LiveUpdate.reload();
+  try {
+    await LiveUpdate.reload();
+  } catch (err) {
+    console.warn('LiveUpdate.reload failed:', err);
+  }
 }

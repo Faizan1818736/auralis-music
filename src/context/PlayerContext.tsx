@@ -83,6 +83,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   });
   const playRequestIdRef = useRef(0);
   const fetchingRelatedForRef = useRef('');
+  const mediaSessionInitializedRef = useRef(false);
 
   const [queue, setQueue] = useState<Track[]>([]);
   const [currentIndex, setCurrentIndex] = useState(-1);
@@ -509,9 +510,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     });
   }, [currentTrack?.id, currentIndex, queue.length, settings]);
 
-  // Lock-screen & notification controls: @capgo/capacitor-media-session on Android + navigator.mediaSession fallback
+  // Lock-screen & notification controls: lazily initialized ONLY after user actually taps Play
   useEffect(() => {
     if (!currentTrack) return;
+    if (!isPlaying && !mediaSessionInitializedRef.current) return;
 
     const artwork =
       currentTrack.artworkUrl && currentTrack.artworkUrl.startsWith('http')
@@ -519,24 +521,31 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         : [];
 
     if (Capacitor.isNativePlatform()) {
-      MediaSession.setMetadata({
-        title: currentTrack.title,
-        artist: currentTrack.artist,
-        album: currentTrack.album || 'Auralis',
-        artwork,
-      }).catch(() => {});
+      try {
+        if (!mediaSessionInitializedRef.current) {
+          mediaSessionInitializedRef.current = true;
+          MediaSession.setActionHandler({ action: 'play' }, () => {
+            audioRef.current?.play().catch(() => {});
+          }).catch(() => {});
+          MediaSession.setActionHandler({ action: 'pause' }, () => {
+            audioRef.current?.pause();
+          }).catch(() => {});
+          MediaSession.setActionHandler({ action: 'previoustrack' }, playPrevTrack).catch(() => {});
+          MediaSession.setActionHandler({ action: 'nexttrack' }, playNextTrack).catch(() => {});
+          MediaSession.setActionHandler({ action: 'seekto' }, (details) => {
+            if (typeof details.seekTime === 'number') seekTo(details.seekTime);
+          }).catch(() => {});
+        }
 
-      MediaSession.setActionHandler({ action: 'play' }, () => {
-        audioRef.current?.play().catch(() => {});
-      }).catch(() => {});
-      MediaSession.setActionHandler({ action: 'pause' }, () => {
-        audioRef.current?.pause();
-      }).catch(() => {});
-      MediaSession.setActionHandler({ action: 'previoustrack' }, playPrevTrack).catch(() => {});
-      MediaSession.setActionHandler({ action: 'nexttrack' }, playNextTrack).catch(() => {});
-      MediaSession.setActionHandler({ action: 'seekto' }, (details) => {
-        if (typeof details.seekTime === 'number') seekTo(details.seekTime);
-      }).catch(() => {});
+        MediaSession.setMetadata({
+          title: currentTrack.title,
+          artist: currentTrack.artist,
+          album: currentTrack.album || 'Auralis',
+          artwork,
+        }).catch(() => {});
+      } catch {
+        // Never allow native MediaSession errors to crash the app
+      }
     }
 
     if ('mediaSession' in navigator) {
@@ -562,12 +571,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // ignore unsupported browser handlers
       }
     }
-  }, [currentTrack, playNextTrack, playPrevTrack, seekTo]);
+  }, [currentTrack, isPlaying, playNextTrack, playPrevTrack, seekTo]);
 
   useEffect(() => {
+    if (!currentTrack || !mediaSessionInitializedRef.current) return;
     const state = isPlaying ? 'playing' : 'paused';
     if (Capacitor.isNativePlatform()) {
-      MediaSession.setPlaybackState({ playbackState: state }).catch(() => {});
+      try {
+        MediaSession.setPlaybackState({ playbackState: state }).catch(() => {});
+      } catch {
+        // Never crash on native playback state update
+      }
     }
     if ('mediaSession' in navigator) {
       try {
@@ -576,16 +590,20 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // ignore
       }
     }
-  }, [isPlaying]);
+  }, [currentTrack, isPlaying]);
 
   useEffect(() => {
-    if (!currentTrack || !duration || duration <= 0) return;
+    if (!currentTrack || !mediaSessionInitializedRef.current || !duration || duration <= 0) return;
     if (Capacitor.isNativePlatform()) {
-      MediaSession.setPositionState({
-        duration,
-        position: Math.min(currentTime, duration),
-        playbackRate: isPlaying ? 1 : 0,
-      }).catch(() => {});
+      try {
+        MediaSession.setPositionState({
+          duration,
+          position: Math.min(currentTime, duration),
+          playbackRate: isPlaying ? 1 : 0,
+        }).catch(() => {});
+      } catch {
+        // Never crash on native position state update
+      }
     }
   }, [Math.floor(currentTime / 2), duration, isPlaying, currentTrack?.id]);
 

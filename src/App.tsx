@@ -29,7 +29,10 @@ function AuralisShell() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
 
   useEffect(() => {
-    markOtaBundleReady();
+    const timer = window.setTimeout(() => {
+      void markOtaBundleReady();
+    }, 1500);
+    return () => window.clearTimeout(timer);
   }, []);
 
   return (
