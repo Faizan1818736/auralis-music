@@ -28,6 +28,7 @@ import {
 } from '../services/statsStore';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
+import { useBackHandler } from '../utils/backNavigation';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { TrackRow } from '../components/TrackRow';
 
@@ -67,6 +68,26 @@ export function LibraryScreen({ onGoToSearch }: LibraryScreenProps) {
   const [newName, setNewName] = useState('');
   const [editingPlaylist, setEditingPlaylist] = useState<Playlist | null>(null);
   const [editName, setEditName] = useState('');
+
+  // Priority 100 — Create / Rename modals
+  useBackHandler(showCreateModal, 100, () => {
+    setShowCreateModal(false);
+    return true;
+  });
+  useBackHandler(Boolean(editingPlaylist), 100, () => {
+    setEditingPlaylist(null);
+    return true;
+  });
+
+  // Priority 40 — Opened Liked Songs / Playlist detail view or non-default Library sub-tab
+  useBackHandler(view.type !== 'root', 40, () => {
+    setView({ type: 'root' });
+    return true;
+  });
+  useBackHandler(view.type === 'root' && tab !== 'collections', 40, () => {
+    setTab('collections');
+    return true;
+  });
 
   const [madeForYou, setMadeForYou] = useState<MadeForYouMix | null>(() => getCachedMadeForYou());
   const [refreshingMix, setRefreshingMix] = useState(false);

@@ -524,9 +524,30 @@ export function SettingsScreen() {
         </div>
       </section>
 
-      <footer className="text-center text-[11.5px] text-white/35 pt-2">
-        Auralis · 120Hz Smooth Native Android · MediaStore · 5-Provider Lyrics
-      </footer>
+      {/* 8. About Auralis & Copyright Branding */}
+      <section className="ios-surface rounded-[26px] p-4 flex items-center gap-3.5">
+        <img
+          src="/auralis-logo.png"
+          alt="Auralis Music"
+          className="w-12 h-12 rounded-xl object-cover border border-white/15 shadow-[0_0_20px_rgba(10,132,255,0.35)] shrink-0"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="font-display text-[15px] font-extrabold text-white leading-tight">
+              Auralis Music
+            </h2>
+            <span className="rounded-full bg-white/10 border border-white/12 px-2 py-[1px] text-[10px] font-mono font-semibold text-white/75">
+              {bundleId}
+            </span>
+          </div>
+          <p className="text-[12px] font-medium text-[var(--accent-primary)] mt-0.5">
+            Crafted by Faizan
+          </p>
+          <p className="text-[11px] text-white/50 mt-0.5">
+            © 2026 Faizan. All rights reserved.
+          </p>
+        </div>
+      </section>
     </div>
   );
 }

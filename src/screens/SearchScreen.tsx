@@ -4,6 +4,7 @@ import type { SearchFilter, Track } from '../types/music';
 import { unifiedSearch } from '../services/musicProvider';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
+import { useBackHandler } from '../utils/backNavigation';
 import { TrackRow } from '../components/TrackRow';
 
 const FILTER_OPTIONS: { id: SearchFilter; label: string }[] = [
@@ -43,6 +44,12 @@ export function SearchScreen() {
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const searchSeqRef = useRef(0);
+
+  // Priority 40 — Clear active search query before leaving Search tab
+  useBackHandler(query.trim().length > 0, 40, () => {
+    setQuery('');
+    return true;
+  });
 
   useEffect(() => {
     if (pendingSearchQuery) {

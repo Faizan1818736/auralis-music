@@ -86,10 +86,12 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
       <header className="flex items-center justify-between pt-2 pb-5">
         <div>
           <div className="flex items-center gap-2 mb-1">
-            <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-accent shadow-md">
-              <Sparkles className="w-3.5 h-3.5" />
-            </span>
-            <span className="font-display text-[13px] font-bold tracking-[0.14em] uppercase text-white/75">
+            <img
+              src="/auralis-logo.png"
+              alt="Auralis"
+              className="h-7 w-7 rounded-lg object-cover border border-white/15 shadow-[0_0_16px_rgba(10,132,255,0.45)]"
+            />
+            <span className="font-display text-[13px] font-bold tracking-[0.14em] uppercase text-white/80">
               Auralis
             </span>
           </div>

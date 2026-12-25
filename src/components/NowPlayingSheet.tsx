@@ -28,6 +28,7 @@ import { getOfflineBlobRecord } from '../services/downloadStore';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
+import { useBackHandler } from '../utils/backNavigation';
 import { formatTime } from '../utils/format';
 import { TrackArtwork } from './TrackArtwork';
 
@@ -90,6 +91,18 @@ export function NowPlayingSheet() {
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
   const userScrollingLyricsRef = useRef(0);
+
+  // Priority 80 — Inside Now Playing: close Lyrics or Queue back to main cover view
+  useBackHandler(isNowPlayingOpen && mode !== 'artwork', 80, () => {
+    setMode('artwork');
+    return true;
+  });
+
+  // Priority 60 — Collapse full-screen NowPlayingSheet down to Mini-Player
+  useBackHandler(isNowPlayingOpen, 60, () => {
+    closeNowPlaying();
+    return true;
+  });
 
   useEffect(() => {
     if (isNowPlayingOpen) {
@@ -326,7 +339,12 @@ export function NowPlayingSheet() {
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={closeNowPlaying}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                closeNowPlaying();
+              }}
               aria-label="Collapse now playing"
               className="p-2 -ml-2 rounded-full text-white/80 hover:text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors shrink-0"
             >
@@ -355,7 +373,12 @@ export function NowPlayingSheet() {
 
             <button
               type="button"
-              onClick={() => openActionSheet(currentTrack)}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                openActionSheet(currentTrack);
+              }}
               aria-label="Track options"
               className="p-2 -mr-2 rounded-full text-white/80 hover:text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors shrink-0"
             >

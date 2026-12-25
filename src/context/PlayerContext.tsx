@@ -50,6 +50,7 @@ interface PlayerContextValue {
   removeFromQueue: (index: number) => void;
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
   clearUpcoming: () => void;
+  switchAudioSource: (track?: Track) => Promise<void>;
 }
 
 const PlayerContext = createContext<PlayerContextValue | null>(null);
@@ -750,6 +751,72 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const openNowPlaying = useCallback(() => setIsNowPlayingOpen(true), []);
   const closeNowPlaying = useCallback(() => setIsNowPlayingOpen(false), []);
 
+  const switchAudioSource = useCallback(
+    async (explicitTrack?: Track) => {
+      const target = explicitTrack || stateRef.current.currentTrack;
+      const audio = audioRef.current;
+      if (!target || !audio) return;
+      if (target.source === 'local') {
+        showToast('Local device files have no alternate stream source');
+        return;
+      }
+
+      const targetLabel = target.source === 'saavn' ? 'YouTube' : 'JioSaavn 320k';
+      showToast(`Searching ${targetLabel} for alternate stream…`);
+      setIsLoadingAudio(true);
+
+      try {
+        const replacement = await findAlternateProviderTrack(target, stateRef.current.settings);
+        if (!replacement || !replacement.streamUrl) {
+          setIsLoadingAudio(false);
+          showToast(`No matching stream found on ${targetLabel}`);
+          return;
+        }
+
+        const resumeTime =
+          stateRef.current.currentTrack?.id === target.id && Number.isFinite(audio.currentTime)
+            ? audio.currentTime
+            : 0;
+
+        revokeActiveBlobUrl();
+        fallbackAttemptRef.current = {
+          trackId: replacement.id,
+          bitrateIdx: 0,
+          triedAlternate: true,
+          usingOfflineBlob: false,
+        };
+        setCurrentTrack(replacement);
+        setQueue((prev) => prev.map((t) => (t.id === target.id ? replacement : t)));
+        audio.removeAttribute('crossorigin');
+        audio.src = replacement.streamUrl;
+        audio.load();
+        if (resumeTime > 2) {
+          audio.addEventListener(
+            'loadedmetadata',
+            () => {
+              if (resumeTime < (audio.duration || Infinity)) {
+                audio.currentTime = resumeTime;
+              }
+            },
+            { once: true },
+          );
+        }
+        await audio.play().catch(() => {});
+        setIsPlaying(true);
+        setIsLoadingAudio(false);
+        showToast(
+          replacement.source === 'youtube'
+            ? 'Switched to YouTube backup'
+            : `Switched to JioSaavn ${replacement.qualityLabel}`,
+        );
+      } catch (err) {
+        setIsLoadingAudio(false);
+        showToast(`Switch failed: ${err instanceof Error ? err.message : 'network error'}`);
+      }
+    },
+    [revokeActiveBlobUrl, showToast],
+  );
+
   const value = useMemo(
     () => ({
       currentTrack,
@@ -780,6 +847,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       removeFromQueue,
       moveQueueItem,
       clearUpcoming,
+      switchAudioSource,
     }),
     [
       currentTrack,
@@ -810,6 +878,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       removeFromQueue,
       moveQueueItem,
       clearUpcoming,
+      switchAudioSource,
     ],
   );
 
