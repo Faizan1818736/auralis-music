@@ -44,14 +44,56 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-function base64ToBlob(base64: string, mimeType: string): Blob {
-  const cleaned = base64.includes(',') ? base64.split(',')[1] : base64;
+function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const withoutPrefix = base64.includes(',') ? base64.split(',')[1] : base64;
+  // CapacitorHttp returns base64 with embedded line breaks/whitespace on Android
+  const cleaned = withoutPrefix.replace(/\s+/g, '');
   const binary = atob(cleaned);
-  const bytes = new Uint8Array(binary.length);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return new Blob([bytes], { type: mimeType });
+  return bytes;
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  return new Blob([base64ToBytes(base64)], { type: mimeType });
+}
+
+function concatUint8Arrays(chunks: Uint8Array<ArrayBuffer>[]): Uint8Array<ArrayBuffer> {
+  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const merged = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+function getHeaderCI(headers: Record<string, string> | undefined, name: string): string {
+  if (!headers) return '';
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target && typeof v === 'string') return v;
+  }
+  return '';
+}
+
+function parseContentRangeTotal(contentRange: string): number | null {
+  const match = contentRange.match(/bytes\s+\d+-\d+\/(\d+)/i);
+  if (!match?.[1]) return null;
+  const total = Number(match[1]);
+  return Number.isFinite(total) && total > 0 ? total : null;
+}
+
+function normalizeAudioMime(rawMime: string | undefined, track: Track, streamUrl?: string): string {
+  const lower = `${rawMime || ''} ${track.streamMimeType || ''}`.toLowerCase();
+  const lowerUrl = (streamUrl || '').toLowerCase();
+  if (lower.includes('audio/webm') || lower.includes('opus') || track.streamItag === 251 || lowerUrl.includes('mime=audio%2fwebm') || lowerUrl.includes('mime=audio/webm')) {
+    return 'audio/webm';
+  }
+  return 'audio/mp4';
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -72,14 +114,8 @@ export function buildAudioFileMeta(
   rawMimeType?: string,
   streamUrl?: string,
 ): { fileName: string; mimeType: string } {
-  const lowerMime = (rawMimeType || '').toLowerCase();
-  const lowerUrl = (streamUrl || '').toLowerCase();
-  const isWebm =
-    (track.source === 'youtube' && (lowerMime.includes('webm') || lowerUrl.includes('webm'))) ||
-    lowerMime.includes('audio/webm');
-
-  const ext = isWebm ? 'webm' : 'm4a';
-  const mimeType = isWebm ? 'audio/webm' : 'audio/mp4';
+  const mimeType = normalizeAudioMime(rawMimeType, track, streamUrl);
+  const ext = mimeType === 'audio/webm' ? 'webm' : 'm4a';
 
   const cleanPart = (s: string) =>
     s
@@ -93,17 +129,158 @@ export function buildAudioFileMeta(
   return { fileName, mimeType };
 }
 
-async function fetchAudioBlob(url: string): Promise<{ blob: Blob; mimeType: string }> {
+const YT_CHUNK_BYTES = 1024 * 1024; // 1 MiB chunks avoid bridge OOM & match ExoPlayer range requests
+const YT_MAX_CHUNKS = 64; // 64 MiB safety cap
+
+async function responseDataToBytes(data: unknown): Promise<Uint8Array<ArrayBuffer>> {
+  if (typeof data === 'string') {
+    return base64ToBytes(data);
+  }
+  if (data instanceof Blob) {
+    const buf = await data.arrayBuffer();
+    return new Uint8Array(buf);
+  }
+  if (data instanceof ArrayBuffer) {
+    return new Uint8Array(data);
+  }
+  throw new Error('Unexpected empty or invalid binary response from CapacitorHttp');
+}
+
+async function fetchYouTubeNativeBlob(
+  url: string,
+  track: Track,
+): Promise<{ blob: Blob; mimeType: string }> {
+  const headers: Record<string, string> = {
+    ...(track.streamHeaders || {}),
+  };
+  if (track.streamUserAgent) {
+    headers['User-Agent'] = track.streamUserAgent;
+  }
+
+  const fallbackMime = normalizeAudioMime(track.streamMimeType, track, url);
+
+  // 1) Try chunked Range download first (gentle on Android bridge memory & works cleanly with &pot=)
+  try {
+    const firstRes = await CapacitorHttp.get({
+      url,
+      headers: {
+        ...headers,
+        Range: `bytes=0-${YT_CHUNK_BYTES - 1}`,
+      },
+      responseType: 'blob',
+      connectTimeout: 20_000,
+      readTimeout: 45_000,
+    });
+
+    if (firstRes.status === 403 || firstRes.status === 410 || firstRes.status === 404) {
+      throw new Error(`YouTube download blocked (HTTP ${firstRes.status})`);
+    }
+    if (firstRes.status < 200 || firstRes.status >= 300) {
+      throw new Error(`YouTube download failed (HTTP ${firstRes.status})`);
+    }
+
+    const contentType =
+      getHeaderCI(firstRes.headers, 'content-type') || fallbackMime;
+    const realMime = normalizeAudioMime(contentType, track, url);
+    const firstBytes = await responseDataToBytes(firstRes.data);
+
+    // Server returned full body in one shot (HTTP 200)
+    if (firstRes.status === 200) {
+      if (firstBytes.byteLength === 0) throw new Error('YouTube returned 0 bytes');
+      return { blob: new Blob([firstBytes], { type: realMime }), mimeType: realMime };
+    }
+
+    // HTTP 206 Partial Content: loop remaining 1 MiB chunks using Content-Range total size
+    const totalBytes = parseContentRangeTotal(getHeaderCI(firstRes.headers, 'content-range'));
+    if (totalBytes && totalBytes > firstBytes.byteLength) {
+      const chunks: Uint8Array<ArrayBuffer>[] = [firstBytes];
+      let offset = firstBytes.byteLength;
+      let count = 1;
+
+      while (offset < totalBytes && count < YT_MAX_CHUNKS) {
+        const end = Math.min(offset + YT_CHUNK_BYTES - 1, totalBytes - 1);
+        const chunkRes = await CapacitorHttp.get({
+          url,
+          headers: {
+            ...headers,
+            Range: `bytes=${offset}-${end}`,
+          },
+          responseType: 'blob',
+          connectTimeout: 20_000,
+          readTimeout: 45_000,
+        });
+        if (chunkRes.status < 200 || chunkRes.status >= 300) {
+          throw new Error(`YouTube chunk failed at ${Math.round(offset / 1024)} KB (HTTP ${chunkRes.status})`);
+        }
+        const chunkBytes = await responseDataToBytes(chunkRes.data);
+        if (chunkBytes.byteLength === 0) break;
+        chunks.push(chunkBytes);
+        offset += chunkBytes.byteLength;
+        count += 1;
+      }
+
+      const merged = concatUint8Arrays(chunks);
+      if (merged.byteLength === 0) throw new Error('YouTube downloaded 0 bytes');
+      return { blob: new Blob([merged], { type: realMime }), mimeType: realMime };
+    }
+
+    if (firstBytes.byteLength > 0 && !totalBytes) {
+      return { blob: new Blob([firstBytes], { type: realMime }), mimeType: realMime };
+    }
+  } catch (rangeErr) {
+    // Do not mask explicit HTTP 403/410/404 with a redundant full request
+    const msg = rangeErr instanceof Error ? rangeErr.message : String(rangeErr);
+    if (/HTTP (403|404|410)/.test(msg)) {
+      throw rangeErr;
+    }
+    // Otherwise fall through to single-shot native CapacitorHttp GET below
+  }
+
+  // 2) Single-shot native CapacitorHttp GET fallback (with exact playback headers & User-Agent)
+  const res = await CapacitorHttp.get({
+    url,
+    headers,
+    responseType: 'blob',
+    connectTimeout: 20_000,
+    readTimeout: 60_000,
+  });
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`YouTube download failed with HTTP ${res.status}`);
+  }
+  const headerType = getHeaderCI(res.headers, 'content-type') || fallbackMime;
+  const realMime = normalizeAudioMime(headerType, track, url);
+  const bytes = await responseDataToBytes(res.data);
+  if (bytes.byteLength === 0) {
+    throw new Error('YouTube downloaded audio file was empty (0 bytes)');
+  }
+  return { blob: new Blob([bytes], { type: realMime }), mimeType: realMime };
+}
+
+async function fetchAudioBlob(url: string, track: Track): Promise<{ blob: Blob; mimeType: string }> {
+  // YouTube on Android native MUST use CapacitorHttp with streamHeaders + User-Agent (never WebView fetch)
+  if (Capacitor.isNativePlatform() && track.source === 'youtube') {
+    return fetchYouTubeNativeBlob(url, track);
+  }
+
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
-    const mimeType = blob.type || res.headers.get('content-type') || 'audio/mp4';
-    return { blob, mimeType };
+    if (blob.size === 0) throw new Error('Downloaded audio file was empty (0 bytes)');
+    const mimeType = normalizeAudioMime(blob.type || res.headers.get('content-type') || '', track, url);
+    const typedBlob = blob.type === mimeType ? blob : new Blob([blob], { type: mimeType });
+    return { blob: typedBlob, mimeType };
   } catch (err) {
     if (Capacitor.isNativePlatform()) {
+      const headers: Record<string, string> = {
+        ...(track.streamHeaders || {}),
+      };
+      if (track.streamUserAgent) {
+        headers['User-Agent'] = track.streamUserAgent;
+      }
       const res = await CapacitorHttp.get({
         url,
+        headers,
         responseType: 'blob',
         connectTimeout: 20_000,
         readTimeout: 60_000,
@@ -111,13 +288,14 @@ async function fetchAudioBlob(url: string): Promise<{ blob: Blob; mimeType: stri
       if (res.status < 200 || res.status >= 300) {
         throw new Error(`Download failed with HTTP ${res.status}`);
       }
-      const headerType =
-        res.headers?.['content-type'] || res.headers?.['Content-Type'] || 'audio/mp4';
+      const headerType = getHeaderCI(res.headers, 'content-type') || 'audio/mp4';
+      const realMime = normalizeAudioMime(headerType, track, url);
       const blob =
         typeof res.data === 'string'
-          ? base64ToBlob(res.data, headerType)
-          : (res.data as Blob);
-      return { blob, mimeType: headerType };
+          ? base64ToBlob(res.data, realMime)
+          : new Blob([await responseDataToBytes(res.data)], { type: realMime });
+      if (blob.size === 0) throw new Error('Downloaded audio file was empty (0 bytes)');
+      return { blob, mimeType: realMime };
     }
     throw err;
   }
@@ -145,8 +323,10 @@ export async function saveAudioToPhoneStorage(
     throw new Error('Phone storage saving is available inside the Android app');
   }
 
-  // Try direct native URL streaming into MediaStore first (lowest memory)
-  if (options.url && /^https?:\/\//i.test(options.url)) {
+  // For JioSaavn, try direct native URL streaming into MediaStore first (lowest memory).
+  // For YouTube, skip unauthenticated saveUrlToMusic (needs WEB_REMIX Origin/Referer/UA headers)
+  // and write the already-downloaded authenticated blob via saveBase64ToMusic instead.
+  if (track.source !== 'youtube' && options.url && /^https?:\/\//i.test(options.url)) {
     try {
       const res = await LocalDownload.saveUrlToMusic({
         url: options.url,
@@ -184,7 +364,7 @@ export async function downloadTrackOffline(
 ): Promise<{ record: StoredDownload; phonePath?: string; phoneError?: string }> {
   if (!streamUrl) throw new Error('No playable stream URL to download');
 
-  const { blob, mimeType: fetchedMime } = await fetchAudioBlob(streamUrl);
+  const { blob, mimeType: fetchedMime } = await fetchAudioBlob(streamUrl, track);
   const { fileName, mimeType } = buildAudioFileMeta(track, fetchedMime, streamUrl);
 
   let phonePath: string | undefined;

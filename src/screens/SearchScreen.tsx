@@ -248,7 +248,11 @@ export function SearchScreen() {
               <p className="text-[12px] text-white/50 px-2 pb-2">
                 {results.length} results ·{' '}
                 {filter === 'all'
-                  ? 'Smart Mix'
+                  ? (() => {
+                      const sCount = results.filter((t) => t.source === 'saavn').length;
+                      const yCount = results.filter((t) => t.source === 'youtube').length;
+                      return `Smart Mix (${sCount} 320k · ${yCount} YT)`;
+                    })()
                   : filter === 'saavn'
                     ? 'JioSaavn 320 kbps'
                     : 'YouTube Audio'}

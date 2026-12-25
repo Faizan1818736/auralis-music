@@ -203,9 +203,15 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       });
       showToast(`Downloading "${track.title}"…`);
       try {
-        const playable = await ensurePlayableTrack(track, settings);
+        const playable = await ensurePlayableTrack(track, settings, {
+          forceFreshYouTube: track.source === 'youtube',
+        });
         if (!playable.streamUrl) {
-          throw new Error('Could not resolve audio stream for download');
+          throw new Error(
+            track.source === 'youtube'
+              ? 'Could not resolve a playable YouTube URL (check Diagnostics)'
+              : 'Could not resolve audio stream for download',
+          );
         }
         let lyricsData;
         try {
@@ -228,7 +234,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
           showToast(`Saved "${track.title}" offline`);
         }
       } catch (err) {
-        showToast(`Download failed: ${err instanceof Error ? err.message : 'network error'}`);
+        const message = err instanceof Error ? err.message : String(err || 'network error');
+        showToast(`Download failed: ${message}`);
       } finally {
         setDownloadingIds((prev) => {
           const next = new Set(prev);

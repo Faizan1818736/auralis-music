@@ -94,6 +94,13 @@ interface AudioFormat {
   bitrate?: number;
   averageBitrate?: number;
   format?: string;
+  isDrc?: boolean;
+  xtags?: string;
+  audioTrack?: {
+    id?: string;
+    displayName?: string;
+    audioIsDefault?: boolean;
+  };
 }
 
 interface InnerTubePlayerResponse {
@@ -175,11 +182,23 @@ function extractVideoId(itemUrl?: string): string {
   return itemUrl.split('/').pop() || '';
 }
 
+function isDrcFormat(f: AudioFormat): boolean {
+  if (f.isDrc === true) return true;
+  const xtags = (f.xtags || '').toLowerCase();
+  if (xtags.includes('drc')) return true;
+  const trackId = (f.audioTrack?.id || '').toLowerCase();
+  const trackName = (f.audioTrack?.displayName || '').toLowerCase();
+  if (trackId.includes('drc') || trackName.includes('drc')) return true;
+  const rawUrl = (f.url || '').toLowerCase();
+  if (/[?&]xtags=[^&]*drc/i.test(rawUrl)) return true;
+  return false;
+}
+
 /**
  * Selects the best adaptive audio format (accepts direct url OR signatureCipher):
- * 1. Prefers audio/mp4 itag 140 (AAC-LC ~129k)
- * 2. Next prefers audio/webm Opus itag 251 (decoded natively by Media3 ExoPlayer)
- * 3. Falls back to any other audio/mp4 or audio/webm sorted by bitrate.
+ * - Filters out DRC-compressed variants (isDrc / xtags / audioTrack) whenever non-DRC formats exist.
+ * - On Android native (ExoPlayer): prefers non-DRC Opus (itag 251, audio/webm), falling back to non-DRC AAC (itag 140, audio/mp4).
+ * - On Web preview: prefers non-DRC AAC (itag 140, audio/mp4), falling back to Opus (itag 251, audio/webm).
  */
 function pickBestAudioFormat(
   formats: AudioFormat[] = [],
@@ -199,6 +218,9 @@ function pickBestAudioFormat(
   });
   if (valid.length === 0) return null;
 
+  const nonDrc = valid.filter((f) => !isDrcFormat(f));
+  const pool = nonDrc.length > 0 ? nonDrc : valid;
+
   const isMp4Audio = (f: AudioFormat) => {
     const mime = (f.mimeType || '').toLowerCase();
     return (
@@ -216,16 +238,24 @@ function pickBestAudioFormat(
     );
   };
 
+  const isNative = Capacitor.isNativePlatform();
   const score = (f: AudioFormat) => {
+    const rate = f.averageBitrate || f.bitrate || 0;
+    if (isNative) {
+      const itag251Bonus = f.itag === 251 ? 60_000_000 : 0;
+      const itag140Bonus = f.itag === 140 ? 45_000_000 : 0;
+      const webmBonus = isWebmAudio(f) ? 25_000_000 : 0;
+      const mp4Bonus = isMp4Audio(f) ? 15_000_000 : 0;
+      return itag251Bonus + itag140Bonus + webmBonus + mp4Bonus + rate;
+    }
     const itag140Bonus = f.itag === 140 ? 60_000_000 : 0;
     const itag251Bonus = f.itag === 251 ? 45_000_000 : 0;
     const mp4Bonus = isMp4Audio(f) ? 25_000_000 : 0;
     const webmBonus = isWebmAudio(f) ? 10_000_000 : 0;
-    const rate = f.averageBitrate || f.bitrate || 0;
     return itag140Bonus + itag251Bonus + mp4Bonus + webmBonus + rate;
   };
 
-  const best = [...valid].sort((a, b) => score(b) - score(a))[0];
+  const best = [...pool].sort((a, b) => score(b) - score(a))[0];
   const rawRate = best.averageBitrate || best.bitrate || 0;
   const kbps = rawRate > 0 ? Math.round(rawRate / 1000) : 0;
   const cleanMime = (best.mimeType || (isMp4Audio(best) ? 'audio/mp4' : 'audio/webm')).trim();

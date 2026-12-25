@@ -8,10 +8,179 @@ export function toStreamProxyUrl(rawUrl: string): string {
   return `/api/stream?url=${encodeURIComponent(rawUrl)}`;
 }
 
+const NOISE_TITLE_RE =
+  /\b(official\s*(music\s*)?video|official\s*audio|lyric(al)?\s*video|lyrical|lyrics|full\s*song|full\s*video|audio\s*song|music\s*video|video\s*song|4k|uhd|8k|hd|hq|1080p|720p|remastered|visualizer|from\s+["'][^"']+["']|feat\.?|ft\.?|prod\.?\s+by)\b/gi;
+
+const GENERIC_ARTIST_TOKENS = new Set([
+  'the',
+  'and',
+  'official',
+  'music',
+  'audio',
+  'video',
+  'records',
+  'record',
+  'studios',
+  'studio',
+  'series',
+  'entertainment',
+  'films',
+  'film',
+  'channel',
+  'topic',
+  'vevo',
+  'india',
+  'tv',
+  'yt',
+  'songs',
+  'song',
+  'label',
+]);
+
+function normalizeTitleText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/&amp;|&quot;|&#039;|&apos;/g, ' ')
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(NOISE_TITLE_RE, ' ')
+    .replace(/[|•–—_:;/\\]+/g, ' ')
+    .replace(/[^a-z0-9\u0900-\u097f\u0600-\u06ff\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeArtistText(raw: string): string {
+  const primary = raw
+    .toLowerCase()
+    .replace(/\s*-\s*topic$/i, '')
+    .split(/[,&/]/)[0] || raw.toLowerCase();
+  return primary
+    .replace(/\b(vevo|official|music|records|record|studios|studio|films|entertainment|topic|channel|india|tv)\b/gi, ' ')
+    .replace(/[^a-z0-9\u0900-\u097f\u0600-\u06ff\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function significantTokens(text: string, stopWords: Set<string>): string[] {
+  return text
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !stopWords.has(t));
+}
+
+function splitYouTubeSegments(rawTitle: string): string[] {
+  // Handle common YouTube formats like "TASAWUR | Aly Muhabbat" or "Song - Artist (Official)"
+  return rawTitle
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .split(/[|–—-]+/)
+    .map((seg) => normalizeTitleText(seg))
+    .filter(Boolean);
+}
+
+function artistsOverlap(saavnArtistRaw: string, ytArtistRaw: string, ytTitleRaw: string): boolean {
+  const sArtist = normalizeArtistText(saavnArtistRaw);
+  const yArtist = normalizeArtistText(ytArtistRaw);
+  if (!sArtist) return false;
+
+  // 1) Direct normalized comparison against YouTube channel/artist
+  if (yArtist) {
+    if (sArtist === yArtist) return true;
+    if (sArtist.length >= 4 && yArtist.includes(sArtist)) return true;
+    if (yArtist.length >= 4 && sArtist.includes(yArtist)) return true;
+
+    const sTokens = significantTokens(sArtist, GENERIC_ARTIST_TOKENS);
+    const yTokens = new Set(significantTokens(yArtist, GENERIC_ARTIST_TOKENS));
+    if (sTokens.length > 0 && yTokens.size > 0) {
+      const shared = sTokens.filter((t) => yTokens.has(t));
+      if (shared.length >= 1 && (shared.some((t) => t.length >= 4) || shared.length >= sTokens.length)) {
+        return true;
+      }
+    }
+  }
+
+  // 2) Some YouTube uploads list artist inside the title ("Song | Artist") on a label channel
+  const titleSegments = splitYouTubeSegments(ytTitleRaw);
+  if (titleSegments.length > 1) {
+    for (const seg of titleSegments.slice(1)) {
+      if (seg === sArtist) return true;
+      if (sArtist.length >= 4 && seg.includes(sArtist)) return true;
+      const sTokens = significantTokens(sArtist, GENERIC_ARTIST_TOKENS);
+      const segTokens = new Set(significantTokens(seg, GENERIC_ARTIST_TOKENS));
+      if (
+        sTokens.length > 0 &&
+        sTokens.every((t) => segTokens.has(t))
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function titlesMatch(saavnTitleRaw: string, ytTitleRaw: string): boolean {
+  const sTitle = normalizeTitleText(saavnTitleRaw);
+  const yTitleFull = normalizeTitleText(ytTitleRaw);
+  if (!sTitle || !yTitleFull) return false;
+
+  if (sTitle === yTitleFull) return true;
+
+  // Check primary segment of YouTube titles like "TASAWUR | Aly Muhabbat (Official Video)"
+  const segments = splitYouTubeSegments(ytTitleRaw);
+  const primarySeg = segments[0] || yTitleFull;
+  if (sTitle === primarySeg) return true;
+
+  // Only allow containment when the shorter string is substantial and shares exact word boundary
+  const shorter = sTitle.length <= primarySeg.length ? sTitle : primarySeg;
+  const longer = sTitle.length <= primarySeg.length ? primarySeg : sTitle;
+  if (shorter.length >= 4) {
+    const escaped = shorter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(^|\\s)${escaped}(\\s|$)`).test(longer)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Strict JioSaavn-wins deduplication:
+ * Drops a YouTube track ONLY when it represents the same recording as an existing JioSaavn track:
+ * BOTH normalized title AND primary artist/channel overlap (and duration is within ~15s when known).
+ * Never drops a YouTube song just because another artist shares a title word.
+ */
+function isYouTubeDuplicateOfSaavn(ytTrack: Track, saavnTracks: Track[]): boolean {
+  for (const sTrack of saavnTracks) {
+    if (!titlesMatch(sTrack.title, ytTrack.title)) continue;
+    if (!artistsOverlap(sTrack.artist, ytTrack.artist, ytTrack.title)) continue;
+
+    if (sTrack.durationSec > 0 && ytTrack.durationSec > 0) {
+      if (Math.abs(sTrack.durationSec - ytTrack.durationSec) > 15) {
+        continue;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function interleaveSmartMix(saavnTracks: Track[], uniqueYtTracks: Track[]): Track[] {
+  const mixed: Track[] = [];
+  const maxLen = Math.max(saavnTracks.length, uniqueYtTracks.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    if (i < saavnTracks.length) mixed.push(saavnTracks[i]);
+    if (i < uniqueYtTracks.length) mixed.push(uniqueYtTracks[i]);
+  }
+  return mixed;
+}
+
 /**
  * Unified Search:
- * - "All" & "JioSaavn 320k" query JioSaavn directly so slow YouTube calls never block search.
- * - "YouTube" queries YouTube InnerTube directly from device IP on Android (or /api/yt on web).
+ * - "All (Smart Mix)": ALWAYS queries JioSaavn and YouTube in parallel, drops ONLY YouTube
+ *   tracks that duplicate a JioSaavn track (title + artist + ~15s duration), keeping JioSaavn
+ *   320K on duplicates, and interleaves results for a balanced top-6 mix.
+ * - "JioSaavn 320k": queries JioSaavn only.
+ * - "YouTube": queries YouTube only.
  */
 export async function unifiedSearch(
   query: string,
@@ -28,11 +197,40 @@ export async function unifiedSearch(
     });
   }
 
-  return searchSaavn(trimmed, {
-    preferredQuality: settings.preferredQuality,
-    apiOverride: settings.saavnApiOverride,
-    limit: 25,
-  });
+  if (filter === 'saavn') {
+    return searchSaavn(trimmed, {
+      preferredQuality: settings.preferredQuality,
+      apiOverride: settings.saavnApiOverride,
+      limit: 25,
+    });
+  }
+
+  // All (Smart Mix): always run JioSaavn and YouTube in parallel
+  const [saavnSettled, ytSettled] = await Promise.allSettled([
+    searchSaavn(trimmed, {
+      preferredQuality: settings.preferredQuality,
+      apiOverride: settings.saavnApiOverride,
+      limit: 18,
+    }),
+    searchYouTube(trimmed, {
+      customInstances: settings.pipedInstances,
+      limit: 18,
+    }),
+  ]);
+
+  const saavnTracks = saavnSettled.status === 'fulfilled' ? saavnSettled.value : [];
+  const ytTracks = ytSettled.status === 'fulfilled' ? ytSettled.value : [];
+
+  if (saavnTracks.length === 0 && ytTracks.length === 0) {
+    if (saavnSettled.status === 'rejected' && ytSettled.status === 'rejected') {
+      throw saavnSettled.reason || ytSettled.reason;
+    }
+    return [];
+  }
+
+  // Strict JioSaavn-wins dedupe: never remove any JioSaavn track; only drop matching YT duplicates
+  const uniqueYtTracks = ytTracks.filter((yt) => !isYouTubeDuplicateOfSaavn(yt, saavnTracks));
+  return interleaveSmartMix(saavnTracks, uniqueYtTracks);
 }
 
 let homeFeedCache: { key: string; sections: HomeSection[]; fetchedAt: number } | null = null;
