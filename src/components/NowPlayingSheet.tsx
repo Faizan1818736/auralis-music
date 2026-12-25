@@ -457,13 +457,6 @@ export function NowPlayingSheet() {
     registerArtworkTap(side);
   };
 
-  const sourceBadge =
-    currentTrack.source === 'local'
-      ? currentTrack.sourceDetail || 'Local Device'
-      : currentTrack.source === 'youtube'
-        ? currentTrack.sourceDetail || 'YouTube · Audio'
-        : currentTrack.sourceDetail || `JioSaavn · ${currentTrack.qualityLabel.replace('k', ' kbps')}`;
-
   const upcomingQueue = queue
     .map((track, idx) => ({ track, idx }))
     .filter(({ idx }) => idx > currentIndex);
@@ -579,23 +572,9 @@ export function NowPlayingSheet() {
             </button>
 
             <div className="text-center min-w-0 px-2 flex-1">
-              <p className="text-[10.5px] font-bold tracking-[0.14em] uppercase text-white/60 leading-none">
+              <p className="text-[11px] font-bold tracking-[0.14em] uppercase text-white/70 leading-none">
                 Now Playing
               </p>
-              <span className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/15 px-2.5 py-[2px] text-[10.5px] font-semibold text-white/90 max-w-full truncate">
-                <span
-                  className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{
-                    backgroundColor:
-                      currentTrack.source === 'youtube'
-                        ? '#f87171'
-                        : currentTrack.source === 'local'
-                          ? '#34d399'
-                          : adaptivePalette.primary,
-                  }}
-                />
-                {sourceBadge}
-              </span>
             </div>
 
             <button

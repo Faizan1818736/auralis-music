@@ -20,8 +20,6 @@ export function TrackRow({
   onMore,
   showDuration = true,
 }: TrackRowProps) {
-  const isYt = track.source === 'youtube';
-
   return (
     <div
       className={`track-row-perf group flex items-center gap-3 px-2.5 py-2 rounded-2xl transition-colors duration-150 cursor-pointer ${
@@ -58,15 +56,6 @@ export function TrackRow({
         </div>
 
         <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
-          <span
-            className={`shrink-0 inline-flex items-center rounded-[5px] px-1.5 py-[1px] text-[10px] font-bold tracking-wide uppercase leading-tight ${
-              isYt
-                ? 'bg-red-500/20 text-red-300 border border-red-400/25'
-                : 'bg-[rgba(var(--accent-rgb),0.16)] text-[var(--accent-primary)] border border-[rgba(var(--accent-rgb),0.28)]'
-            }`}
-          >
-            {isYt ? 'YT' : track.qualityLabel || '320k'}
-          </span>
           <p className="truncate text-[13px] text-white/60">{track.artist}</p>
         </div>
       </div>

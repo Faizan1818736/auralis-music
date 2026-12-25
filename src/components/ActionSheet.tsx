@@ -115,13 +115,6 @@ export function ActionSheet() {
                 <p className="truncate text-[13px] text-white/65">
                   {actionSheetTrack.artist}
                 </p>
-                <span className="mt-1 inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide bg-white/10 text-white/75">
-                  {actionSheetTrack.source === 'local'
-                    ? 'Local Device'
-                    : actionSheetTrack.source === 'youtube'
-                      ? 'YouTube · Audio'
-                      : `JioSaavn · ${actionSheetTrack.qualityLabel}`}
-                </span>
               </div>
               <button
                 type="button"
@@ -229,7 +222,7 @@ export function ActionSheet() {
                   className="flex items-center gap-3.5 px-3 py-3 rounded-2xl text-left text-[15px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors"
                 >
                   <ArrowLeftRight className="w-5 h-5 text-[var(--accent-primary)]" />
-                  Switch Source ({actionSheetTrack.source === 'saavn' ? 'YouTube' : 'JioSaavn 320k'})
+                  Switch Source ({actionSheetTrack.source === 'saavn' ? 'YouTube' : 'Studio'})
                 </button>
               )}
 

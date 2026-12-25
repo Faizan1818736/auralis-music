@@ -459,7 +459,7 @@ export function WrappedModal({ isOpen, onClose }: WrappedModalProps) {
                   <div className="ios-surface rounded-2xl p-4 space-y-2.5 text-left">
                     <div className="flex justify-between text-xs font-bold">
                       <span className="text-[var(--accent-primary)]">
-                        JioSaavn 320K · {summary.sourceSplit.saavnPct}%
+                        Studio · {summary.sourceSplit.saavnPct}%
                       </span>
                       <span className="text-rose-300">
                         YouTube · {summary.sourceSplit.ytPct}%

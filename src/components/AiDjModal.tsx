@@ -268,9 +268,6 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
                         <p className="truncate text-[13.5px] font-semibold text-white">{t.title}</p>
                         <p className="truncate text-[11.5px] text-white/55">{t.artist}</p>
                       </div>
-                      <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-white/10 text-white/75 shrink-0">
-                        {t.source === 'youtube' ? 'YT' : t.qualityLabel}
-                      </span>
                     </button>
                   ))}
                 </div>

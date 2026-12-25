@@ -9,8 +9,8 @@ import { TrackRow } from '../components/TrackRow';
 import { AiDjModal } from '../components/AiDjModal';
 
 const FILTER_OPTIONS: { id: SearchFilter; label: string }[] = [
-  { id: 'all', label: 'All (Smart Mix)' },
-  { id: 'saavn', label: 'JioSaavn 320k' },
+  { id: 'all', label: 'All' },
+  { id: 'saavn', label: 'Studio' },
   { id: 'youtube', label: 'YouTube' },
 ];
 
@@ -113,7 +113,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
           Search
         </h1>
         <p className="text-[13px] text-white/55 mt-0.5">
-          Hybrid 320 kbps studio masters + YouTube covers & lo-fi
+          Search songs, artists, covers & lo-fi
         </p>
       </header>
 
@@ -260,16 +260,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
           ) : results.length > 0 ? (
             <div className="flex flex-col gap-0.5">
               <p className="text-[12px] text-white/50 px-2 pb-2">
-                {results.length} results ·{' '}
-                {filter === 'all'
-                  ? (() => {
-                      const sCount = results.filter((t) => t.source === 'saavn').length;
-                      const yCount = results.filter((t) => t.source === 'youtube').length;
-                      return `Smart Mix (${sCount} 320k · ${yCount} YT)`;
-                    })()
-                  : filter === 'saavn'
-                    ? 'JioSaavn 320 kbps'
-                    : 'YouTube Audio'}
+                {results.length} {results.length === 1 ? 'result' : 'results'}
               </p>
               {results.map((track) => (
                 <TrackRow

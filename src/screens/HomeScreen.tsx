@@ -441,10 +441,6 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                         isPlaying={isPlaying}
                       />
 
-                      <span className="absolute top-2 left-2 rounded-md bg-black/60 border border-white/15 px-1.5 py-[2px] text-[9.5px] font-bold tracking-wide text-white/90 uppercase">
-                        {track.source === 'youtube' ? 'YT' : track.qualityLabel || '320k'}
-                      </span>
-
                       <button
                         type="button"
                         aria-label={`Play ${track.title}`}
