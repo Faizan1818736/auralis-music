@@ -788,6 +788,139 @@ export async function searchYouTube(
   return [];
 }
 
+/**
+ * Fetches YouTube Music's real algorithmic Up Next / Radio queue using
+ * InnerTube `WEB_REMIX` `/youtubei/v1/next` with `playlistId: "RDAMVM" + videoId`.
+ */
+export async function fetchYouTubeMusicRadio(
+  videoId: string,
+  limit = 25,
+): Promise<Track[]> {
+  const cleanId = (videoId || '').trim();
+  if (!cleanId) return [];
+
+  const body = {
+    context: {
+      client: {
+        clientName: 'WEB_REMIX',
+        clientVersion: '1.20250120.01.00',
+        hl: 'en',
+        gl: 'IN',
+      },
+    },
+    videoId: cleanId,
+    playlistId: `RDAMVM${cleanId}`,
+    isAudioOnly: true,
+    enablePersistentPlaylistPanel: true,
+  };
+
+  const headers = {
+    'Content-Type': 'application/json',
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    Origin: 'https://music.youtube.com',
+    Referer: 'https://music.youtube.com/',
+  };
+
+  let data: unknown = null;
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const res = await CapacitorHttp.post({
+        url: 'https://music.youtube.com/youtubei/v1/next?prettyPrint=false',
+        headers,
+        data: body,
+        connectTimeout: 8000,
+        readTimeout: 8000,
+      });
+      if (res.status >= 200 && res.status < 300) {
+        data = parseJsonSafe<unknown>(res.data);
+      }
+    } catch {
+      return [];
+    }
+  } else {
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await fetch('https://music.youtube.com/youtubei/v1/next?prettyPrint=false', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+        if (res.ok) data = await res.json();
+      } finally {
+        window.clearTimeout(timer);
+      }
+    } catch {
+      return [];
+    }
+  }
+
+  if (!data || typeof data !== 'object') return [];
+
+  const tracks: Track[] = [];
+  const seen = new Set<string>([cleanId]);
+
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object' || tracks.length >= limit) return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (obj.playlistPanelVideoRenderer && typeof obj.playlistPanelVideoRenderer === 'object') {
+      const r = obj.playlistPanelVideoRenderer as Record<string, unknown>;
+      const vid = typeof r.videoId === 'string' ? r.videoId : '';
+      if (vid && !seen.has(vid)) {
+        seen.add(vid);
+        const titleObj = r.title as { runs?: Array<{ text?: string }>; simpleText?: string } | undefined;
+        const title = decodeHtmlEntities(
+          titleObj?.runs?.map((x) => x.text || '').join('') || titleObj?.simpleText || '',
+        );
+        const bylineObj = r.shortBylineText as { runs?: Array<{ text?: string }> } | undefined;
+        const longByline = r.longBylineText as { runs?: Array<{ text?: string }> } | undefined;
+        const rawArtist =
+          bylineObj?.runs?.[0]?.text || longByline?.runs?.[0]?.text || 'YouTube Music';
+        const artist = decodeHtmlEntities(rawArtist).replace(/\s*-\s*Topic$/i, '');
+        const lenObj = r.lengthText as { simpleText?: string; runs?: Array<{ text?: string }> } | undefined;
+        const durationSec = parseDurationText(
+          lenObj?.simpleText || lenObj?.runs?.[0]?.text,
+        );
+        const thumbObj = r.thumbnail as { thumbnails?: Array<{ url?: string }> } | undefined;
+        const thumbs = thumbObj?.thumbnails || [];
+        const rawThumb = thumbs.length > 0 ? thumbs[thumbs.length - 1].url || '' : '';
+        const thumb = rawThumb.startsWith('//') ? `https:${rawThumb}` : rawThumb;
+
+        if (title) {
+          tracks.push({
+            id: `yt_${vid}`,
+            source: 'youtube',
+            videoId: vid,
+            title,
+            artist,
+            album: 'YouTube Music',
+            durationSec,
+            artworkUrl: thumb || makeFallbackArtwork(title, tracks.length),
+            originalArtworkUrl: thumb || undefined,
+            streamUrl: '',
+            qualityLabel: 'YT',
+            sourceDetail: 'YouTube · Audio',
+          });
+        }
+      }
+      return;
+    }
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  };
+
+  walk(data);
+  return tracks;
+}
+
 function mapPipedSearchItems(items: PipedSearchItem[], limit: number): Track[] {
   const tracks: Track[] = [];
   const seen = new Set<string>();

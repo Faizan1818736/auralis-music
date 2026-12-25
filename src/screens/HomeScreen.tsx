@@ -134,7 +134,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       longPressTriggeredRef.current = false;
       return;
     }
-    playTrack(track, speedDialTracks);
+    playTrack(track);
   };
 
   const isSpotifyStyle = appStyle === 'spotify';
@@ -389,12 +389,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
             <button
               type="button"
               aria-label={`Play favorite song ${favoriteStat.track.title}`}
-              onClick={() =>
-                playTrack(
-                  favoriteStat.track,
-                  topTracks.length > 0 ? topTracks : [favoriteStat.track],
-                )
-              }
+              onClick={() => playTrack(favoriteStat.track)}
               className="w-9 h-9 rounded-full flex items-center justify-center bg-accent shadow-md active:scale-90 transition-transform shrink-0"
             >
               <Play className="w-4 h-4 translate-x-[1px]" fill="currentColor" />
@@ -525,7 +520,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                   <article
                     key={track.id}
                     className="w-[128px] shrink-0 snap-start group cursor-pointer"
-                    onClick={() => playTrack(track, section.tracks)}
+                    onClick={() => playTrack(track)}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       openActionSheet(track);
@@ -551,7 +546,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                         aria-label={`Play ${track.title}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          playTrack(track, section.tracks);
+                          playTrack(track);
                         }}
                         className={`absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full flex items-center justify-center bg-accent shadow-lg transition-opacity transition-transform duration-200 ${
                           active

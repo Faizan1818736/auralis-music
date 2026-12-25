@@ -268,7 +268,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
                   track={track}
                   isActive={currentTrack?.id === track.id}
                   isPlaying={isPlaying}
-                  onPlay={() => playTrack(track, results)}
+                  onPlay={() => playTrack(track)}
                   onMore={() => openActionSheet(track)}
                 />
               ))}

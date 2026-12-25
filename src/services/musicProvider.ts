@@ -1,6 +1,11 @@
 import type { AppSettings, HomeSection, SearchFilter, Track } from '../types/music';
 import { fetchSaavnSongDetails, searchSaavn } from './saavnApi';
-import { isStreamUrlExpired, resolveYouTubeStream, searchYouTube } from './youtubeApi';
+import {
+  fetchYouTubeMusicRadio,
+  isStreamUrlExpired,
+  resolveYouTubeStream,
+  searchYouTube,
+} from './youtubeApi';
 
 export function toStreamProxyUrl(rawUrl: string): string {
   if (!rawUrl) return '';
@@ -537,14 +542,35 @@ export async function findAlternateProviderTrack(
 
 export async function fetchRelatedTracks(track: Track, settings: AppSettings): Promise<Track[]> {
   if (track.source === 'local') return [];
-  const primaryArtist = track.artist.split(',')[0]?.trim() || track.title;
   try {
-    const related = await searchSaavn(primaryArtist, {
-      preferredQuality: settings.preferredQuality,
-      apiOverride: settings.saavnApiOverride,
-      limit: 12,
-    });
-    return related.filter((t) => t.id !== track.id).slice(0, 8);
+    let videoId =
+      track.source === 'youtube' ? track.videoId || track.id.replace(/^yt_/, '') : '';
+
+    if (!videoId) {
+      const cleanTitle = normalizeTitleText(track.title) || track.title;
+      const primaryArtist = track.artist.split(',')[0]?.trim() || '';
+      const q = `${cleanTitle} ${primaryArtist}`.trim();
+      const ytHits = await searchYouTube(q, {
+        customInstances: settings.pipedInstances,
+        limit: 3,
+      });
+      videoId = ytHits[0]?.videoId || ytHits[0]?.id.replace(/^yt_/, '') || '';
+    }
+
+    if (!videoId) return [];
+
+    const radio = await fetchYouTubeMusicRadio(videoId, 25);
+    const curKey = `${normalizeTitleText(track.title)}::${normalizeArtistText(track.artist)}`;
+    const seenIds = new Set<string>([track.id, `yt_${videoId}`]);
+    const deduped: Track[] = [];
+    for (const r of radio) {
+      if (seenIds.has(r.id)) continue;
+      const rKey = `${normalizeTitleText(r.title)}::${normalizeArtistText(r.artist)}`;
+      if (curKey !== '::' && rKey === curKey) continue;
+      seenIds.add(r.id);
+      deduped.push(r);
+    }
+    return deduped;
   } catch {
     return [];
   }

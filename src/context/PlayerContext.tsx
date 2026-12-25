@@ -619,7 +619,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const playTrack = useCallback(
     async (track: Track, contextQueue?: Track[]) => {
-      if (contextQueue && contextQueue.length > 0) {
+      const isPlaylistQueue = Boolean(contextQueue && contextQueue.length > 0);
+      if (isPlaylistQueue && contextQueue) {
         const idx = contextQueue.findIndex((t) => t.id === track.id);
         if (idx !== -1) {
           setQueue(contextQueue);
@@ -629,19 +630,34 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           setCurrentIndex(0);
         }
       } else {
-        setQueue((prev) => {
-          const existingIdx = prev.findIndex((t) => t.id === track.id);
-          if (existingIdx !== -1) {
-            setCurrentIndex(existingIdx);
-            return prev;
-          }
-          setCurrentIndex(0);
-          return [track, ...prev];
-        });
+        // Single-track play (Search, Speed Dial, Home shelf cards):
+        // clear stale UP NEXT immediately so old search/queue items never linger
+        fetchingRelatedForRef.current = '';
+        setQueue([track]);
+        setCurrentIndex(0);
       }
 
       setCurrentTrack(track);
       recordRecentPlay(track);
+
+      // Immediately start YouTube Music WEB_REMIX RDAMVM radio fill for single-track plays
+      if (!isPlaylistQueue && track.source !== 'local') {
+        fetchingRelatedForRef.current = track.id;
+        fetchRelatedTracks(track, stateRef.current.settings)
+          .then((related) => {
+            if (related.length === 0) return;
+            // Ignore stale radio responses if the user switched to another track
+            if (stateRef.current.currentTrack?.id !== track.id) return;
+            setQueue((prev) => {
+              // Preserve current track + anything manually added via Play Next / Add to Queue
+              const existing = new Set(prev.map((t) => t.id));
+              const fresh = related.filter((r) => !existing.has(r.id));
+              return fresh.length > 0 ? [...prev, ...fresh] : prev;
+            });
+          })
+          .catch(() => {});
+      }
+
       await startStream(track, true);
     },
     [recordRecentPlay, startStream],
