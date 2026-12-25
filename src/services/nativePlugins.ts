@@ -57,6 +57,24 @@ export interface NativeAudioErrorEvent {
   message: string;
 }
 
+export interface EqualizerBand {
+  index: number;
+  centerHz: number;
+  label: string;
+  levelMb: number;
+}
+
+export interface EqualizerState {
+  supported: boolean;
+  enabled: boolean;
+  bassBoost: number;
+  preset: string;
+  minLevelMb: number;
+  maxLevelMb: number;
+  bands: EqualizerBand[];
+  presets: string[];
+}
+
 export interface NativeAudioPluginInterface {
   load(options: {
     url: string;
@@ -71,6 +89,11 @@ export interface NativeAudioPluginInterface {
   seek(options: { positionSec: number }): Promise<{ currentTime: number }>;
   setVolume(options: { volume: number }): Promise<{ volume: number }>;
   getState(): Promise<NativeAudioStateEvent>;
+  getEqualizerState(): Promise<EqualizerState>;
+  setEqualizerEnabled(options: { enabled: boolean }): Promise<EqualizerState>;
+  setBandLevel(options: { band: number; levelMb: number }): Promise<EqualizerState>;
+  setBassBoost(options: { strength: number }): Promise<EqualizerState>;
+  applyPreset(options: { name: string }): Promise<EqualizerState>;
   addListener(
     eventName: 'stateChange',
     listenerFunc: (data: NativeAudioStateEvent) => void,
@@ -86,6 +109,73 @@ export interface NativeAudioPluginInterface {
   addListener(
     eventName: 'error',
     listenerFunc: (data: NativeAudioErrorEvent) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
+export type StemModelMode = 'fast' | 'studio';
+
+export interface StemModelStatus {
+  fastReady: boolean;
+  studioReady: boolean;
+  fastBytes: number;
+  studioBytes: number;
+  cacheBytes: number;
+  totalBytes: number;
+  nativeLibReady: boolean;
+  nativeError?: string;
+}
+
+export interface StemCachedResult {
+  exists: boolean;
+  trackId?: string;
+  vocalsPath?: string;
+  musicPath?: string;
+  durationSec?: number;
+}
+
+export interface StemSplitResult {
+  trackId: string;
+  vocalsPath: string;
+  musicPath: string;
+  sampleRate: number;
+  durationSec: number;
+  mode: StemModelMode;
+}
+
+export interface StemProgressEvent {
+  trackId?: string;
+  mode?: StemModelMode;
+  percent: number;
+  stage: string;
+  bytesDownloaded?: number;
+  totalBytes?: number;
+}
+
+export interface StemSplitterPluginInterface {
+  getModelStatus(): Promise<StemModelStatus>;
+  downloadModel(options: { mode: StemModelMode }): Promise<StemModelStatus & { mode: string; downloaded: boolean }>;
+  deleteModels(options?: { clearCache?: boolean }): Promise<StemModelStatus & { deleted: boolean }>;
+  getCachedStems(options: { trackId: string }): Promise<StemCachedResult>;
+  splitTrack(options: {
+    trackId: string;
+    mode: StemModelMode;
+    filePath?: string;
+    base64Data?: string;
+    fileExt?: string;
+  }): Promise<StemSplitResult>;
+  saveStemToMusic(options: {
+    trackId: string;
+    stem: 'vocals' | 'music';
+    title: string;
+    artist: string;
+  }): Promise<LocalSaveResult>;
+  addListener(
+    eventName: 'modelProgress',
+    listenerFunc: (data: StemProgressEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'splitProgress',
+    listenerFunc: (data: StemProgressEvent) => void,
   ): Promise<PluginListenerHandle>;
 }
 
@@ -146,6 +236,7 @@ export const DisplayRefresh = registerPlugin<DisplayRefreshPluginInterface>('Dis
 export const LocalDownload = registerPlugin<LocalDownloadPluginInterface>('LocalDownload');
 export const NativeAudio = registerPlugin<NativeAudioPluginInterface>('NativeAudio');
 export const YouTubeCipher = registerPlugin<YouTubeCipherPluginInterface>('YouTubeCipher');
+export const StemSplitter = registerPlugin<StemSplitterPluginInterface>('StemSplitter');
 
 export function isPluginAvailable(name: string): boolean {
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable(name);

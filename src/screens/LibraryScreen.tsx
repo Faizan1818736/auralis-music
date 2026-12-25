@@ -31,15 +31,18 @@ import { usePlayer } from '../context/PlayerContext';
 import { useBackHandler } from '../utils/backNavigation';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { TrackRow } from '../components/TrackRow';
+import { WrappedModal } from '../components/WrappedModal';
+import { AiOrganizeModal } from '../components/AiOrganizeModal';
 
 type LibraryTab = 'collections' | 'foryou' | 'downloads' | 'local';
 type LibraryView = { type: 'root' } | { type: 'liked' } | { type: 'playlist'; id: string };
 
 interface LibraryScreenProps {
   onGoToSearch?: () => void;
+  onGoToSettings?: () => void;
 }
 
-export function LibraryScreen({ onGoToSearch }: LibraryScreenProps) {
+export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenProps) {
   const {
     likedSongs,
     playlists,
@@ -68,6 +71,8 @@ export function LibraryScreen({ onGoToSearch }: LibraryScreenProps) {
   const [newName, setNewName] = useState('');
   const [editingPlaylist, setEditingPlaylist] = useState<Playlist | null>(null);
   const [editName, setEditName] = useState('');
+  const [wrappedOpen, setWrappedOpen] = useState(false);
+  const [aiOrganizeOpen, setAiOrganizeOpen] = useState(false);
 
   // Priority 100 — Create / Rename modals
   useBackHandler(showCreateModal, 100, () => {
@@ -450,9 +455,19 @@ export function LibraryScreen({ onGoToSearch }: LibraryScreenProps) {
           </button>
 
           <section>
-            <h2 className="font-display text-[17px] font-bold text-white mb-3">
-              Playlists ({playlists.length})
-            </h2>
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h2 className="font-display text-[17px] font-bold text-white">
+                Playlists ({playlists.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => setAiOrganizeOpen(true)}
+                className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-bold ios-glass-tile text-[var(--accent-primary)] hover:text-white active:scale-95 transition-transform"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Organize with AI
+              </button>
+            </div>
 
             {playlists.length === 0 ? (
               <div className="ios-surface rounded-[26px] p-7 text-center">
@@ -545,6 +560,33 @@ export function LibraryScreen({ onGoToSearch }: LibraryScreenProps) {
       {/* TAB 2: For You / Top Played */}
       {tab === 'foryou' && (
         <div className="space-y-7">
+          <button
+            type="button"
+            onClick={() => setWrappedOpen(true)}
+            className="w-full ios-surface rounded-[24px] p-4 flex items-center justify-between gap-3 text-left active:scale-[0.985] transition-transform"
+            style={{
+              background:
+                'linear-gradient(115deg, rgba(var(--accent-rgb), 0.28) 0%, rgba(var(--accent-secondary-rgb), 0.14) 60%, rgba(255,255,255,0.03) 100%)',
+            }}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-2xl bg-white/12 flex items-center justify-center text-[var(--accent-primary)] shrink-0">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="font-display text-[16px] font-extrabold text-white leading-tight">
+                  Auralis Wrapped
+                </p>
+                <p className="text-[12px] text-white/65 truncate">
+                  Monthly & Yearly stories + shareable card
+                </p>
+              </div>
+            </div>
+            <span className="shrink-0 rounded-full bg-white/15 px-3.5 py-1.5 text-[11.5px] font-bold text-white">
+              Open
+            </span>
+          </button>
+
           {/* Made For You Smart Auto-Playlist */}
           <section className="ios-surface rounded-[26px] p-4 space-y-3.5">
             <div className="flex items-start justify-between gap-3">
@@ -924,6 +966,12 @@ export function LibraryScreen({ onGoToSearch }: LibraryScreenProps) {
           </form>
         </div>
       )}
+      <WrappedModal isOpen={wrappedOpen} onClose={() => setWrappedOpen(false)} />
+      <AiOrganizeModal
+        isOpen={aiOrganizeOpen}
+        onClose={() => setAiOrganizeOpen(false)}
+        onGoToSettings={onGoToSettings}
+      />
     </div>
   );
 }

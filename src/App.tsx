@@ -10,6 +10,7 @@ import { PlayerProvider } from './context/PlayerContext';
 import { AmbientMesh } from './components/AmbientMesh';
 import { FloatingDock } from './components/FloatingDock';
 import { ActionSheet } from './components/ActionSheet';
+import { EqualizerModal } from './components/EqualizerModal';
 import { NowPlayingSheet } from './components/NowPlayingSheet';
 import { HomeScreen } from './screens/HomeScreen';
 import { SearchScreen } from './screens/SearchScreen';
@@ -30,6 +31,7 @@ function ToastBanner() {
 
 function AuralisShell() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const { isEqOpen, closeEq } = useLibrary();
 
   // Deferred OTA ready notification
   useEffect(() => {
@@ -80,14 +82,27 @@ function AuralisShell() {
       <AmbientMesh />
 
       <main className="relative z-10 mx-auto w-full max-w-[560px] min-h-screen">
-        {activeTab === 'home' && <HomeScreen onGoToSearch={() => setActiveTab('search')} />}
-        {activeTab === 'search' && <SearchScreen />}
-        {activeTab === 'library' && <LibraryScreen onGoToSearch={() => setActiveTab('search')} />}
+        {activeTab === 'home' && (
+          <HomeScreen
+            onGoToSearch={() => setActiveTab('search')}
+            onGoToSettings={() => setActiveTab('settings')}
+          />
+        )}
+        {activeTab === 'search' && (
+          <SearchScreen onGoToSettings={() => setActiveTab('settings')} />
+        )}
+        {activeTab === 'library' && (
+          <LibraryScreen
+            onGoToSearch={() => setActiveTab('search')}
+            onGoToSettings={() => setActiveTab('settings')}
+          />
+        )}
         {activeTab === 'settings' && <SettingsScreen />}
       </main>
 
       <FloatingDock activeTab={activeTab} onSelectTab={setActiveTab} />
       <ActionSheet />
+      <EqualizerModal isOpen={isEqOpen} onClose={closeEq} />
       <NowPlayingSheet />
       <ToastBanner />
     </div>

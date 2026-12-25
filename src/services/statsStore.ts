@@ -1,16 +1,29 @@
-import type { AppSettings, Track } from '../types/music';
+import type { AppSettings, MusicSource, Track } from '../types/music';
 import { safeStorageGet, safeStorageSet } from '../utils/format';
 import { searchSaavn } from './saavnApi';
 
 const STATS_KEY = 'auralis_play_stats';
+const HISTORY_KEY = 'auralis_play_history';
 const MIX_CACHE_KEY = 'auralis_made_for_you';
 const MAX_STAT_ENTRIES = 120;
+const MAX_HISTORY_ENTRIES = 2500;
 
 export interface TrackPlayStat {
   track: Track;
   playCount: number;
   totalListenSec: number;
   lastPlayedAt: number;
+}
+
+export interface PlayHistoryEntry {
+  trackId: string;
+  title: string;
+  artist: string;
+  artwork: string;
+  durationSec: number;
+  listenedSec: number;
+  source: MusicSource;
+  timestamp: number;
 }
 
 export interface ArtistStat {
@@ -27,14 +40,67 @@ export interface MadeForYouMix {
   seedArtists: string[];
 }
 
+export type WrappedMode = 'monthly' | 'yearly';
+
+export interface WrappedPeriodOption {
+  key: string;
+  label: string;
+  year: number;
+  month?: number; // 0-11
+}
+
+export interface WrappedSummary {
+  mode: WrappedMode;
+  periodLabel: string;
+  totalPlays: number;
+  totalMinutes: number;
+  activeDays: number;
+  topTrack: {
+    trackId: string;
+    title: string;
+    artist: string;
+    artwork: string;
+    playCount: number;
+    minutes: number;
+  } | null;
+  topSongs: Array<{
+    trackId: string;
+    title: string;
+    artist: string;
+    artwork: string;
+    playCount: number;
+    minutes: number;
+  }>;
+  topArtists: Array<{
+    artist: string;
+    playCount: number;
+    minutes: number;
+    artwork: string;
+  }>;
+  peakTimeLabel: 'Morning' | 'Afternoon' | 'Evening' | 'Late Night';
+  peakTimeDesc: string;
+  sourceSplit: {
+    saavnPlays: number;
+    ytPlays: number;
+    localPlays: number;
+    saavnPct: number;
+    ytPct: number;
+  };
+  personaTitle: string;
+}
+
 type StatsMap = Record<string, TrackPlayStat>;
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
 
 function readStatsMap(): StatsMap {
   return safeStorageGet<StatsMap>(STATS_KEY, {});
 }
 
 function writeStatsMap(map: StatsMap): void {
-  // Trim oldest low-count entries if growing too large
   const entries = Object.entries(map);
   if (entries.length > MAX_STAT_ENTRIES) {
     entries.sort((a, b) => b[1].lastPlayedAt - a[1].lastPlayedAt);
@@ -48,8 +114,47 @@ function writeStatsMap(map: StatsMap): void {
   safeStorageSet(STATS_KEY, map);
 }
 
+function readPlayHistory(): PlayHistoryEntry[] {
+  const existing = safeStorageGet<PlayHistoryEntry[]>(HISTORY_KEY, []);
+  if (Array.isArray(existing) && existing.length > 0) return existing;
+
+  // Clean one-time migration from existing all-time stats if history is empty
+  const stats = readStatsMap();
+  const migrated: PlayHistoryEntry[] = [];
+  for (const st of Object.values(stats)) {
+    const count = Math.min(st.playCount || 1, 15);
+    const perPlaySec = Math.max(25, Math.round((st.totalListenSec || 30) / count));
+    for (let i = 0; i < count; i += 1) {
+      migrated.push({
+        trackId: st.track.id,
+        title: st.track.title,
+        artist: st.track.artist,
+        artwork: st.track.artworkUrl,
+        durationSec: st.track.durationSec || perPlaySec,
+        listenedSec: perPlaySec,
+        source: st.track.source || 'saavn',
+        timestamp: Math.max(0, (st.lastPlayedAt || Date.now()) - i * 3600 * 1000),
+      });
+    }
+  }
+  if (migrated.length > 0) {
+    migrated.sort((a, b) => a.timestamp - b.timestamp);
+    safeStorageSet(HISTORY_KEY, migrated);
+  }
+  return migrated;
+}
+
+function writePlayHistory(entries: PlayHistoryEntry[]): void {
+  const trimmed =
+    entries.length > MAX_HISTORY_ENTRIES
+      ? entries.slice(entries.length - MAX_HISTORY_ENTRIES)
+      : entries;
+  safeStorageSet(HISTORY_KEY, trimmed);
+}
+
 /**
  * Records a valid play once a track plays >= 25 seconds (or >= 50% for short tracks).
+ * Updates both all-time stats map AND timestamped Wrapped play history.
  */
 export function recordValidPlay(track: Track, listenedSec: number): TrackPlayStat | null {
   if (!track?.id) return null;
@@ -57,33 +162,59 @@ export function recordValidPlay(track: Track, listenedSec: number): TrackPlaySta
     track.durationSec > 0 && track.durationSec < 50 ? Math.max(8, track.durationSec * 0.5) : 25;
   if (listenedSec < minRequired) return null;
 
+  const now = Date.now();
+  const roundedSec = Math.round(listenedSec);
+
   const map = readStatsMap();
   const existing = map[track.id];
   const updated: TrackPlayStat = {
     track: {
       ...track,
-      // Avoid storing stale blob URLs
       streamUrl: track.source === 'local' ? '' : track.streamUrl,
     },
     playCount: (existing?.playCount || 0) + 1,
-    totalListenSec: (existing?.totalListenSec || 0) + Math.round(listenedSec),
-    lastPlayedAt: Date.now(),
+    totalListenSec: (existing?.totalListenSec || 0) + roundedSec,
+    lastPlayedAt: now,
   };
   map[track.id] = updated;
   writeStatsMap(map);
+
+  const history = readPlayHistory();
+  history.push({
+    trackId: track.id,
+    title: track.title,
+    artist: track.artist,
+    artwork: track.artworkUrl,
+    durationSec: track.durationSec || roundedSec,
+    listenedSec: roundedSec,
+    source: track.source || 'saavn',
+    timestamp: now,
+  });
+  writePlayHistory(history);
+
   return updated;
 }
 
 /**
- * Adds incremental listening seconds to an already-counted play.
+ * Adds incremental listening seconds to an already-counted play (and latest matching history entry).
  */
 export function addListenSeconds(trackId: string, extraSec: number): void {
   if (!trackId || extraSec <= 0) return;
+  const rounded = Math.round(extraSec);
   const map = readStatsMap();
   if (!map[trackId]) return;
-  map[trackId].totalListenSec += Math.round(extraSec);
+  map[trackId].totalListenSec += rounded;
   map[trackId].lastPlayedAt = Date.now();
   writeStatsMap(map);
+
+  const history = readPlayHistory();
+  for (let i = history.length - 1; i >= Math.max(0, history.length - 12); i -= 1) {
+    if (history[i].trackId === trackId) {
+      history[i].listenedSec += rounded;
+      writePlayHistory(history);
+      break;
+    }
+  }
 }
 
 export function getTopTracks(limit = 25): TrackPlayStat[] {
@@ -136,16 +267,194 @@ export function getFavoriteArtists(limit = 6): ArtistStat[] {
     .slice(0, limit);
 }
 
+export function getAvailableWrappedPeriods(mode: WrappedMode): WrappedPeriodOption[] {
+  const history = readPlayHistory();
+  const now = new Date();
+  const found = new Map<string, WrappedPeriodOption>();
+
+  if (mode === 'monthly') {
+    const curKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    found.set(curKey, {
+      key: curKey,
+      label: `${MONTH_NAMES[now.getMonth()]} ${now.getFullYear()}`,
+      year: now.getFullYear(),
+      month: now.getMonth(),
+    });
+    for (const h of history) {
+      const d = new Date(h.timestamp);
+      const y = d.getFullYear();
+      const m = d.getMonth();
+      const key = `${y}-${String(m + 1).padStart(2, '0')}`;
+      if (!found.has(key)) {
+        found.set(key, {
+          key,
+          label: `${MONTH_NAMES[m]} ${y}`,
+          year: y,
+          month: m,
+        });
+      }
+    }
+  } else {
+    const curYear = now.getFullYear();
+    found.set(String(curYear), { key: String(curYear), label: String(curYear), year: curYear });
+    for (const h of history) {
+      const y = new Date(h.timestamp).getFullYear();
+      const key = String(y);
+      if (!found.has(key)) {
+        found.set(key, { key, label: key, year: y });
+      }
+    }
+  }
+
+  return [...found.values()].sort((a, b) => b.key.localeCompare(a.key));
+}
+
+export function computeWrappedSummary(period: WrappedPeriodOption, mode: WrappedMode): WrappedSummary {
+  const history = readPlayHistory();
+  const filtered = history.filter((h) => {
+    const d = new Date(h.timestamp);
+    if (d.getFullYear() !== period.year) return false;
+    if (mode === 'monthly' && typeof period.month === 'number') {
+      return d.getMonth() === period.month;
+    }
+    return true;
+  });
+
+  const daySet = new Set<string>();
+  const trackMap = new Map<
+    string,
+    { trackId: string; title: string; artist: string; artwork: string; playCount: number; listenSec: number }
+  >();
+  const artistMap = new Map<
+    string,
+    { artist: string; playCount: number; listenSec: number; artwork: string }
+  >();
+
+  let totalSec = 0;
+  let saavnPlays = 0;
+  let ytPlays = 0;
+  let localPlays = 0;
+  const buckets = { Morning: 0, Afternoon: 0, Evening: 0, 'Late Night': 0 };
+
+  for (const h of filtered) {
+    const sec = Math.max(0, h.listenedSec || 0);
+    totalSec += sec;
+    const d = new Date(h.timestamp);
+    daySet.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
+
+    const hr = d.getHours();
+    if (hr >= 5 && hr < 12) buckets.Morning += 1;
+    else if (hr >= 12 && hr < 17) buckets.Afternoon += 1;
+    else if (hr >= 17 && hr < 22) buckets.Evening += 1;
+    else buckets['Late Night'] += 1;
+
+    if (h.source === 'youtube') ytPlays += 1;
+    else if (h.source === 'local') localPlays += 1;
+    else saavnPlays += 1;
+
+    const existingT = trackMap.get(h.trackId);
+    if (existingT) {
+      existingT.playCount += 1;
+      existingT.listenSec += sec;
+      if (!existingT.artwork && h.artwork) existingT.artwork = h.artwork;
+    } else {
+      trackMap.set(h.trackId, {
+        trackId: h.trackId,
+        title: h.title,
+        artist: h.artist,
+        artwork: h.artwork,
+        playCount: 1,
+        listenSec: sec,
+      });
+    }
+
+    const primaryArtist = (h.artist.split(',')[0] || h.artist).trim();
+    if (primaryArtist && primaryArtist !== 'Local Device Audio') {
+      const aKey = primaryArtist.toLowerCase();
+      const existingA = artistMap.get(aKey);
+      if (existingA) {
+        existingA.playCount += 1;
+        existingA.listenSec += sec;
+        if (!existingA.artwork && h.artwork) existingA.artwork = h.artwork;
+      } else {
+        artistMap.set(aKey, {
+          artist: primaryArtist,
+          playCount: 1,
+          listenSec: sec,
+          artwork: h.artwork,
+        });
+      }
+    }
+  }
+
+  const topSongs = [...trackMap.values()]
+    .sort((a, b) => (b.playCount !== a.playCount ? b.playCount - a.playCount : b.listenSec - a.listenSec))
+    .slice(0, 5)
+    .map((s) => ({
+      trackId: s.trackId,
+      title: s.title,
+      artist: s.artist,
+      artwork: s.artwork,
+      playCount: s.playCount,
+      minutes: Math.max(1, Math.round(s.listenSec / 60)),
+    }));
+
+  const topArtists = [...artistMap.values()]
+    .sort((a, b) => (b.playCount !== a.playCount ? b.playCount - a.playCount : b.listenSec - a.listenSec))
+    .slice(0, 5)
+    .map((a) => ({
+      artist: a.artist,
+      playCount: a.playCount,
+      minutes: Math.max(1, Math.round(a.listenSec / 60)),
+      artwork: a.artwork,
+    }));
+
+  const peakEntry = (Object.entries(buckets) as Array<[WrappedSummary['peakTimeLabel'], number]>).sort(
+    (a, b) => b[1] - a[1],
+  )[0];
+  const peakTimeLabel: WrappedSummary['peakTimeLabel'] = peakEntry?.[0] || 'Evening';
+  const peakDescMap: Record<WrappedSummary['peakTimeLabel'], string> = {
+    Morning: 'Early riser — you set the tone right after sunrise.',
+    Afternoon: 'Daytime groove — music fuels your peak hours.',
+    Evening: 'Golden hour listener — unwinding when the sun drops.',
+    'Late Night': 'Midnight audiophile — your best tracks hit after dark.',
+  };
+  const personaMap: Record<WrappedSummary['peakTimeLabel'], string> = {
+    Morning: 'Sunrise Selector',
+    Afternoon: 'Daylight Curated',
+    Evening: 'Twilight Dreamer',
+    'Late Night': 'Midnight Audiophile',
+  };
+
+  const streamTotal = Math.max(1, saavnPlays + ytPlays);
+  return {
+    mode,
+    periodLabel: period.label,
+    totalPlays: filtered.length,
+    totalMinutes: Math.round(totalSec / 60),
+    activeDays: daySet.size,
+    topTrack: topSongs[0] || null,
+    topSongs,
+    topArtists,
+    peakTimeLabel,
+    peakTimeDesc: peakDescMap[peakTimeLabel],
+    sourceSplit: {
+      saavnPlays,
+      ytPlays,
+      localPlays,
+      saavnPct: saavnPlays + ytPlays > 0 ? Math.round((saavnPlays / streamTotal) * 100) : 0,
+      ytPct: saavnPlays + ytPlays > 0 ? Math.round((ytPlays / streamTotal) * 100) : 0,
+    },
+    personaTitle: filtered.length === 0 ? 'Fresh Canvas' : personaMap[peakTimeLabel],
+  };
+}
+
 export function getCachedMadeForYou(): MadeForYouMix | null {
   const cached = safeStorageGet<MadeForYouMix | null>(MIX_CACHE_KEY, null);
   if (!cached || !Array.isArray(cached.tracks) || cached.tracks.length === 0) return null;
   return cached;
 }
 
-/**
- * Builds a 20-track "Made For You" auto-playlist blending top most-listened songs
- * with fresh recommendations fetched from JioSaavn based on the user's top 3-5 tracks.
- */
 export async function buildMadeForYouMix(
   settings: AppSettings,
   options: { forceRefresh?: boolean; fallbackTracks?: Track[] } = {},
@@ -191,7 +500,6 @@ export async function buildMadeForYouMix(
     recs.push(...options.fallbackTracks);
   }
 
-  // Blend top listened tracks + fresh recommendations interleaved up to 20 tracks
   const blended: Track[] = [];
   const seen = new Set<string>();
   const addUnique = (t: Track) => {

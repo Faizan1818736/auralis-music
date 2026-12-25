@@ -443,10 +443,76 @@
   text-shadow: 0 0 22px rgba(var(--accent-rgb), 0.48), 0 2px 10px rgba(0, 0, 0, 0.32);
 }
 
+/* 4 Layout Themes (independent from the 5 Color Themes) */
+@keyframes vinylSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vinyl-disc {
+  background:
+    radial-gradient(circle at center, #111 0%, #111 22%, #242429 22.8%, #0d0d10 24%, #1f1f24 30%, #0d0d10 31.5%, #1d1d22 39%, #0c0c0f 40.5%, #1e1e23 48%, #0d0d10 50%, #1c1c21 58%, #0b0b0e 60%, #1a1a1f 68%, #0c0c0f 70%, #16161b 82%, #0a0a0d 100%);
+  animation: vinylSpin 14s linear infinite;
+  animation-play-state: paused;
+  will-change: transform;
+}
+
+.vinyl-disc-playing {
+  animation-play-state: running;
+}
+
+/* Vinyl Studio: warm editorial cards & anchored dock bar */
+[data-layout='vinyl-studio'] .ios-surface,
+[data-layout='vinyl-studio'] .ios-glass-tile {
+  background: linear-gradient(160deg, rgba(255, 244, 224, 0.065), rgba(20, 17, 15, 0.72));
+  border-color: rgba(255, 232, 198, 0.14);
+}
+
+[data-layout='vinyl-studio'] .dock-nav-bar {
+  max-width: 100%;
+  border-radius: 20px 20px 0 0;
+  border-bottom: none;
+}
+
+/* Poster Luxe: bold hero surfaces & cinema polish */
+[data-layout='poster-luxe'] .ios-surface,
+[data-layout='poster-luxe'] .ios-glass-tile {
+  border-radius: 28px;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+/* Minimal Zen: high-contrast OLED ultra-clean cards (zero blur for max smoothness) */
+[data-layout='minimal-zen'] {
+  --bg-base: #000000;
+  --glass-blur: none;
+  --glass-bg: rgba(8, 8, 10, 0.96);
+  --glass-bg-strong: rgba(5, 5, 7, 0.98);
+  --orb-opacity: 0.14;
+}
+
+[data-layout='minimal-zen'] .ios-surface,
+[data-layout='minimal-zen'] .ios-glass-tile {
+  background: #0a0a0d;
+  border-color: rgba(255, 255, 255, 0.13);
+  box-shadow: none;
+}
+
+[data-layout='minimal-zen'] .ios-glass,
+[data-layout='minimal-zen'] .ios-glass-strong {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
   .ambient-orb,
-  .eq-bar {
+  .eq-bar,
+  .vinyl-disc {
     animation: none;
   }
 }

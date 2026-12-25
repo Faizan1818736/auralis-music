@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock, Disc3, Loader2, Search, X } from 'lucide-react';
+import { Clock, Disc3, Loader2, Search, Sparkles, X } from 'lucide-react';
 import type { SearchFilter, Track } from '../types/music';
 import { unifiedSearch } from '../services/musicProvider';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useBackHandler } from '../utils/backNavigation';
 import { TrackRow } from '../components/TrackRow';
+import { AiDjModal } from '../components/AiDjModal';
 
 const FILTER_OPTIONS: { id: SearchFilter; label: string }[] = [
   { id: 'all', label: 'All (Smart Mix)' },
@@ -22,7 +23,11 @@ const DISCOVER_MOODS = [
   { label: 'Workout Drive', query: 'Phonk workout high energy', tint: 'from-red-500/35 to-rose-500/20' },
 ];
 
-export function SearchScreen() {
+interface SearchScreenProps {
+  onGoToSettings?: () => void;
+}
+
+export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
   const {
     settings,
     recentSearches,
@@ -41,6 +46,7 @@ export function SearchScreen() {
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [aiDjOpen, setAiDjOpen] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const searchSeqRef = useRef(0);
@@ -138,7 +144,7 @@ export function SearchScreen() {
           ) : null}
         </div>
 
-        {/* Filter Pills: All (Smart Mix) | JioSaavn 320k | YouTube */}
+        {/* Filter Pills: All (Smart Mix) | JioSaavn 320k | YouTube + Ask AI DJ */}
         <div className="flex items-center gap-2 mt-3 overflow-x-auto no-scrollbar">
           {FILTER_OPTIONS.map((opt) => {
             const active = filter === opt.id;
@@ -157,6 +163,14 @@ export function SearchScreen() {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setAiDjOpen(true)}
+            className="shrink-0 inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-[12.5px] font-bold ios-glass-tile text-[var(--accent-primary)] hover:text-white active:scale-95 transition-transform"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            AI DJ
+          </button>
         </div>
       </div>
 
@@ -283,6 +297,12 @@ export function SearchScreen() {
           ) : null}
         </section>
       )}
+
+      <AiDjModal
+        isOpen={aiDjOpen}
+        onClose={() => setAiDjOpen(false)}
+        onGoToSettings={onGoToSettings}
+      />
     </div>
   );
 }

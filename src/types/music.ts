@@ -11,6 +11,8 @@ export type ThemeId =
   | 'vinyl-gold'
   | 'amethyst-mist';
 
+export type LayoutThemeId = 'liquid-glass' | 'vinyl-studio' | 'poster-luxe' | 'minimal-zen';
+
 export type GlassMode = 'crystal' | 'frosted' | 'oled-solid';
 
 export type RepeatMode = 'off' | 'all' | 'one';

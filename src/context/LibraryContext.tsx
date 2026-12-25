@@ -90,6 +90,10 @@ interface LibraryContextValue {
   playlistPickerTrack: Track | null;
   openPlaylistPicker: (track: Track) => void;
   closePlaylistPicker: () => void;
+  // Equalizer modal
+  isEqOpen: boolean;
+  openEq: () => void;
+  closeEq: () => void;
 }
 
 const LibraryContext = createContext<LibraryContextValue | null>(null);
@@ -132,6 +136,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState<string | null>(null);
   const [actionSheetTrack, setActionSheetTrack] = useState<Track | null>(null);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
+  const [isEqOpen, setIsEqOpen] = useState(false);
 
   useEffect(() => safeStorageSet(LIKED_KEY, likedSongs), [likedSongs]);
   useEffect(() => safeStorageSet(PLAYLISTS_KEY, playlists), [playlists]);
@@ -522,6 +527,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const closeActionSheet = useCallback(() => setActionSheetTrack(null), []);
   const openPlaylistPicker = useCallback((track: Track) => setPlaylistPickerTrack(track), []);
   const closePlaylistPicker = useCallback(() => setPlaylistPickerTrack(null), []);
+  const openEq = useCallback(() => setIsEqOpen(true), []);
+  const closeEq = useCallback(() => setIsEqOpen(false), []);
 
   const value = useMemo(
     () => ({
@@ -566,6 +573,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       playlistPickerTrack,
       openPlaylistPicker,
       closePlaylistPicker,
+      isEqOpen,
+      openEq,
+      closeEq,
     }),
     [
       likedSongs,
@@ -609,6 +619,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       playlistPickerTrack,
       openPlaylistPicker,
       closePlaylistPicker,
+      isEqOpen,
+      openEq,
+      closeEq,
     ],
   );
 

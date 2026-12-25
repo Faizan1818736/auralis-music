@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { ExtractedPalette, GlassMode, ThemeId } from '../types/music';
+import type { ExtractedPalette, GlassMode, LayoutThemeId, ThemeId } from '../types/music';
 import { DEFAULT_ADAPTIVE_PALETTE, deterministicPalette, extractPaletteFromImage } from '../utils/colorExtractor';
 
 export interface ThemeDefinition {
@@ -11,6 +11,19 @@ export interface ThemeDefinition {
   secondaryHex: string;
   glowHex: string;
 }
+
+export interface LayoutDefinition {
+  id: LayoutThemeId;
+  name: string;
+  tagline: string;
+}
+
+export const LAYOUT_OPTIONS: LayoutDefinition[] = [
+  { id: 'liquid-glass', name: 'Liquid Glass', tagline: 'Floating dock & ambient glow' },
+  { id: 'vinyl-studio', name: 'Vinyl Studio', tagline: 'Spinning disc & editorial cards' },
+  { id: 'poster-luxe', name: 'Poster Luxe', tagline: 'Full-bleed hero artwork' },
+  { id: 'minimal-zen', name: 'Minimal Zen', tagline: 'OLED clean & oversized controls' },
+];
 
 export const THEME_OPTIONS: ThemeDefinition[] = [
   {
@@ -62,10 +75,13 @@ export const THEME_OPTIONS: ThemeDefinition[] = [
 
 const THEME_STORAGE_KEY = 'auralis_theme';
 const GLASS_STORAGE_KEY = 'auralis_glass';
+const LAYOUT_STORAGE_KEY = 'auralis_layout_theme';
 
 interface ThemeContextValue {
   theme: ThemeId;
   setTheme: (theme: ThemeId) => void;
+  layoutTheme: LayoutThemeId;
+  setLayoutTheme: (layout: LayoutThemeId) => void;
   glassMode: GlassMode;
   setGlassMode: (mode: GlassMode) => void;
   adaptivePalette: ExtractedPalette;
@@ -82,6 +98,16 @@ function readInitialTheme(): ThemeId {
     // ignore
   }
   return 'adaptive';
+}
+
+function readInitialLayout(): LayoutThemeId {
+  try {
+    const saved = localStorage.getItem(LAYOUT_STORAGE_KEY) as LayoutThemeId | null;
+    if (saved && LAYOUT_OPTIONS.some((l) => l.id === saved)) return saved;
+  } catch {
+    // ignore
+  }
+  return 'liquid-glass';
 }
 
 function readInitialGlass(): GlassMode {
@@ -106,6 +132,7 @@ function applyAdaptiveVars(palette: ExtractedPalette) {
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemeId>(readInitialTheme);
+  const [layoutTheme, setLayoutThemeState] = useState<LayoutThemeId>(readInitialLayout);
   const [glassMode, setGlassModeState] = useState<GlassMode>(readInitialGlass);
   const [adaptivePalette, setAdaptivePalette] = useState<ExtractedPalette>(DEFAULT_ADAPTIVE_PALETTE);
 
@@ -113,6 +140,15 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setThemeState(next);
     try {
       localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setLayoutTheme = useCallback((next: LayoutThemeId) => {
+    setLayoutThemeState(next);
+    try {
+      localStorage.setItem(LAYOUT_STORAGE_KEY, next);
     } catch {
       // ignore
     }
@@ -136,6 +172,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [theme]);
 
   useEffect(() => {
+    document.documentElement.setAttribute('data-layout', layoutTheme);
+  }, [layoutTheme]);
+
+  useEffect(() => {
     document.documentElement.setAttribute('data-glass', glassMode);
   }, [glassMode]);
 
@@ -148,7 +188,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setAdaptivePalette(DEFAULT_ADAPTIVE_PALETTE);
       return;
     }
-    // Immediate subtle fallback so transition starts without delay
     if (seed) {
       setAdaptivePalette((prev) => prev);
     }
@@ -161,12 +200,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     () => ({
       theme,
       setTheme,
+      layoutTheme,
+      setLayoutTheme,
       glassMode,
       setGlassMode,
       adaptivePalette,
       updateAdaptiveFromArtwork,
     }),
-    [theme, setTheme, glassMode, setGlassMode, adaptivePalette, updateAdaptiveFromArtwork],
+    [theme, setTheme, layoutTheme, setLayoutTheme, glassMode, setGlassMode, adaptivePalette, updateAdaptiveFromArtwork],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

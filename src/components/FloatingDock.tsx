@@ -127,7 +127,7 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
       {/* Floating Rounded iOS Glass Bottom Nav Pill */}
       <nav
         aria-label="Primary navigation"
-        className="pointer-events-auto w-full max-w-[440px] ios-glass rounded-[28px] p-1.5 flex items-center justify-between"
+        className="dock-nav-bar pointer-events-auto w-full max-w-[440px] ios-glass rounded-[28px] p-1.5 flex items-center justify-between"
       >
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;

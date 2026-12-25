@@ -15,9 +15,11 @@ import {
   RefreshCw,
   Repeat,
   Repeat1,
+  Scissors,
   Shuffle,
   SkipBack,
   SkipForward,
+  Sparkles,
   Trash2,
   Volume2,
   X,
@@ -25,14 +27,21 @@ import {
 import type { LyricsData, LyricsSourceId } from '../types/music';
 import { LYRICS_PROVIDER_ORDER, fetchSyncedLyrics } from '../services/lyricsApi';
 import { getOfflineBlobRecord } from '../services/downloadStore';
+import {
+  explainAndTranslateLyrics,
+  getCachedLyricsInsight,
+  hasGeminiKey,
+  type LyricsInsight,
+} from '../services/geminiApi';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
 import { useBackHandler } from '../utils/backNavigation';
 import { formatTime } from '../utils/format';
 import { TrackArtwork } from './TrackArtwork';
+import { StemMixerPanel } from './StemMixerPanel';
 
-type SheetMode = 'artwork' | 'lyrics' | 'queue';
+type SheetMode = 'artwork' | 'lyrics' | 'queue' | 'stems';
 
 export function NowPlayingSheet() {
   const {
@@ -73,12 +82,14 @@ export function NowPlayingSheet() {
     openActionSheet,
     showToast,
   } = useLibrary();
-  const { adaptivePalette } = useTheme();
+  const { adaptivePalette, layoutTheme } = useTheme();
 
   const [mode, setMode] = useState<SheetMode>('artwork');
   const [lyrics, setLyrics] = useState<LyricsData | null>(null);
   const [loadingLyrics, setLoadingLyrics] = useState(false);
   const [skippedSources, setSkippedSources] = useState<LyricsSourceId[]>([]);
+  const [lyricsInsight, setLyricsInsight] = useState<LyricsInsight | null>(null);
+  const [loadingInsight, setLoadingInsight] = useState(false);
 
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubValue, setScrubValue] = useState(0);
@@ -168,6 +179,7 @@ export function NowPlayingSheet() {
     if (!currentTrack || !isNowPlayingOpen) return;
     let cancelled = false;
     setSkippedSources([]);
+    setLyricsInsight(getCachedLyricsInsight(currentTrack.id));
     setLoadingLyrics(true);
 
     (async () => {
@@ -192,6 +204,30 @@ export function NowPlayingSheet() {
       cancelled = true;
     };
   }, [currentTrack?.id, isNowPlayingOpen]);
+
+  const handleExplainLyrics = async () => {
+    if (!currentTrack || !lyrics) return;
+    if (!hasGeminiKey()) {
+      showToast('Add your Gemini API key in Settings → Gemini AI');
+      return;
+    }
+    const text = lyrics.synced
+      ? lyrics.lines.map((l) => l.text).join('\n')
+      : lyrics.plainText || '';
+    if (!text.trim()) {
+      showToast('No lyrics text to explain yet');
+      return;
+    }
+    setLoadingInsight(true);
+    try {
+      const insight = await explainAndTranslateLyrics(currentTrack, text, 'English');
+      setLyricsInsight(insight);
+    } catch (err) {
+      showToast(`AI Explain failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLoadingInsight(false);
+    }
+  };
 
   const handleTryNextLyricsSource = async () => {
     if (!currentTrack || currentTrack.source === 'local') return;
@@ -417,37 +453,59 @@ export function NowPlayingSheet() {
       aria-modal="true"
       aria-label="Now Playing"
     >
-      {/* Static Cover-Tinted Ambient Glow (GPU-cheap radial gradients, zero runtime blur filters) */}
+      {/* Static Cover-Tinted Ambient Glow / Poster Luxe Full-Bleed Backdrop */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
-        <div
-          className="ambient-orb"
-          style={{
-            width: '82vmax',
-            height: '82vmax',
-            top: '-26vmax',
-            left: '-22vmax',
-            opacity: 0.65,
-            background: `radial-gradient(circle, rgba(${adaptivePalette.primaryRgb}, 0.64) 0%, rgba(${adaptivePalette.primaryRgb}, 0.14) 44%, transparent 72%)`,
-          }}
-        />
-        <div
-          className="ambient-orb"
-          style={{
-            width: '74vmax',
-            height: '74vmax',
-            bottom: '-24vmax',
-            right: '-18vmax',
-            opacity: 0.54,
-            background: `radial-gradient(circle, rgba(${adaptivePalette.secondaryRgb}, 0.55) 0%, rgba(${adaptivePalette.secondaryRgb}, 0.12) 44%, transparent 72%)`,
-          }}
-        />
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              'linear-gradient(180deg, rgba(6,7,11,0.36) 0%, rgba(6,7,11,0.64) 55%, rgba(6,7,11,0.92) 100%)',
-          }}
-        />
+        {layoutTheme === 'poster-luxe' ? (
+          <>
+            <img
+              src={currentTrack.artworkUrl}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover scale-105 opacity-75"
+            />
+            <div
+              className="absolute inset-0"
+              style={{
+                background:
+                  'linear-gradient(180deg, rgba(6,7,11,0.58) 0%, rgba(6,7,11,0.22) 34%, rgba(6,7,11,0.78) 68%, rgba(6,7,11,0.97) 100%)',
+              }}
+            />
+          </>
+        ) : layoutTheme === 'minimal-zen' ? (
+          <div className="absolute inset-0 bg-[#000000]" />
+        ) : (
+          <>
+            <div
+              className="ambient-orb"
+              style={{
+                width: '82vmax',
+                height: '82vmax',
+                top: '-26vmax',
+                left: '-22vmax',
+                opacity: 0.65,
+                background: `radial-gradient(circle, rgba(${adaptivePalette.primaryRgb}, 0.64) 0%, rgba(${adaptivePalette.primaryRgb}, 0.14) 44%, transparent 72%)`,
+              }}
+            />
+            <div
+              className="ambient-orb"
+              style={{
+                width: '74vmax',
+                height: '74vmax',
+                bottom: '-24vmax',
+                right: '-18vmax',
+                opacity: 0.54,
+                background: `radial-gradient(circle, rgba(${adaptivePalette.secondaryRgb}, 0.55) 0%, rgba(${adaptivePalette.secondaryRgb}, 0.12) 44%, transparent 72%)`,
+              }}
+            />
+            <div
+              className="absolute inset-0"
+              style={{
+                background:
+                  'linear-gradient(180deg, rgba(6,7,11,0.36) 0%, rgba(6,7,11,0.64) 55%, rgba(6,7,11,0.92) 100%)',
+              }}
+            />
+          </>
+        )}
       </div>
 
       {/* Floating Error Pill (top-14, z-50, never overlaps title/controls) */}
@@ -538,24 +596,61 @@ export function NowPlayingSheet() {
               onTouchEnd={handleArtworkTouchEnd}
               onClick={handleArtworkClick}
             >
-              <div
-                className="w-[min(72vw,34vh,290px)] aspect-square shrink-0 transition-transform duration-300"
-                style={{
-                  transform: isPlaying ? 'scale(1)' : 'scale(0.88)',
-                  transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
-                  boxShadow: isPlaying
-                    ? `0 22px 50px -10px rgba(${adaptivePalette.primaryRgb}, 0.48), 0 16px 36px rgba(0, 0, 0, 0.65)`
-                    : '0 14px 30px rgba(0, 0, 0, 0.5)',
-                  borderRadius: '26px',
-                }}
-              >
-                <TrackArtwork
-                  src={currentTrack.artworkUrl}
-                  fallbackSrc={currentTrack.originalArtworkUrl}
-                  alt={currentTrack.title}
-                  className="w-full h-full rounded-[26px] border border-white/15"
-                />
-              </div>
+              {layoutTheme === 'vinyl-studio' ? (
+                <div className="relative flex items-center justify-center w-[min(74vw,35vh,296px)] aspect-square shrink-0">
+                  {/* Subtle tonearm accent */}
+                  <div
+                    className="pointer-events-none absolute -top-2 right-3 w-2 h-24 rounded-full bg-gradient-to-b from-amber-200/80 to-white/30 origin-top shadow-lg z-20 transition-transform duration-500"
+                    style={{ transform: isPlaying ? 'rotate(24deg)' : 'rotate(6deg)' }}
+                  />
+                  {/* Spinning grooved vinyl disc */}
+                  <div
+                    className={`vinyl-disc ${isPlaying ? 'vinyl-disc-playing' : ''} relative w-full h-full rounded-full border border-white/15 shadow-2xl flex items-center justify-center`}
+                  >
+                    <div className="w-[46%] h-[46%] rounded-full overflow-hidden border-[3px] border-black/80 shadow-inner">
+                      <TrackArtwork
+                        src={currentTrack.artworkUrl}
+                        fallbackSrc={currentTrack.originalArtworkUrl}
+                        alt={currentTrack.title}
+                        className="w-full h-full rounded-full"
+                      />
+                    </div>
+                    <div className="pointer-events-none absolute w-4 h-4 rounded-full bg-[#09090b] border border-white/30" />
+                  </div>
+                </div>
+              ) : layoutTheme === 'poster-luxe' ? (
+                <div className="w-full h-full flex items-end justify-center pb-2">
+                  <span className="rounded-full bg-black/45 border border-white/15 px-3 py-1 text-[10.5px] font-semibold text-white/75 tracking-wide">
+                    Double-tap left / right to seek ±10s
+                  </span>
+                </div>
+              ) : (
+                <div
+                  className={`${
+                    layoutTheme === 'minimal-zen'
+                      ? 'w-[min(58vw,28vh,228px)]'
+                      : 'w-[min(72vw,34vh,290px)]'
+                  } aspect-square shrink-0 transition-transform duration-300`}
+                  style={{
+                    transform: isPlaying ? 'scale(1)' : 'scale(0.88)',
+                    transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                    boxShadow:
+                      layoutTheme === 'minimal-zen'
+                        ? 'none'
+                        : isPlaying
+                          ? `0 22px 50px -10px rgba(${adaptivePalette.primaryRgb}, 0.48), 0 16px 36px rgba(0, 0, 0, 0.65)`
+                          : '0 14px 30px rgba(0, 0, 0, 0.5)',
+                    borderRadius: '26px',
+                  }}
+                >
+                  <TrackArtwork
+                    src={currentTrack.artworkUrl}
+                    fallbackSrc={currentTrack.originalArtworkUrl}
+                    alt={currentTrack.title}
+                    className="w-full h-full rounded-[26px] border border-white/15"
+                  />
+                </div>
+              )}
 
               {/* YouTube-style Double-Tap ±10s Dark-Glass Ripple & Pill */}
               {seekOverlay && (
@@ -587,23 +682,65 @@ export function NowPlayingSheet() {
 
           {mode === 'lyrics' && (
             <div className="flex flex-col h-full min-h-0">
-              {/* Lyrics Source Badge + Try Next Source Button */}
-              <div className="shrink-0 flex items-center justify-between gap-2 pb-2">
+              {/* Lyrics Source Badge + Explain & Try Next Source Buttons */}
+              <div className="shrink-0 flex items-center justify-between gap-2 pb-2 flex-wrap">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/15 px-2.5 py-1 text-[11px] font-semibold text-white/85">
                   {lyrics?.sourceLabel || (loadingLyrics ? 'Searching 5 sources…' : 'Lyrics')}
                 </span>
-                {currentTrack.source !== 'local' && (
-                  <button
-                    type="button"
-                    disabled={loadingLyrics}
-                    onClick={handleTryNextLyricsSource}
-                    className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/18 px-3 py-1 text-[11px] font-semibold text-white/90 active:scale-95 transition-transform transition-colors disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${loadingLyrics ? 'animate-spin' : ''}`} />
-                    Try Next Source
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {(lyrics?.synced || lyrics?.plainText) && (
+                    <button
+                      type="button"
+                      disabled={loadingInsight}
+                      onClick={handleExplainLyrics}
+                      className="inline-flex items-center gap-1 rounded-full bg-[rgba(var(--accent-rgb),0.18)] border border-[var(--accent-primary)]/35 hover:bg-[rgba(var(--accent-rgb),0.28)] px-2.5 py-1 text-[11px] font-semibold text-white active:scale-95 transition-transform disabled:opacity-50"
+                    >
+                      {loadingInsight ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3 h-3 text-[var(--accent-primary)]" />
+                      )}
+                      {lyricsInsight ? 'Insight' : 'Explain'}
+                    </button>
+                  )}
+                  {currentTrack.source !== 'local' && (
+                    <button
+                      type="button"
+                      disabled={loadingLyrics}
+                      onClick={handleTryNextLyricsSource}
+                      className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/18 px-3 py-1 text-[11px] font-semibold text-white/90 active:scale-95 transition-transform transition-colors disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingLyrics ? 'animate-spin' : ''}`} />
+                      Try Next Source
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {lyricsInsight && (
+                <div className="shrink-0 mb-2 rounded-2xl bg-white/[0.07] border border-white/12 p-3 text-[12px] space-y-1.5 max-h-36 overflow-y-auto no-scrollbar">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[var(--accent-primary)] flex items-center gap-1 text-[11px] uppercase tracking-wide">
+                      <Sparkles className="w-3 h-3" />
+                      Poetic Meaning & Translation
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLyricsInsight(null)}
+                      aria-label="Hide AI insight"
+                      className="text-white/50 hover:text-white"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-white/88 leading-relaxed">{lyricsInsight.meaning}</p>
+                  {lyricsInsight.translation && (
+                    <p className="text-white/65 whitespace-pre-line border-t border-white/10 pt-1.5 text-[11.5px]">
+                      {lyricsInsight.translation}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Zero backdrop-filter scrollable lyrics view */}
               <div
@@ -785,6 +922,8 @@ export function NowPlayingSheet() {
               </div>
             </div>
           )}
+
+          {mode === 'stems' && <StemMixerPanel track={currentTrack} />}
         </div>
 
         {/* Bottom Controls */}
@@ -884,26 +1023,36 @@ export function NowPlayingSheet() {
               type="button"
               onClick={playPrevTrack}
               aria-label="Previous track"
-              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors"
+              className={`${
+                layoutTheme === 'minimal-zen' ? 'p-4' : 'p-3'
+              } rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors`}
             >
-              <SkipBack className="w-7 h-7" fill="currentColor" />
+              <SkipBack className={layoutTheme === 'minimal-zen' ? 'w-9 h-9' : 'w-7 h-7'} fill="currentColor" />
             </button>
 
             <button
               type="button"
               onClick={togglePlayPause}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className="w-[70px] h-[70px] rounded-full flex items-center justify-center bg-white text-[#07090d] shadow-2xl active:scale-92 transition-transform"
+              className={`${
+                layoutTheme === 'minimal-zen' ? 'w-[86px] h-[86px]' : 'w-[70px] h-[70px]'
+              } rounded-full flex items-center justify-center bg-white text-[#07090d] shadow-2xl active:scale-92 transition-transform`}
               style={{
-                boxShadow: `0 10px 28px rgba(${adaptivePalette.primaryRgb}, 0.36)`,
+                boxShadow:
+                  layoutTheme === 'minimal-zen'
+                    ? 'none'
+                    : `0 10px 28px rgba(${adaptivePalette.primaryRgb}, 0.36)`,
               }}
             >
               {isLoadingAudio ? (
-                <Loader2 className="w-7 h-7 animate-spin" />
+                <Loader2 className={layoutTheme === 'minimal-zen' ? 'w-9 h-9 animate-spin' : 'w-7 h-7 animate-spin'} />
               ) : isPlaying ? (
-                <Pause className="w-7 h-7" fill="currentColor" />
+                <Pause className={layoutTheme === 'minimal-zen' ? 'w-9 h-9' : 'w-7 h-7'} fill="currentColor" />
               ) : (
-                <Play className="w-7 h-7 translate-x-[2px]" fill="currentColor" />
+                <Play
+                  className={layoutTheme === 'minimal-zen' ? 'w-9 h-9 translate-x-[2px]' : 'w-7 h-7 translate-x-[2px]'}
+                  fill="currentColor"
+                />
               )}
             </button>
 
@@ -911,9 +1060,11 @@ export function NowPlayingSheet() {
               type="button"
               onClick={playNextTrack}
               aria-label="Next track"
-              className="p-3 rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors"
+              className={`${
+                layoutTheme === 'minimal-zen' ? 'p-4' : 'p-3'
+              } rounded-full text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors`}
             >
-              <SkipForward className="w-7 h-7" fill="currentColor" />
+              <SkipForward className={layoutTheme === 'minimal-zen' ? 'w-9 h-9' : 'w-7 h-7'} fill="currentColor" />
             </button>
 
             <button
@@ -956,11 +1107,11 @@ export function NowPlayingSheet() {
             </div>
           </div>
 
-          <div className="flex items-center justify-center gap-3.5 pt-0.5">
+          <div className="flex items-center justify-center gap-2.5 pt-0.5">
             <button
               type="button"
               onClick={() => setMode((m) => (m === 'lyrics' ? 'artwork' : 'lyrics'))}
-              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[12.5px] font-semibold transition-colors transition-transform active:scale-95 ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold transition-colors transition-transform active:scale-95 ${
                 mode === 'lyrics'
                   ? 'bg-white text-[#08090d] shadow-md'
                   : 'bg-white/10 text-white/75 hover:bg-white/16'
@@ -972,8 +1123,21 @@ export function NowPlayingSheet() {
 
             <button
               type="button"
+              onClick={() => setMode((m) => (m === 'stems' ? 'artwork' : 'stems'))}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold transition-colors transition-transform active:scale-95 ${
+                mode === 'stems'
+                  ? 'bg-white text-[#08090d] shadow-md'
+                  : 'bg-white/10 text-white/75 hover:bg-white/16'
+              }`}
+            >
+              <Scissors className="w-4 h-4" />
+              Stems
+            </button>
+
+            <button
+              type="button"
               onClick={() => setMode((m) => (m === 'queue' ? 'artwork' : 'queue'))}
-              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[12.5px] font-semibold transition-colors transition-transform active:scale-95 ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold transition-colors transition-transform active:scale-95 ${
                 mode === 'queue'
                   ? 'bg-white text-[#08090d] shadow-md'
                   : 'bg-white/10 text-white/75 hover:bg-white/16'

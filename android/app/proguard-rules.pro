@@ -32,6 +32,19 @@
 # Custom Capacitor native plugins
 -keep class com.auralis.music.YouTubeCipherPlugin { *; }
 -keep class com.auralis.music.NativeAudioPlugin { *; }
+-keep class com.auralis.music.StemSplitterPlugin { *; }
+-keep class com.auralis.music.SherpaOnnxLib** { *; }
+
+# Android audio FX (Equalizer & BassBoost)
+-keep class android.media.audiofx.** { *; }
+
+# JNA / sherpa-onnx native C API bindings
+-keep class com.sun.jna.** { *; }
+-keepclassmembers class * extends com.sun.jna.Structure { *; }
+-keepclassmembers class * implements com.sun.jna.Callback { *; }
+-dontwarn com.sun.jna.**
+-dontwarn java.awt.**
+-dontwarn org.apache.commons.compress.**
 
 # Suppress harmless warnings from optional/platform classes
 -dontwarn timber.log.**

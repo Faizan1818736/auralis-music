@@ -1,6 +1,10 @@
 package com.auralis.music;
 
 import android.app.Activity;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.media.audiofx.BassBoost;
+import android.media.audiofx.Equalizer;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,6 +22,7 @@ import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -34,12 +39,32 @@ public class NativeAudioPlugin extends Plugin {
     private static final long PROGRESS_INTERVAL_MS = 250L;
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 20000;
+    private static final String EQ_PREFS_NAME = "auralis_eq_prefs";
+
+    private static final String[] PRESET_NAMES = new String[] {
+        "Flat",
+        "Bass Boost",
+        "Vocal",
+        "Rock",
+        "Pop",
+        "Electronic",
+        "Car Audio",
+    };
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ExoPlayer player;
     private String currentUrl = "";
     private float currentVolume = 1.0f;
     private boolean isTickerRunning = false;
+
+    // Android built-in Equalizer & BassBoost attached to ExoPlayer's audioSessionId
+    private Equalizer equalizer;
+    private BassBoost bassBoost;
+    private int attachedAudioSessionId = C.AUDIO_SESSION_ID_UNSET;
+    private boolean eqEnabled = false;
+    private int bassBoostStrength = 0;
+    private String eqPreset = "Flat";
+    private short[] savedBandLevels = new short[0];
 
     private final Runnable progressTicker = new Runnable() {
         @Override
@@ -52,6 +77,239 @@ public class NativeAudioPlugin extends Plugin {
             }
         }
     };
+
+    @Override
+    public void load() {
+        super.load();
+        loadSavedEqPrefs();
+    }
+
+    private void loadSavedEqPrefs() {
+        try {
+            SharedPreferences prefs = getContext().getSharedPreferences(EQ_PREFS_NAME, Context.MODE_PRIVATE);
+            eqEnabled = prefs.getBoolean("enabled", false);
+            bassBoostStrength = Math.max(0, Math.min(1000, prefs.getInt("bassBoost", 0)));
+            eqPreset = prefs.getString("preset", "Flat");
+            String csv = prefs.getString("bandLevels", "");
+            if (csv != null && !csv.isEmpty()) {
+                String[] parts = csv.split(",");
+                short[] levels = new short[parts.length];
+                for (int i = 0; i < parts.length; i++) {
+                    try {
+                        levels[i] = Short.parseShort(parts[i].trim());
+                    } catch (NumberFormatException ignored) {
+                        levels[i] = 0;
+                    }
+                }
+                savedBandLevels = levels;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void persistEqPrefs() {
+        try {
+            SharedPreferences prefs = getContext().getSharedPreferences(EQ_PREFS_NAME, Context.MODE_PRIVATE);
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < savedBandLevels.length; i++) {
+                if (i > 0) sb.append(',');
+                sb.append(savedBandLevels[i]);
+            }
+            prefs.edit()
+                .putBoolean("enabled", eqEnabled)
+                .putInt("bassBoost", bassBoostStrength)
+                .putString("preset", eqPreset)
+                .putString("bandLevels", sb.toString())
+                .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseAudioEffects() {
+        if (equalizer != null) {
+            try {
+                equalizer.release();
+            } catch (Exception ignored) {
+            }
+            equalizer = null;
+        }
+        if (bassBoost != null) {
+            try {
+                bassBoost.release();
+            } catch (Exception ignored) {
+            }
+            bassBoost = null;
+        }
+        attachedAudioSessionId = C.AUDIO_SESSION_ID_UNSET;
+    }
+
+    private void attachAudioEffectsIfNeeded(int sessionId) {
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) {
+            return;
+        }
+        if (sessionId == attachedAudioSessionId && equalizer != null) {
+            return;
+        }
+        releaseAudioEffects();
+        attachedAudioSessionId = sessionId;
+
+        try {
+            equalizer = new Equalizer(0, sessionId);
+            short numBands = equalizer.getNumberOfBands();
+            if (savedBandLevels.length != numBands) {
+                savedBandLevels = getPresetLevelsForBands(eqPreset, equalizer);
+            }
+            for (short b = 0; b < numBands; b++) {
+                short clamped = clampBandLevel(equalizer, savedBandLevels[b]);
+                savedBandLevels[b] = clamped;
+                equalizer.setBandLevel(b, clamped);
+            }
+            equalizer.setEnabled(eqEnabled);
+        } catch (Exception ignored) {
+            equalizer = null;
+        }
+
+        try {
+            bassBoost = new BassBoost(0, sessionId);
+            if (bassBoost.getStrengthSupported()) {
+                bassBoost.setStrength((short) Math.max(0, Math.min(1000, bassBoostStrength)));
+            }
+            bassBoost.setEnabled(eqEnabled && bassBoostStrength > 0);
+        } catch (Exception ignored) {
+            bassBoost = null;
+        }
+    }
+
+    private short clampBandLevel(Equalizer eq, int levelMb) {
+        short[] range = eq.getBandLevelRange();
+        int min = range[0];
+        int max = range[1];
+        return (short) Math.max(min, Math.min(max, levelMb));
+    }
+
+    private short[] getPresetLevelsForBands(String presetName, Equalizer eq) {
+        short numBands = eq.getNumberOfBands();
+        short[] result = new short[numBands];
+        // Normalized 5-band target curves (in millibels: 100 mB = 1 dB)
+        int[] curve;
+        switch (presetName != null ? presetName : "Flat") {
+            case "Bass Boost":
+                curve = new int[] { 700, 500, 100, -100, 0 };
+                break;
+            case "Vocal":
+                curve = new int[] { -200, 0, 450, 500, 150 };
+                break;
+            case "Rock":
+                curve = new int[] { 550, 300, -150, 350, 550 };
+                break;
+            case "Pop":
+                curve = new int[] { 200, 450, 300, 100, 350 };
+                break;
+            case "Electronic":
+                curve = new int[] { 650, 350, -100, 400, 600 };
+                break;
+            case "Car Audio":
+                curve = new int[] { 750, 450, -50, 300, 450 };
+                break;
+            default:
+                curve = new int[] { 0, 0, 0, 0, 0 };
+                break;
+        }
+
+        for (short i = 0; i < numBands; i++) {
+            float pos = numBands == 1 ? 0f : (float) i / (float) (numBands - 1);
+            float idxF = pos * (curve.length - 1);
+            int low = (int) Math.floor(idxF);
+            int high = Math.min(curve.length - 1, low + 1);
+            float frac = idxF - low;
+            int interp = Math.round(curve[low] * (1f - frac) + curve[high] * frac);
+            result[i] = clampBandLevel(eq, interp);
+        }
+        return result;
+    }
+
+    private int getSuggestedBassBoostForPreset(String presetName) {
+        switch (presetName != null ? presetName : "Flat") {
+            case "Bass Boost":
+                return 650;
+            case "Electronic":
+                return 450;
+            case "Car Audio":
+                return 550;
+            case "Rock":
+                return 300;
+            case "Pop":
+                return 200;
+            case "Vocal":
+                return 0;
+            default:
+                return 0;
+        }
+    }
+
+    private String formatBandLabel(int centerFreqHz) {
+        if (centerFreqHz >= 1000) {
+            float khz = centerFreqHz / 1000f;
+            if (Math.abs(khz - Math.round(khz)) < 0.05f) {
+                return Math.round(khz) + " kHz";
+            }
+            return String.format(java.util.Locale.US, "%.1f kHz", khz);
+        }
+        return centerFreqHz + " Hz";
+    }
+
+    private JSObject buildEqualizerStateObject() {
+        JSObject obj = new JSObject();
+        obj.put("enabled", eqEnabled);
+        obj.put("bassBoost", bassBoostStrength);
+        obj.put("preset", eqPreset);
+
+        JSArray presetsArr = new JSArray();
+        for (String name : PRESET_NAMES) {
+            presetsArr.put(name);
+        }
+        obj.put("presets", presetsArr);
+
+        JSArray bandsArr = new JSArray();
+        if (equalizer != null) {
+            try {
+                short[] range = equalizer.getBandLevelRange();
+                short numBands = equalizer.getNumberOfBands();
+                obj.put("supported", true);
+                obj.put("minLevelMb", (int) range[0]);
+                obj.put("maxLevelMb", (int) range[1]);
+                for (short b = 0; b < numBands; b++) {
+                    JSObject band = new JSObject();
+                    int centerHz = equalizer.getCenterFreq(b) / 1000;
+                    band.put("index", (int) b);
+                    band.put("centerHz", centerHz);
+                    band.put("label", formatBandLabel(centerHz));
+                    band.put("levelMb", (int) equalizer.getBandLevel(b));
+                    bandsArr.put(band);
+                }
+            } catch (Exception ignored) {
+                obj.put("supported", false);
+                obj.put("minLevelMb", -1500);
+                obj.put("maxLevelMb", 1500);
+            }
+        } else {
+            obj.put("supported", true);
+            obj.put("minLevelMb", -1500);
+            obj.put("maxLevelMb", 1500);
+            int[] defaultFreqs = new int[] { 60, 230, 910, 3600, 14000 };
+            for (int i = 0; i < defaultFreqs.length; i++) {
+                JSObject band = new JSObject();
+                band.put("index", i);
+                band.put("centerHz", defaultFreqs[i]);
+                band.put("label", formatBandLabel(defaultFreqs[i]));
+                int lvl = i < savedBandLevels.length ? savedBandLevels[i] : 0;
+                band.put("levelMb", lvl);
+                bandsArr.put(band);
+            }
+        }
+        obj.put("bands", bandsArr);
+        return obj;
+    }
 
     private void runOnUi(Runnable action) {
         Activity activity = getActivity();
@@ -110,6 +368,7 @@ public class NativeAudioPlugin extends Plugin {
 
     private ExoPlayer ensurePlayer() {
         if (player != null) {
+            attachAudioEffectsIfNeeded(player.getAudioSessionId());
             return player;
         }
 
@@ -124,12 +383,20 @@ public class NativeAudioPlugin extends Plugin {
             .build();
         player.setVolume(currentVolume);
 
+        attachAudioEffectsIfNeeded(player.getAudioSessionId());
+
         player.addListener(
             new Player.Listener() {
+                @Override
+                public void onAudioSessionIdChanged(int audioSessionId) {
+                    attachAudioEffectsIfNeeded(audioSessionId);
+                }
+
                 @Override
                 public void onPlaybackStateChanged(int playbackState) {
                     emitStateChange();
                     if (playbackState == Player.STATE_READY) {
+                        attachAudioEffectsIfNeeded(player.getAudioSessionId());
                         emitTimeUpdate();
                     }
                     if (playbackState == Player.STATE_ENDED) {
@@ -143,6 +410,7 @@ public class NativeAudioPlugin extends Plugin {
                 public void onIsPlayingChanged(boolean isPlaying) {
                     emitStateChange();
                     if (isPlaying) {
+                        attachAudioEffectsIfNeeded(player.getAudioSessionId());
                         startTicker();
                     } else {
                         stopTicker();
@@ -185,6 +453,169 @@ public class NativeAudioPlugin extends Plugin {
         );
 
         return player;
+    }
+
+    @PluginMethod
+    public void getEqualizerState(PluginCall call) {
+        runOnUi(() -> {
+            try {
+                if (player != null) {
+                    attachAudioEffectsIfNeeded(player.getAudioSessionId());
+                }
+                call.resolve(buildEqualizerStateObject());
+            } catch (Exception ex) {
+                call.reject("Failed to read equalizer state: " + ex.getMessage(), ex);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setEqualizerEnabled(PluginCall call) {
+        final boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        runOnUi(() -> {
+            try {
+                eqEnabled = enabled;
+                if (player != null) {
+                    attachAudioEffectsIfNeeded(player.getAudioSessionId());
+                }
+                if (equalizer != null) {
+                    try {
+                        equalizer.setEnabled(enabled);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (bassBoost != null) {
+                    try {
+                        bassBoost.setEnabled(enabled && bassBoostStrength > 0);
+                    } catch (Exception ignored) {
+                    }
+                }
+                persistEqPrefs();
+                call.resolve(buildEqualizerStateObject());
+            } catch (Exception ex) {
+                call.reject("Failed to toggle equalizer: " + ex.getMessage(), ex);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setBandLevel(PluginCall call) {
+        final int band = call.getInt("band", 0);
+        final int levelMb = call.getInt("levelMb", 0);
+        runOnUi(() -> {
+            try {
+                if (player != null) {
+                    attachAudioEffectsIfNeeded(player.getAudioSessionId());
+                }
+                if (equalizer != null) {
+                    short numBands = equalizer.getNumberOfBands();
+                    if (band >= 0 && band < numBands) {
+                        if (savedBandLevels.length != numBands) {
+                            savedBandLevels = new short[numBands];
+                        }
+                        short clamped = clampBandLevel(equalizer, levelMb);
+                        savedBandLevels[band] = clamped;
+                        equalizer.setBandLevel((short) band, clamped);
+                    }
+                } else {
+                    if (savedBandLevels.length < 5) {
+                        savedBandLevels = new short[5];
+                    }
+                    if (band >= 0 && band < savedBandLevels.length) {
+                        savedBandLevels[band] = (short) Math.max(-1500, Math.min(1500, levelMb));
+                    }
+                }
+                eqPreset = "Custom";
+                persistEqPrefs();
+                call.resolve(buildEqualizerStateObject());
+            } catch (Exception ex) {
+                call.reject("Failed to set EQ band: " + ex.getMessage(), ex);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setBassBoost(PluginCall call) {
+        final int strength = Math.max(0, Math.min(1000, call.getInt("strength", 0)));
+        runOnUi(() -> {
+            try {
+                bassBoostStrength = strength;
+                if (player != null) {
+                    attachAudioEffectsIfNeeded(player.getAudioSessionId());
+                }
+                if (bassBoost != null) {
+                    try {
+                        if (bassBoost.getStrengthSupported()) {
+                            bassBoost.setStrength((short) strength);
+                        }
+                        bassBoost.setEnabled(eqEnabled && strength > 0);
+                    } catch (Exception ignored) {
+                    }
+                }
+                persistEqPrefs();
+                call.resolve(buildEqualizerStateObject());
+            } catch (Exception ex) {
+                call.reject("Failed to set bass boost: " + ex.getMessage(), ex);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void applyPreset(PluginCall call) {
+        final String name = call.getString("name", "Flat");
+        runOnUi(() -> {
+            try {
+                eqPreset = (name != null && !name.trim().isEmpty()) ? name.trim() : "Flat";
+                if (player != null) {
+                    attachAudioEffectsIfNeeded(player.getAudioSessionId());
+                }
+                if (equalizer != null) {
+                    short[] levels = getPresetLevelsForBands(eqPreset, equalizer);
+                    savedBandLevels = levels;
+                    for (short b = 0; b < levels.length; b++) {
+                        equalizer.setBandLevel(b, levels[b]);
+                    }
+                    if (!eqEnabled && !"Flat".equals(eqPreset)) {
+                        eqEnabled = true;
+                        equalizer.setEnabled(true);
+                    }
+                } else {
+                    int[] curve;
+                    switch (eqPreset) {
+                        case "Bass Boost": curve = new int[] { 700, 500, 100, -100, 0 }; break;
+                        case "Vocal": curve = new int[] { -200, 0, 450, 500, 150 }; break;
+                        case "Rock": curve = new int[] { 550, 300, -150, 350, 550 }; break;
+                        case "Pop": curve = new int[] { 200, 450, 300, 100, 350 }; break;
+                        case "Electronic": curve = new int[] { 650, 350, -100, 400, 600 }; break;
+                        case "Car Audio": curve = new int[] { 750, 450, -50, 300, 450 }; break;
+                        default: curve = new int[] { 0, 0, 0, 0, 0 }; break;
+                    }
+                    savedBandLevels = new short[curve.length];
+                    for (int i = 0; i < curve.length; i++) {
+                        savedBandLevels[i] = (short) curve[i];
+                    }
+                    if (!eqEnabled && !"Flat".equals(eqPreset)) {
+                        eqEnabled = true;
+                    }
+                }
+
+                bassBoostStrength = getSuggestedBassBoostForPreset(eqPreset);
+                if (bassBoost != null) {
+                    try {
+                        if (bassBoost.getStrengthSupported()) {
+                            bassBoost.setStrength((short) bassBoostStrength);
+                        }
+                        bassBoost.setEnabled(eqEnabled && bassBoostStrength > 0);
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                persistEqPrefs();
+                call.resolve(buildEqualizerStateObject());
+            } catch (Exception ex) {
+                call.reject("Failed to apply preset: " + ex.getMessage(), ex);
+            }
+        });
     }
 
     @PluginMethod
@@ -244,6 +675,7 @@ public class NativeAudioPlugin extends Plugin {
                 }
                 exo.prepare();
                 exo.setPlayWhenReady(autoPlay);
+                attachAudioEffectsIfNeeded(exo.getAudioSessionId());
 
                 JSObject res = new JSObject();
                 res.put("loaded", true);
@@ -265,6 +697,7 @@ public class NativeAudioPlugin extends Plugin {
                 if (player.getPlaybackState() == Player.STATE_ENDED) {
                     player.seekTo(0);
                 }
+                attachAudioEffectsIfNeeded(player.getAudioSessionId());
                 player.setPlayWhenReady(true);
                 player.play();
                 JSObject res = new JSObject();
@@ -377,6 +810,7 @@ public class NativeAudioPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         stopTicker();
+        releaseAudioEffects();
         if (player != null) {
             try {
                 player.release();

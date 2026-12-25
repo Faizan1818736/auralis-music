@@ -11,22 +11,29 @@ import {
 } from '../services/statsStore';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
+import { useTheme } from '../context/ThemeContext';
 import { getGreeting } from '../utils/format';
 import { TrackArtwork } from '../components/TrackArtwork';
+import { WrappedModal } from '../components/WrappedModal';
+import { AiDjModal } from '../components/AiDjModal';
 
 interface HomeScreenProps {
   onGoToSearch: () => void;
+  onGoToSettings?: () => void;
 }
 
-export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
+export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const { settings, likedSongs, recentlyPlayed, statsRevision, openActionSheet } = useLibrary();
   const { playTrack, currentTrack, isPlaying } = usePlayer();
+  const { layoutTheme } = useTheme();
 
   const [sections, setSections] = useState<HomeSection[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [madeForYou, setMadeForYou] = useState<MadeForYouMix | null>(() => getCachedMadeForYou());
+  const [wrappedOpen, setWrappedOpen] = useState(false);
+  const [aiDjOpen, setAiDjOpen] = useState(false);
 
   const favoriteStat = useMemo(() => getFavoriteSong(), [statsRevision]);
   const topTracks = useMemo(() => getTopTracks(20).map((s) => s.track), [statsRevision]);
@@ -100,14 +107,25 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={() => fetchFeed(true)}
-          aria-label="Refresh home feed"
-          className="ios-glass-tile h-10 w-10 rounded-full flex items-center justify-center text-white/80 hover:text-white"
-        >
-          <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAiDjOpen(true)}
+            aria-label="Ask AI DJ"
+            className="ios-glass-tile h-10 px-3 rounded-full flex items-center gap-1.5 text-[12px] font-bold text-white/90 hover:text-white"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            AI DJ
+          </button>
+          <button
+            type="button"
+            onClick={() => fetchFeed(true)}
+            aria-label="Refresh home feed"
+            className="ios-glass-tile h-10 w-10 rounded-full flex items-center justify-center text-white/80 hover:text-white"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
       </header>
 
       {/* Spotify-style 2-Column Quick-Pick Glass Tiles */}
@@ -265,6 +283,63 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
               </button>
             )}
           </div>
+          <button
+            type="button"
+            onClick={() => setWrappedOpen(true)}
+            className="w-full ios-surface rounded-[22px] p-3.5 flex items-center justify-between gap-3 text-left active:scale-[0.985] transition-transform"
+            style={{
+              background:
+                'linear-gradient(110deg, rgba(var(--accent-rgb), 0.24) 0%, rgba(var(--accent-secondary-rgb), 0.14) 55%, rgba(255,255,255,0.03) 100%)',
+            }}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-white/12 flex items-center justify-center text-[var(--accent-primary)] shrink-0">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="font-display text-[14.5px] font-extrabold text-white leading-tight">
+                  Auralis Wrapped
+                </p>
+                <p className="text-[11.5px] text-white/65 truncate">
+                  Monthly & Yearly story recap + shareable card
+                </p>
+              </div>
+            </div>
+            <span className="shrink-0 rounded-full bg-white/12 px-3 py-1 text-[11px] font-bold text-white">
+              Open
+            </span>
+          </button>
+        </section>
+      )}
+
+      {!favoriteStat && !(madeForYou && madeForYou.tracks.length > 0) && (
+        <section className="mb-7">
+          <button
+            type="button"
+            onClick={() => setWrappedOpen(true)}
+            className="w-full ios-surface rounded-[22px] p-3.5 flex items-center justify-between gap-3 text-left active:scale-[0.985] transition-transform"
+            style={{
+              background:
+                'linear-gradient(110deg, rgba(var(--accent-rgb), 0.24) 0%, rgba(var(--accent-secondary-rgb), 0.14) 55%, rgba(255,255,255,0.03) 100%)',
+            }}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-white/12 flex items-center justify-center text-[var(--accent-primary)] shrink-0">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="font-display text-[14.5px] font-extrabold text-white leading-tight">
+                  Auralis Wrapped
+                </p>
+                <p className="text-[11.5px] text-white/65 truncate">
+                  Monthly & Yearly story recap + shareable card
+                </p>
+              </div>
+            </div>
+            <span className="shrink-0 rounded-full bg-white/12 px-3 py-1 text-[11px] font-bold text-white">
+              Open
+            </span>
+          </button>
         </section>
       )}
 
@@ -343,7 +418,11 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
                 return (
                   <article
                     key={track.id}
-                    className="w-[152px] sm:w-[164px] shrink-0 snap-start group cursor-pointer"
+                    className={`${
+                      layoutTheme === 'poster-luxe'
+                        ? 'w-[220px] sm:w-[240px]'
+                        : 'w-[152px] sm:w-[164px]'
+                    } shrink-0 snap-start group cursor-pointer`}
                     onClick={() => playTrack(track, section.tracks)}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -355,7 +434,11 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
                         src={track.artworkUrl}
                         fallbackSrc={track.originalArtworkUrl}
                         alt={track.title}
-                        className="w-[152px] h-[152px] sm:w-[164px] sm:h-[164px] rounded-[20px] shadow-xl border border-white/10"
+                        className={`${
+                          layoutTheme === 'poster-luxe'
+                            ? 'w-[220px] h-[220px] sm:w-[240px] sm:h-[240px] rounded-[28px]'
+                            : 'w-[152px] h-[152px] sm:w-[164px] sm:h-[164px] rounded-[20px]'
+                        } shadow-xl border border-white/10`}
                         imgClassName="group-hover:scale-[1.04] transition-transform duration-300"
                         isActive={active}
                         isPlaying={isPlaying}
@@ -397,6 +480,13 @@ export function HomeScreen({ onGoToSearch }: HomeScreenProps) {
           </section>
         ))}
       </div>
+
+      <WrappedModal isOpen={wrappedOpen} onClose={() => setWrappedOpen(false)} />
+      <AiDjModal
+        isOpen={aiDjOpen}
+        onClose={() => setAiDjOpen(false)}
+        onGoToSettings={onGoToSettings}
+      />
     </div>
   );
 }

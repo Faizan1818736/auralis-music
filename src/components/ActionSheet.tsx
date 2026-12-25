@@ -12,6 +12,7 @@ import {
   Play,
   Plus,
   Share2,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -37,6 +38,7 @@ export function ActionSheet() {
     createPlaylist,
     addTrackToPlaylist,
     showToast,
+    openEq,
   } = useLibrary();
 
   const { playTrack, addPlayNext, addToQueue, switchAudioSource } = usePlayer();
@@ -245,6 +247,18 @@ export function ActionSheet() {
                   fill={isLiked(actionSheetTrack.id) ? 'currentColor' : 'none'}
                 />
                 {isLiked(actionSheetTrack.id) ? 'Remove from Liked Songs' : 'Like Song'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  closeActionSheet();
+                  openEq();
+                }}
+                className="flex items-center gap-3.5 px-3 py-3 rounded-2xl text-left text-[15px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors"
+              >
+                <SlidersHorizontal className="w-5 h-5 text-[var(--accent-primary)]" />
+                Equalizer & Bass Boost
               </button>
 
               <button
