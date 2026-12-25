@@ -424,39 +424,142 @@ async function ensureVisitorData(forceRefresh = false): Promise<string> {
   return cachedVisitorData;
 }
 
+function stripStaleYouTubeStreamUrlsFromStorage(): void {
+  const trackListKeys = ['auralis_recently_played', 'auralis_liked_songs', 'auralis_pinned_tracks'];
+  for (const key of trackListKeys) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const list = JSON.parse(raw);
+      if (!Array.isArray(list)) continue;
+      let changed = false;
+      const cleaned = list.map((item) => {
+        if (item && item.source === 'youtube' && (item.streamUrl || item.streamExpiresAt)) {
+          changed = true;
+          return {
+            ...item,
+            streamUrl: '',
+            streamExpiresAt: undefined,
+            streamHeaders: undefined,
+          };
+        }
+        return item;
+      });
+      if (changed) localStorage.setItem(key, JSON.stringify(cleaned));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  try {
+    const rawPl = localStorage.getItem('auralis_playlists');
+    if (rawPl) {
+      const pls = JSON.parse(rawPl);
+      if (Array.isArray(pls)) {
+        let changed = false;
+        const cleaned = pls.map((pl) => {
+          if (!pl || !Array.isArray(pl.tracks)) return pl;
+          const nextTracks = pl.tracks.map((t: Record<string, unknown>) => {
+            if (t && t.source === 'youtube' && (t.streamUrl || t.streamExpiresAt)) {
+              changed = true;
+              return { ...t, streamUrl: '', streamExpiresAt: undefined, streamHeaders: undefined };
+            }
+            return t;
+          });
+          return { ...pl, tracks: nextTracks };
+        });
+        if (changed) localStorage.setItem('auralis_playlists', JSON.stringify(cleaned));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Purges cached YouTube visitorData, stale stream URLs, and refreshes the native cipher/session state.
+ * Safe to invoke on OTA bundle changes or from Settings -> Diagnostics -> Reset YouTube Session.
+ */
+export async function resetYouTubeSession(options: { refreshVisitor?: boolean } = {}): Promise<{
+  ok: boolean;
+  visitorDataRefreshed: boolean;
+}> {
+  cachedVisitorData = '';
+  stripStaleYouTubeStreamUrlsFromStorage();
+
+  if (isPluginAvailable('YouTubeCipher')) {
+    try {
+      await YouTubeCipher.onStreamRejected();
+    } catch {
+      // ignore
+    }
+  }
+
+  let visitorDataRefreshed = false;
+  if (options.refreshVisitor !== false && Capacitor.isNativePlatform()) {
+    try {
+      const vd = await ensureVisitorData(true);
+      visitorDataRefreshed = Boolean(vd);
+    } catch {
+      visitorDataRefreshed = false;
+    }
+  }
+  return { ok: true, visitorDataRefreshed };
+}
+
 /**
  * Direct phone-IP YouTube InnerTube search via CapacitorHttp on Android.
+ * Retries once with refreshed visitorData on HTTP 400/403 or empty results.
  */
 async function nativeInnerTubeSearch(query: string, limit: number): Promise<Track[]> {
-  const res = await CapacitorHttp.post({
-    url: INNERTUBE_SEARCH_URL,
-    headers: {
-      'Content-Type': 'application/json',
-      'User-Agent': WEB_USER_AGENT,
-      'Accept-Language': 'en-IN,en;q=0.9',
-      Origin: 'https://www.youtube.com',
-      Referer: 'https://www.youtube.com/',
-    },
-    data: {
-      context: {
-        client: {
-          clientName: 'WEB',
-          clientVersion: '2.20250210.01.00',
-          hl: 'en',
-          gl: 'IN',
-        },
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const res = await CapacitorHttp.post({
+      url: INNERTUBE_SEARCH_URL,
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': WEB_USER_AGENT,
+        'Accept-Language': 'en-IN,en;q=0.9',
+        Origin: 'https://www.youtube.com',
+        Referer: 'https://www.youtube.com/',
+        ...(cachedVisitorData ? { 'X-Goog-Visitor-Id': cachedVisitorData } : {}),
       },
-      query,
-    },
-    connectTimeout: 8000,
-    readTimeout: 8000,
-  });
+      data: {
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20250210.01.00',
+            hl: 'en',
+            gl: 'IN',
+            ...(cachedVisitorData ? { visitorData: cachedVisitorData } : {}),
+          },
+        },
+        query,
+      },
+      connectTimeout: 8000,
+      readTimeout: 8000,
+    });
 
-  if (res.status < 200 || res.status >= 300) {
-    throw new Error(`YouTube InnerTube search returned HTTP ${res.status}`);
+    if (res.status === 400 || res.status === 403) {
+      if (attempt === 0) {
+        cachedVisitorData = '';
+        await ensureVisitorData(true).catch(() => '');
+        continue;
+      }
+      throw new Error(`YouTube InnerTube search returned HTTP ${res.status}`);
+    }
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`YouTube InnerTube search returned HTTP ${res.status}`);
+    }
+    const parsed = parseJsonSafe<Record<string, unknown>>(res.data);
+    const tracks = parseInnerTubeSearchItems(parsed, limit);
+    if (tracks.length === 0 && attempt === 0 && cachedVisitorData) {
+      cachedVisitorData = '';
+      await ensureVisitorData(true).catch(() => '');
+      continue;
+    }
+    return tracks;
   }
-  const parsed = parseJsonSafe<Record<string, unknown>>(res.data);
-  return parseInnerTubeSearchItems(parsed, limit);
+  return [];
 }
 
 /**
@@ -1308,28 +1411,59 @@ async function ytmPostJson(
   headers: Record<string, string> = YTM_WEB_REMIX_HEADERS,
   timeoutMs = 9500,
 ): Promise<Record<string, unknown>> {
+  const withFreshVisitor = (srcBody: Record<string, unknown>) => {
+    const ctx = srcBody.context as { client?: Record<string, unknown> } | undefined;
+    if (!ctx?.client) return srcBody;
+    const nextClient = { ...ctx.client };
+    if (cachedVisitorData) nextClient.visitorData = cachedVisitorData;
+    else delete nextClient.visitorData;
+    return { ...srcBody, context: { ...ctx, client: nextClient } };
+  };
+
+  if (Capacitor.isNativePlatform()) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const hdrs: Record<string, string> = { ...headers };
+      if (cachedVisitorData) hdrs['X-Goog-Visitor-Id'] = cachedVisitorData;
+      else delete hdrs['X-Goog-Visitor-Id'];
+
+      const res = await CapacitorHttp.post({
+        url,
+        headers: hdrs,
+        data: withFreshVisitor(body),
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+      });
+
+      if (res.status === 400 || res.status === 403) {
+        if (attempt === 0) {
+          cachedVisitorData = '';
+          await ensureVisitorData(true).catch(() => '');
+          continue;
+        }
+        throw new Error(`YouTube Music returned HTTP ${res.status}`);
+      }
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(`YouTube Music returned HTTP ${res.status}`);
+      }
+      const parsed = parseJsonSafe<Record<string, unknown>>(res.data) || {};
+      const rc = parsed?.responseContext as { visitorData?: string } | undefined;
+      if (rc?.visitorData) cachedVisitorData = rc.visitorData;
+
+      const isEmpty = Object.keys(parsed).length === 0 || (!parsed.contents && !parsed.header && !parsed.onResponseReceivedActions && !parsed.continuationContents && !parsed.playerOverlays);
+      if (isEmpty && attempt === 0) {
+        cachedVisitorData = '';
+        await ensureVisitorData(true).catch(() => '');
+        continue;
+      }
+      return parsed;
+    }
+    return {};
+  }
+
   const hdrs = {
     ...headers,
     ...(cachedVisitorData ? { 'X-Goog-Visitor-Id': cachedVisitorData } : {}),
   };
-
-  if (Capacitor.isNativePlatform()) {
-    const res = await CapacitorHttp.post({
-      url,
-      headers: hdrs,
-      data: body,
-      connectTimeout: timeoutMs,
-      readTimeout: timeoutMs,
-    });
-    if (res.status < 200 || res.status >= 300) {
-      throw new Error(`YouTube Music returned HTTP ${res.status}`);
-    }
-    const parsed = parseJsonSafe<Record<string, unknown>>(res.data);
-    const rc = parsed?.responseContext as { visitorData?: string } | undefined;
-    if (rc?.visitorData) cachedVisitorData = rc.visitorData;
-    return parsed || {};
-  }
-
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {

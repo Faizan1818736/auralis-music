@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 import type { AppTab } from './types/music';
-import { markOtaBundleReady } from './services/otaUpdater';
+import { initOtaOnBoot } from './services/otaUpdater';
 import { dispatchBackNavigation, useBackHandler } from './utils/backNavigation';
 import { ThemeProvider } from './context/ThemeContext';
 import { LibraryProvider, useLibrary } from './context/LibraryContext';
@@ -36,12 +36,9 @@ function AuralisShell() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const { isEqOpen, closeEq } = useLibrary();
 
-  // Deferred OTA ready notification
+  // Immediate OTA boot handshake (marks bundle ready immediately + purges stale YT session on bundle switch)
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void markOtaBundleReady();
-    }, 1500);
-    return () => window.clearTimeout(timer);
+    void initOtaOnBoot();
   }, []);
 
   // Priority 20 — Non-Home tabs return to Home

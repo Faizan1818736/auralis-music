@@ -78,6 +78,8 @@ const GLASS_STORAGE_KEY = 'auralis_glass';
 const GLASS_BLUR_STORAGE_KEY = 'auralis_glass_blur';
 const APP_STYLE_STORAGE_KEY = 'auralis_app_style';
 export const REACTIVE_LIGHTS_STORAGE_KEY = 'auralis_reactive_lights';
+export const LIGHTS_INTENSITY_STORAGE_KEY = 'auralis_lights_intensity';
+export const DEFAULT_LIGHTS_INTENSITY = 140;
 export const DEFAULT_GLASS_BLUR_PX = 18;
 
 interface ThemeContextValue {
@@ -91,6 +93,8 @@ interface ThemeContextValue {
   setGlassBlurPx: (px: number) => void;
   reactiveLightsMode: ReactiveLightsMode;
   setReactiveLightsMode: (mode: ReactiveLightsMode) => void;
+  lightsIntensity: number;
+  setLightsIntensity: (pct: number) => void;
   adaptivePalette: ExtractedPalette;
   updateAdaptiveFromArtwork: (artworkUrl: string, seed?: string) => void;
 }
@@ -155,6 +159,22 @@ function readInitialReactiveLights(): ReactiveLightsMode {
   return 'off';
 }
 
+function clampLightsIntensity(pct: number): number {
+  if (!Number.isFinite(pct)) return DEFAULT_LIGHTS_INTENSITY;
+  const snapped = Math.round(pct / 10) * 10;
+  return Math.max(50, Math.min(200, snapped));
+}
+
+function readInitialLightsIntensity(): number {
+  try {
+    const raw = localStorage.getItem(LIGHTS_INTENSITY_STORAGE_KEY);
+    if (raw !== null) return clampLightsIntensity(parseInt(raw, 10));
+  } catch {
+    // ignore
+  }
+  return DEFAULT_LIGHTS_INTENSITY;
+}
+
 function applyAdaptiveVars(palette: ExtractedPalette) {
   const root = document.documentElement;
   root.style.setProperty('--adaptive-primary', palette.primary);
@@ -173,6 +193,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [reactiveLightsMode, setReactiveLightsModeState] = useState<ReactiveLightsMode>(
     readInitialReactiveLights,
   );
+  const [lightsIntensity, setLightsIntensityState] = useState<number>(readInitialLightsIntensity);
   const [adaptivePalette, setAdaptivePalette] = useState<ExtractedPalette>(DEFAULT_ADAPTIVE_PALETTE);
 
   const setTheme = useCallback((next: ThemeId) => {
@@ -216,6 +237,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setReactiveLightsModeState(next);
     try {
       localStorage.setItem(REACTIVE_LIGHTS_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setLightsIntensity = useCallback((pct: number) => {
+    const clamped = clampLightsIntensity(pct);
+    setLightsIntensityState(clamped);
+    try {
+      localStorage.setItem(LIGHTS_INTENSITY_STORAGE_KEY, String(clamped));
     } catch {
       // ignore
     }
@@ -273,6 +304,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setGlassBlurPx,
       reactiveLightsMode,
       setReactiveLightsMode,
+      lightsIntensity,
+      setLightsIntensity,
       adaptivePalette,
       updateAdaptiveFromArtwork,
     }),
@@ -287,6 +320,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setGlassBlurPx,
       reactiveLightsMode,
       setReactiveLightsMode,
+      lightsIntensity,
+      setLightsIntensity,
       adaptivePalette,
       updateAdaptiveFromArtwork,
     ],

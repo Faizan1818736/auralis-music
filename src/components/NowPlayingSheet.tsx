@@ -95,7 +95,7 @@ export function NowPlayingSheet() {
     openActionSheet,
     showToast,
   } = useLibrary();
-  const { adaptivePalette, appStyle, reactiveLightsMode } = useTheme();
+  const { adaptivePalette, appStyle, reactiveLightsMode, lightsIntensity } = useTheme();
 
   const [mode, setMode] = useState<SheetMode>('artwork');
   const [lyrics, setLyrics] = useState<LyricsData | null>(null);
@@ -135,8 +135,9 @@ export function NowPlayingSheet() {
     pendingTarget: null,
   });
 
-  // Zero-rerender direct DOM swipe-down gesture refs
+  // Zero-rerender direct DOM swipe-down gesture & reactive beat-pop refs
   const sheetRef = useRef<HTMLDivElement | null>(null);
+  const artworkPopRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const dragDeltaRef = useRef(0);
 
@@ -481,8 +482,8 @@ export function NowPlayingSheet() {
       aria-modal="true"
       aria-label="Now Playing"
     >
-      {/* Cohesive Backdrop per App Style */}
-      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+      {/* Cohesive Backdrop per App Style (strictly z-0 beneath ReactiveAuraLayer) */}
+      <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
         {appStyle === 'youtube_music' ? (
           <>
             <div
@@ -541,10 +542,11 @@ export function NowPlayingSheet() {
         )}
       </div>
 
-      {/* Live Beat & Mood Reactive Aura (strictly null / 0 overhead when mode === 'off') */}
+      {/* Live Beat & Mood Reactive Aura (z-[1] screen-blended above dark backdrop/scrim, below controls z-10) */}
       {reactiveLightsMode !== 'off' && (
         <ReactiveAuraLayer
           mode={reactiveLightsMode}
+          intensityPct={lightsIntensity}
           appStyle={appStyle}
           track={currentTrack}
           lyricsHint={
@@ -554,6 +556,7 @@ export function NowPlayingSheet() {
           isPlaying={isPlaying}
           isVisible={isNowPlayingOpen}
           adaptivePalette={adaptivePalette}
+          artworkPopRef={artworkPopRef}
         />
       )}
 
@@ -631,6 +634,11 @@ export function NowPlayingSheet() {
               onTouchEnd={handleArtworkTouchEnd}
               onClick={handleArtworkClick}
             >
+              <div
+                ref={artworkPopRef}
+                className="flex items-center justify-center will-change-transform"
+                style={{ transform: 'scale(var(--aura-art-scale, 1)) translateZ(0)' }}
+              >
               {appStyle === 'vinyl_studio' ? (
                 <div className="relative flex items-center justify-center w-[min(86vw,340px)] h-[min(60vw,28vh,228px)] shrink-0">
                   {/* Emerging spinning vinyl disc behind sleeve */}
@@ -697,6 +705,7 @@ export function NowPlayingSheet() {
                   />
                 </div>
               )}
+              </div>
 
               {/* YouTube-style Double-Tap ±10s Dark-Glass Ripple & Pill */}
               {seekOverlay && (

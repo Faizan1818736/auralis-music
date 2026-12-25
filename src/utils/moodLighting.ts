@@ -278,39 +278,39 @@ export function classifyLiveMood(
  */
 export function buildMoodPalette(mood: LightingMood, art: ArtworkColors): MoodPalette {
   if (mood === 'sad') {
-    // Deep, muted midnight/indigo/slate blended softly with the artwork's shadow tone
+    // Rich, unmistakably visible deep indigo / ocean-blue / cool violet mist
     return {
       mood: 'sad',
-      c1: mixRgb([28, 44, 92], art.shadow, 0.42),
-      c2: mixRgb([44, 52, 86], mixRgb(art.primary, [18, 26, 48], 0.65), 0.38),
-      c3: mixRgb([18, 24, 54], art.shadow, 0.55),
-      baseBrightness: 0.42, // 0.30..0.55 calm melancholic range
-      breathPeriodSec: 7.2, // slow 6-8s breathing
-      beatGain: 0.12, // zero harsh flashes
+      c1: mixRgb([58, 108, 255], boostSaturation(art.primary, 0.25), 0.28),
+      c2: mixRgb([36, 152, 232], boostSaturation(art.secondary, 0.2), 0.24),
+      c3: mixRgb([118, 78, 238], art.shadow, 0.18),
+      baseBrightness: 0.68, // clearly visible 0.55–0.80 mist presence
+      breathPeriodSec: 6.4,
+      beatGain: 0.28, // gentle surge, zero harsh strobing
     };
   }
 
   if (mood === 'hype') {
-    // Vibrant album-art colors with snappy beat response
+    // Boosted-saturation vibrant album-art colors with punchy beat response
     return {
       mood: 'hype',
-      c1: boostSaturation(art.primary, 0.35),
-      c2: boostSaturation(art.secondary, 0.32),
-      c3: boostSaturation(mixRgb(art.primary, art.secondary, 0.5), 0.28),
-      baseBrightness: 0.85,
-      breathPeriodSec: 3.4,
+      c1: boostSaturation(art.primary, 0.52),
+      c2: boostSaturation(art.secondary, 0.48),
+      c3: boostSaturation(mixRgb(art.primary, art.secondary, 0.5), 0.45),
+      baseBrightness: 0.96,
+      breathPeriodSec: 3.1,
       beatGain: 1.0,
     };
   }
 
-  // Romantic / Acoustic / Lo-Fi: warm copper, amber, rose & velvet tones blended with artwork
+  // Romantic / Acoustic / Lo-Fi: luminous warm amber, rose, and copper aurora waves
   return {
     mood: 'romantic',
-    c1: mixRgb([196, 118, 92], art.primary, 0.42), // copper / rose
-    c2: mixRgb([214, 152, 96], art.secondary, 0.38), // warm amber
-    c3: mixRgb([118, 52, 82], art.shadow, 0.45), // velvet dusk
-    baseBrightness: 0.62,
-    breathPeriodSec: 5.4,
-    beatGain: 0.42,
+    c1: mixRgb([255, 148, 86], boostSaturation(art.primary, 0.3), 0.34), // warm copper / amber
+    c2: mixRgb([246, 98, 146], boostSaturation(art.secondary, 0.28), 0.30), // luminous rose
+    c3: mixRgb([196, 86, 186], art.primary, 0.26), // velvet dusk glow
+    baseBrightness: 0.80,
+    breathPeriodSec: 4.8,
+    beatGain: 0.58,
   };
 }

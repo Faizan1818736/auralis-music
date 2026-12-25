@@ -41,15 +41,22 @@ import {
 } from '../services/saavnApi';
 import {
   DEFAULT_PIPED_INSTANCES,
+  resetYouTubeSession,
   runYouTubeDiagnostic,
   type YouTubeDiagnosticResult,
 } from '../services/youtubeApi';
 import {
   checkForOtaUpdate,
   getActiveBundleId,
+  getOtaState,
   restartToApplyOtaUpdate,
-  type OtaCheckResult,
+  subscribeOtaState,
+  type OtaUiState,
 } from '../services/otaUpdater';
+import {
+  subscribeReactiveLightsSignal,
+  type ReactiveLightsSignal,
+} from '../components/ReactiveAuraLayer';
 import {
   applyDeviceRefreshRate,
   queryDeviceRefreshRates,
@@ -186,6 +193,8 @@ export function SettingsScreen() {
     setGlassBlurPx,
     reactiveLightsMode,
     setReactiveLightsMode,
+    lightsIntensity,
+    setLightsIntensity,
   } = useTheme();
   const { settings, updateSettings, showToast, openEq, downloads, totalDownloadBytes } =
     useLibrary();
@@ -209,10 +218,11 @@ export function SettingsScreen() {
   const [testing, setTesting] = useState(false);
   const [diag, setDiag] = useState<DiagnosticResult | null>(null);
   const [ytDiag, setYtDiag] = useState<YouTubeDiagnosticResult | null>(null);
+  const [resettingYt, setResettingYt] = useState(false);
 
-  const [bundleId, setBundleId] = useState('...');
-  const [checkingOta, setCheckingOta] = useState(false);
-  const [otaResult, setOtaResult] = useState<OtaCheckResult | null>(null);
+  const [bundleId, setBundleId] = useState(() => getOtaState().currentBundleId);
+  const [otaState, setOtaState] = useState<OtaUiState>(() => getOtaState());
+  const [lightsSignal, setLightsSignal] = useState<ReactiveLightsSignal | null>(null);
 
   const [supportedHz, setSupportedHz] = useState<number[]>([120, 90, 60]);
   const [activeHz, setActiveHz] = useState<number | null>(null);
@@ -234,6 +244,14 @@ export function SettingsScreen() {
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    const unsubOta = subscribeOtaState((next) => {
+      setOtaState(next);
+      if (next.currentBundleId) setBundleId(next.currentBundleId);
+    });
+    const unsubSig = subscribeReactiveLightsSignal((sig) => {
+      setLightsSignal(sig);
+    });
+
     getActiveBundleId().then(setBundleId);
     queryDeviceRefreshRates().then((info) => {
       if (info && info.supportedRates.length > 0) {
@@ -245,23 +263,25 @@ export function SettingsScreen() {
         }
       }
     });
+    let stemHandle: { remove: () => Promise<void> } | null = null;
     if (isNative) {
       StemSplitter.getModelStatus()
         .then(setStemStatus)
         .catch(() => {});
-      let handle: { remove: () => Promise<void> } | null = null;
       StemSplitter.addListener('modelProgress', (ev) => {
         if (typeof ev.percent === 'number') setStemProgress(ev.percent);
         if (ev.stage) setStemBusy(ev.stage);
       })
         .then((h) => {
-          handle = h;
+          stemHandle = h;
         })
         .catch(() => {});
-      return () => {
-        handle?.remove().catch(() => {});
-      };
     }
+    return () => {
+      unsubOta();
+      unsubSig();
+      stemHandle?.remove().catch(() => {});
+    };
   }, []);
 
   const handleBlurSliderChange = (nextPx: number) => {
@@ -331,6 +351,8 @@ export function SettingsScreen() {
     'auralis_app_style',
     'auralis_glass',
     'auralis_glass_blur',
+    'auralis_reactive_lights',
+    'auralis_lights_intensity',
     'auralis_eq_state',
     'auralis_lyrics_offsets',
     'auralis_play_stats',
@@ -432,15 +454,33 @@ export function SettingsScreen() {
     }
   };
 
+  const handleResetYouTubeSession = async () => {
+    if (resettingYt) return;
+    setResettingYt(true);
+    try {
+      const res = await resetYouTubeSession({ refreshVisitor: true });
+      showToast(
+        res.visitorDataRefreshed
+          ? 'YouTube session reset & visitorData refreshed'
+          : 'YouTube session & stale cache cleared',
+      );
+    } catch (err) {
+      showToast(`Reset failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setResettingYt(false);
+    }
+  };
+
   const handleCheckOta = async () => {
-    setCheckingOta(true);
-    setOtaResult(null);
+    if (otaState.phase === 'update-ready') {
+      await restartToApplyOtaUpdate();
+      return;
+    }
     try {
       const res = await checkForOtaUpdate();
-      setOtaResult(res);
       setBundleId(res.currentBundleId);
-    } finally {
-      setCheckingOta(false);
+    } catch {
+      // handled inside otaUpdater state store
     }
   };
 
@@ -681,6 +721,37 @@ export function SettingsScreen() {
           <p className="text-[11px] text-white/55 leading-snug">
             Live beat & mood lighting in Now Playing via read-only Media3 audio tap (no mic permission).
           </p>
+
+          {/* Light Brightness / Intensity Slider */}
+          <div className="space-y-2 pt-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="lights-intensity-slider"
+                className="text-[12.5px] font-semibold text-white/90"
+              >
+                Light Brightness / Intensity
+              </label>
+              <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-mono font-bold text-[var(--accent-primary)] tabular-nums">
+                {lightsIntensity}%
+              </span>
+            </div>
+            <input
+              id="lights-intensity-slider"
+              type="range"
+              min={50}
+              max={200}
+              step={10}
+              value={lightsIntensity}
+              onChange={(e) => setLightsIntensity(Number(e.target.value))}
+              aria-label="Light Brightness / Intensity"
+              className="w-full h-2 rounded-full appearance-none bg-white/15 accent-[var(--accent-primary)] cursor-pointer"
+            />
+            <div className="flex items-center justify-between text-[10.5px] text-white/55 tabular-nums">
+              <span>50%</span>
+              <span>Default (140%)</span>
+              <span>200%</span>
+            </div>
+          </div>
         </div>
 
         {/* Color Theme */}
@@ -1183,31 +1254,56 @@ export function SettingsScreen() {
             <button
               type="button"
               id="check-ota-btn"
-              disabled={checkingOta}
+              disabled={otaState.phase === 'checking' || otaState.phase === 'downloading'}
               onClick={handleCheckOta}
-              className="shrink-0 min-h-[40px] inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-bold ios-glass-tile text-white disabled:opacity-60"
+              className={`shrink-0 min-h-[40px] inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-bold active:scale-95 transition-transform disabled:opacity-75 ${
+                otaState.phase === 'update-ready'
+                  ? 'bg-emerald-400 text-[#05140a]'
+                  : 'ios-glass-tile text-white'
+              }`}
             >
-              {checkingOta ? (
+              {otaState.phase === 'checking' || otaState.phase === 'downloading' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <RefreshCw className="w-3.5 h-3.5" />
               )}
-              {checkingOta ? 'Checking…' : 'Check Updates'}
+              {otaState.phase === 'checking'
+                ? 'Checking…'
+                : otaState.phase === 'downloading'
+                  ? `Downloading ${otaState.progressPct}%…`
+                  : otaState.phase === 'update-ready'
+                    ? 'Restart to Apply'
+                    : otaState.phase === 'up-to-date'
+                      ? 'Up to date'
+                      : 'Check Updates'}
             </button>
           </div>
 
-          {otaResult && (
+          {otaState.phase === 'downloading' && (
+            <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full rounded-full transition-[width] duration-200"
+                style={{
+                  width: `${Math.max(4, Math.min(100, otaState.progressPct))}%`,
+                  background:
+                    'linear-gradient(90deg, var(--accent-primary), var(--accent-secondary))',
+                }}
+              />
+            </div>
+          )}
+
+          {otaState.message && otaState.phase !== 'idle' && (
             <div
               className={`rounded-2xl p-3 text-[12px] border flex items-center justify-between gap-3 ${
-                otaResult.status === 'update-ready'
+                otaState.phase === 'update-ready'
                   ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-100'
-                  : otaResult.status === 'error'
+                  : otaState.phase === 'error'
                     ? 'bg-rose-500/12 border-rose-400/25 text-rose-100'
                     : 'bg-white/[0.05] border-white/10 text-white/80'
               }`}
             >
-              <p className="min-w-0 break-words">{otaResult.message}</p>
-              {otaResult.status === 'update-ready' && (
+              <p className="min-w-0 break-words">{otaState.message}</p>
+              {otaState.phase === 'update-ready' && (
                 <button
                   type="button"
                   onClick={() => restartToApplyOtaUpdate()}
@@ -1295,6 +1391,46 @@ export function SettingsScreen() {
               )}
               {testing ? 'Testing…' : 'Test API & Audio'}
             </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              id="reset-yt-session-btn"
+              disabled={resettingYt}
+              onClick={handleResetYouTubeSession}
+              className="min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold ios-glass-tile text-white hover:bg-white/15 active:scale-95 transition-transform disabled:opacity-60"
+            >
+              {resettingYt ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-primary)]" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+              )}
+              {resettingYt ? 'Resetting…' : 'Reset YouTube Session'}
+            </button>
+          </div>
+
+          {/* Live Reactive Lights Signal Status */}
+          <div className="rounded-2xl p-3 text-[12px] border border-white/10 bg-white/[0.04] flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[11.5px] font-bold text-white/90">Reactive Lights Signal</p>
+              <p className="text-[11px] font-mono text-white/65 truncate mt-0.5">
+                {reactiveLightsMode === 'off'
+                  ? 'Off (0% overhead)'
+                  : lightsSignal?.active && lightsSignal.liveFrames
+                    ? `Active: Bass ${Math.round(lightsSignal.bass * 100)}% / Beat ${Math.round(lightsSignal.beat * 100)}% · ${lightsSignal.mood}${lightsSignal.framesPerSec > 0 ? ` · ${lightsSignal.framesPerSec}fps` : ''}`
+                    : 'No native frames / Fallback'}
+              </p>
+            </div>
+            <span
+              className={`shrink-0 h-2.5 w-2.5 rounded-full ${
+                reactiveLightsMode === 'off'
+                  ? 'bg-white/25'
+                  : lightsSignal?.active && lightsSignal.liveFrames
+                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
+                    : 'bg-amber-400/85'
+              }`}
+            />
           </div>
 
           {diag && (
