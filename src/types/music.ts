@@ -39,6 +39,16 @@ export interface Track {
   videoId?: string;
   /** Optional raw encrypted media URL for re-decrypting if needed. */
   encryptedMediaUrl?: string;
+  /** Exact User-Agent header required by the resolved stream (used by native ExoPlayer). */
+  streamUserAgent?: string;
+  /** MIME type of the resolved audio stream (e.g. audio/mp4; codecs="mp4a.40.2"). */
+  streamMimeType?: string;
+  /** Format itag if resolved from YouTube InnerTube (prefers 140). */
+  streamItag?: number;
+  /** Epoch milliseconds when a signed stream URL expires (googlevideo expire param). */
+  streamExpiresAt?: number;
+  /** Which resolver produced the stream URL (e.g. InnerTube · ANDROID_VR). */
+  streamResolver?: string;
   /** Year or extra metadata. */
   year?: string;
   language?: string;

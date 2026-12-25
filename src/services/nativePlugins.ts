@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 
 export interface DisplayRefreshInfo {
   currentHz: number;
@@ -35,8 +35,63 @@ export interface LocalDownloadPluginInterface {
   }): Promise<LocalSaveResult>;
 }
 
+export interface NativeAudioStateEvent {
+  isPlaying: boolean;
+  isBuffering: boolean;
+  currentTime: number;
+  duration: number;
+  playbackState?: number;
+  hasMedia?: boolean;
+  url?: string;
+}
+
+export interface NativeAudioTimeEvent {
+  currentTime: number;
+  duration: number;
+}
+
+export interface NativeAudioErrorEvent {
+  code: number;
+  errorCodeName?: string;
+  httpStatus?: number;
+  message: string;
+}
+
+export interface NativeAudioPluginInterface {
+  load(options: {
+    url: string;
+    userAgent?: string;
+    headers?: Record<string, string>;
+    autoPlay?: boolean;
+    startPositionSec?: number;
+  }): Promise<{ loaded: boolean }>;
+  play(): Promise<{ isPlaying: boolean }>;
+  pause(): Promise<{ isPlaying: boolean }>;
+  stop(): Promise<{ stopped: boolean }>;
+  seek(options: { positionSec: number }): Promise<{ currentTime: number }>;
+  setVolume(options: { volume: number }): Promise<{ volume: number }>;
+  getState(): Promise<NativeAudioStateEvent>;
+  addListener(
+    eventName: 'stateChange',
+    listenerFunc: (data: NativeAudioStateEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'timeUpdate',
+    listenerFunc: (data: NativeAudioTimeEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'ended',
+    listenerFunc: (data: Record<string, never>) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'error',
+    listenerFunc: (data: NativeAudioErrorEvent) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
 export const DisplayRefresh = registerPlugin<DisplayRefreshPluginInterface>('DisplayRefresh');
 export const LocalDownload = registerPlugin<LocalDownloadPluginInterface>('LocalDownload');
+export const NativeAudio = registerPlugin<NativeAudioPluginInterface>('NativeAudio');
 
 export async function queryDeviceRefreshRates(): Promise<DisplayRefreshInfo | null> {
   if (!Capacitor.isNativePlatform()) return null;

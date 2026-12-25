@@ -24,7 +24,11 @@ import {
   runApiAndAudioDiagnostic,
   type DiagnosticResult,
 } from '../services/saavnApi';
-import { DEFAULT_PIPED_INSTANCES } from '../services/youtubeApi';
+import {
+  DEFAULT_PIPED_INSTANCES,
+  runYouTubeDiagnostic,
+  type YouTubeDiagnosticResult,
+} from '../services/youtubeApi';
 import {
   checkForOtaUpdate,
   getActiveBundleId,
@@ -54,6 +58,7 @@ export function SettingsScreen() {
 
   const [testing, setTesting] = useState(false);
   const [diag, setDiag] = useState<DiagnosticResult | null>(null);
+  const [ytDiag, setYtDiag] = useState<YouTubeDiagnosticResult | null>(null);
 
   const [bundleId, setBundleId] = useState('...');
   const [checkingOta, setCheckingOta] = useState(false);
@@ -93,9 +98,14 @@ export function SettingsScreen() {
   const handleTestApi = async () => {
     setTesting(true);
     setDiag(null);
+    setYtDiag(null);
     try {
-      const result = await runApiAndAudioDiagnostic(settings.saavnApiOverride);
-      setDiag(result);
+      const [saavnRes, youtubeRes] = await Promise.all([
+        runApiAndAudioDiagnostic(settings.saavnApiOverride),
+        runYouTubeDiagnostic(settings.pipedInstances),
+      ]);
+      setDiag(saavnRes);
+      setYtDiag(youtubeRes);
     } finally {
       setTesting(false);
     }
@@ -435,7 +445,7 @@ export function SettingsScreen() {
                 Diagnostics
               </h2>
               <p className="text-[11.5px] text-white/55 truncate">
-                Test JioSaavn direct IP & 320 kbps CDN
+                Test JioSaavn 320k & YouTube InnerTube Range check
               </p>
             </div>
           </div>
@@ -467,8 +477,8 @@ export function SettingsScreen() {
                 <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
               )}
               {diag.ok
-                ? `HTTP ${diag.httpStatus} · ${diag.count} tracks (${diag.mode})`
-                : `Failed (${diag.mode}): ${diag.error}`}
+                ? `JioSaavn · HTTP ${diag.httpStatus} · ${diag.count} tracks (${diag.mode})`
+                : `JioSaavn Failed (${diag.mode}): ${diag.error}`}
             </div>
             {diag.firstTrackTitle && (
               <p className="text-white/80 truncate">
@@ -476,6 +486,45 @@ export function SettingsScreen() {
               </p>
             )}
             {diag.streamStatus && <p className="text-white/70 break-words">{diag.streamStatus}</p>}
+          </div>
+        )}
+
+        {ytDiag && (
+          <div
+            className={`mt-2.5 rounded-2xl p-3 text-[12px] border space-y-1 ${
+              ytDiag.ok
+                ? 'bg-emerald-500/10 border-emerald-400/25 text-emerald-100'
+                : 'bg-rose-500/12 border-rose-400/25 text-rose-100'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 font-bold">
+              {ytDiag.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              )}
+              {ytDiag.ok
+                ? `YouTube · ${ytDiag.resolver || 'Resolved'}`
+                : `YouTube Failed: ${ytDiag.error || ytDiag.rangeStatusLabel || 'Unknown error'}`}
+            </div>
+            {ytDiag.sampleTitle && (
+              <p className="text-white/80 truncate">
+                Sample: <span className="font-semibold text-white">{ytDiag.sampleTitle}</span>
+              </p>
+            )}
+            {(ytDiag.mimeType || ytDiag.bitrateLabel) && (
+              <p className="text-white/75 break-words font-mono text-[11px]">
+                {ytDiag.mimeType || 'audio'}
+                {ytDiag.itag ? ` · itag ${ytDiag.itag}` : ''}
+                {ytDiag.bitrateLabel ? ` · ${ytDiag.bitrateLabel}` : ''}
+                {typeof ytDiag.expiresInMin === 'number' ? ` · exp ${ytDiag.expiresInMin}m` : ''}
+              </p>
+            )}
+            {ytDiag.rangeStatusLabel && (
+              <p className="text-white/70 break-words">
+                Range (0-1024): {ytDiag.rangeStatusLabel}
+              </p>
+            )}
           </div>
         )}
       </section>

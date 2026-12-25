@@ -4,7 +4,6 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 const DEFAULT_PIPED_INSTANCES = [
-  'https://pipedapi.kavin.rocks',
   'https://api.piped.private.coffee',
   'https://pipedapi.adminforge.de',
   'https://pipedapi.in.projectsegfau.lt',
@@ -15,7 +14,6 @@ const ALLOWED_STREAM_SUFFIXES = [
   'saavncdn.com',
   'googlevideo.com',
   'jiosaavn.com',
-  'kavin.rocks',
   'private.coffee',
   'adminforge.de',
   'projectsegfau.lt',
@@ -131,23 +129,36 @@ async function innertubeSearch(query: string): Promise<{ items: unknown[] } | nu
 async function innertubeStreams(videoId: string): Promise<Record<string, unknown> | null> {
   const clients = [
     {
-      ua: 'com.google.android.youtube/19.44.38 (Linux; U; Android 14) gzip',
+      name: 'ANDROID_VR',
+      ua: 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
       client: {
-        clientName: 'ANDROID',
-        clientVersion: '19.44.38',
-        androidSdkVersion: 34,
+        clientName: 'ANDROID_VR',
+        clientVersion: '1.65.10',
+        androidSdkVersion: 32,
         hl: 'en',
-        gl: 'US',
+        gl: 'IN',
       },
     },
     {
-      ua: 'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X)',
+      name: 'IOS',
+      ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)',
       client: {
         clientName: 'IOS',
-        clientVersion: '19.45.4',
+        clientVersion: '20.10.4',
         deviceModel: 'iPhone16,2',
         hl: 'en',
-        gl: 'US',
+        gl: 'IN',
+      },
+    },
+    {
+      name: 'ANDROID',
+      ua: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
+      client: {
+        clientName: 'ANDROID',
+        clientVersion: '20.10.38',
+        androidSdkVersion: 34,
+        hl: 'en',
+        gl: 'IN',
       },
     },
   ];
@@ -161,7 +172,7 @@ async function innertubeStreams(videoId: string): Promise<Record<string, unknown
         headers: {
           'Content-Type': 'application/json',
           'User-Agent': cfg.ua,
-          'Accept-Language': 'en-US,en;q=0.9',
+          'Accept-Language': 'en-IN,en;q=0.9',
         },
         body: JSON.stringify({
           context: { client: cfg.client },
@@ -184,6 +195,7 @@ async function innertubeStreams(videoId: string): Promise<Record<string, unknown
         streamingData?: {
           adaptiveFormats?: Array<{
             url?: string;
+            itag?: number;
             mimeType?: string;
             bitrate?: number;
             averageBitrate?: number;
@@ -200,6 +212,7 @@ async function innertubeStreams(videoId: string): Promise<Record<string, unknown
           const codecMatch = mime.match(/codecs="([^"]+)"/i);
           return {
             url: f.url!,
+            itag: f.itag,
             mimeType: mime,
             bitrate: f.averageBitrate || f.bitrate || 0,
             format: isMp4 ? 'M4A' : 'WEBM',
@@ -215,7 +228,8 @@ async function innertubeStreams(videoId: string): Promise<Record<string, unknown
           duration: Number(data.videoDetails?.lengthSeconds || 0) || 0,
           thumbnailUrl: thumbs.length > 0 ? thumbs[thumbs.length - 1].url || '' : '',
           audioStreams,
-          provider: 'innertube',
+          userAgent: cfg.ua,
+          provider: `InnerTube · ${cfg.name}`,
         };
       }
     } catch {

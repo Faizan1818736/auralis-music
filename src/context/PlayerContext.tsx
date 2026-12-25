@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { MediaSession } from '@capgo/capacitor-media-session';
 import type { RepeatMode, Track } from '../types/music';
 import {
@@ -17,9 +17,14 @@ import {
   findAlternateProviderTrack,
 } from '../services/musicProvider';
 import { getOfflineBlobRecord } from '../services/downloadStore';
+import { NativeAudio } from '../services/nativePlugins';
 import { addListenSeconds, recordValidPlay } from '../services/statsStore';
+import { isStreamUrlExpired } from '../services/youtubeApi';
 import { useLibrary } from './LibraryContext';
 import { useTheme } from './ThemeContext';
+
+const SAAVN_MOBILE_UA =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36';
 
 interface PlayerContextValue {
   currentTrack: Track | null;
@@ -71,6 +76,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const { updateAdaptiveFromArtwork } = useTheme();
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const activeEngineRef = useRef<'native' | 'web'>('web');
+  const nativeTimeRef = useRef(0);
+  const nativeDurationRef = useRef(0);
+  const nativeHasMediaRef = useRef(false);
   const activeObjectUrlRef = useRef<string | null>(null);
   const fallbackAttemptRef = useRef<{
     trackId: string;
@@ -82,6 +91,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     bitrateIdx: 0,
     triedAlternate: false,
     usingOfflineBlob: false,
+  });
+  const ytRefreshAttemptRef = useRef<{
+    trackId: string;
+    skippedResolvers: string[];
+    count: number;
+  }>({
+    trackId: '',
+    skippedResolvers: [],
+    count: 0,
   });
   const listenTrackerRef = useRef<{
     trackId: string;
@@ -99,6 +117,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const playRequestIdRef = useRef(0);
   const fetchingRelatedForRef = useRef('');
   const mediaSessionInitializedRef = useRef(false);
+  const handleStreamErrorRef = useRef<(errText: string, httpStatus?: number) => Promise<void>>(
+    async () => {},
+  );
+  const handleTrackEndedRef = useRef<() => void>(() => {});
+  const handleListenProgressRef = useRef<(t: number, dur: number) => void>(() => {});
 
   const [queue, setQueue] = useState<Track[]>([]);
   const [currentIndex, setCurrentIndex] = useState(-1);
@@ -128,8 +151,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     shuffle,
     repeat,
     settings,
+    volume,
   });
-  stateRef.current = { queue, currentIndex, currentTrack, shuffle, repeat, settings };
+  stateRef.current = { queue, currentIndex, currentTrack, shuffle, repeat, settings, volume };
 
   const revokeActiveBlobUrl = useCallback(() => {
     if (activeObjectUrlRef.current) {
@@ -137,6 +161,105 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       activeObjectUrlRef.current = null;
     }
   }, []);
+
+  const getActiveTime = useCallback(() => {
+    if (activeEngineRef.current === 'native') return nativeTimeRef.current;
+    return audioRef.current?.currentTime || 0;
+  }, []);
+
+  const getActiveDuration = useCallback(() => {
+    if (activeEngineRef.current === 'native') {
+      return nativeDurationRef.current || stateRef.current.currentTrack?.durationSec || 0;
+    }
+    const d = audioRef.current?.duration;
+    return Number.isFinite(d) && d && d > 0
+      ? d
+      : stateRef.current.currentTrack?.durationSec || 0;
+  }, []);
+
+  const stopInactiveEngine = useCallback((targetEngine: 'native' | 'web') => {
+    if (targetEngine === 'native') {
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        if (audio.src) {
+          audio.removeAttribute('src');
+          audio.load();
+        }
+      }
+    } else if (Capacitor.isNativePlatform() && nativeHasMediaRef.current) {
+      nativeHasMediaRef.current = false;
+      NativeAudio.stop().catch(() => {});
+    }
+  }, []);
+
+  /**
+   * Unified Audio Adapter:
+   * - On Android native, plays remote http(s) URLs via Media3 ExoPlayer (custom User-Agent,
+   *   NO WebView Origin/CORS headers, native byte-range 206 streaming).
+   * - On Web preview OR for local/offline IndexedDB blob: URLs, uses HTML5 <audio>.
+   */
+  const loadIntoEngine = useCallback(
+    async (
+      track: Track,
+      streamUrl: string,
+      options: { startPositionSec?: number; autoPlay?: boolean } = {},
+    ) => {
+      const startPositionSec =
+        options.startPositionSec && options.startPositionSec > 0 ? options.startPositionSec : 0;
+      const autoPlay = options.autoPlay ?? true;
+      const useNative = Capacitor.isNativePlatform() && /^https?:\/\//i.test(streamUrl);
+
+      activeEngineRef.current = useNative ? 'native' : 'web';
+      stopInactiveEngine(activeEngineRef.current);
+
+      if (useNative) {
+        nativeHasMediaRef.current = true;
+        nativeTimeRef.current = startPositionSec;
+        nativeDurationRef.current = track.durationSec || 0;
+
+        const isYouTube = track.source === 'youtube';
+        const userAgent = isYouTube ? track.streamUserAgent || undefined : SAAVN_MOBILE_UA;
+        const headers = isYouTube
+          ? undefined
+          : track.source === 'saavn'
+            ? { Referer: 'https://www.jiosaavn.com/' }
+            : undefined;
+
+        await NativeAudio.setVolume({ volume: stateRef.current.volume }).catch(() => {});
+        await NativeAudio.load({
+          url: streamUrl,
+          userAgent,
+          headers,
+          autoPlay,
+          startPositionSec,
+        });
+        return;
+      }
+
+      const audio = audioRef.current;
+      if (!audio) return;
+      audio.volume = stateRef.current.volume;
+      audio.removeAttribute('crossorigin');
+      audio.src = streamUrl;
+      audio.load();
+      if (startPositionSec > 1) {
+        audio.addEventListener(
+          'loadedmetadata',
+          () => {
+            if (startPositionSec < (audio.duration || Infinity)) {
+              audio.currentTime = startPositionSec;
+            }
+          },
+          { once: true },
+        );
+      }
+      if (autoPlay) {
+        await audio.play();
+      }
+    },
+    [stopInactiveEngine],
+  );
 
   useEffect(() => {
     const audio = new Audio();
@@ -151,6 +274,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.volume = volume;
+    if (Capacitor.isNativePlatform()) {
+      NativeAudio.setVolume({ volume }).catch(() => {});
+    }
   }, [volume]);
 
   useEffect(() => {
@@ -159,10 +285,52 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }, [currentTrack?.id, currentTrack?.artworkUrl, updateAdaptiveFromArtwork]);
 
+  // Shared listening stats tracker for both HTML5 <audio> and Media3 ExoPlayer
+  const handleListenProgress = useCallback(
+    (t: number, rawDuration: number) => {
+      const active = stateRef.current.currentTrack;
+      if (!active) return;
+
+      const tracker = listenTrackerRef.current;
+      if (tracker.trackId !== active.id) {
+        tracker.trackId = active.id;
+        tracker.lastTime = t;
+        tracker.accumulatedSec = 0;
+        tracker.flushedExtraSec = 0;
+        tracker.recordedPlay = false;
+        return;
+      }
+
+      const delta = t - tracker.lastTime;
+      tracker.lastTime = t;
+      // Ignore seeks / jumps and pauses
+      if (delta > 0 && delta < 3) {
+        tracker.accumulatedSec += delta;
+        const dur = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : active.durationSec;
+        const threshold = dur > 0 && dur < 50 ? Math.max(8, dur * 0.5) : 25;
+
+        if (!tracker.recordedPlay && tracker.accumulatedSec >= threshold) {
+          tracker.recordedPlay = true;
+          tracker.flushedExtraSec = tracker.accumulatedSec;
+          const saved = recordValidPlay(
+            { ...active, durationSec: dur || active.durationSec },
+            tracker.accumulatedSec,
+          );
+          if (saved) notifyStatsChanged();
+        } else if (tracker.recordedPlay && tracker.accumulatedSec - tracker.flushedExtraSec >= 10) {
+          const extra = tracker.accumulatedSec - tracker.flushedExtraSec;
+          tracker.flushedExtraSec = tracker.accumulatedSec;
+          addListenSeconds(active.id, extra);
+          notifyStatsChanged();
+        }
+      }
+    },
+    [notifyStatsChanged],
+  );
+  handleListenProgressRef.current = handleListenProgress;
+
   const triggerSmartReplace = useCallback(
     async (active: Track, reason: string): Promise<boolean> => {
-      const audio = audioRef.current;
-      if (!audio) return false;
       if (!stateRef.current.settings.autoFallback) return false;
       if (fallbackAttemptRef.current.triedAlternate) return false;
       if (active.source === 'local') return false;
@@ -178,17 +346,20 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       ) {
         revokeActiveBlobUrl();
         setCurrentTrack(replacement);
+        setQueue((prev) => prev.map((t) => (t.id === active.id ? replacement : t)));
         showToast(
           replacement.source === 'youtube'
             ? 'Switched to YouTube backup'
             : `Switched to JioSaavn ${replacement.qualityLabel}`,
         );
-        audio.removeAttribute('crossorigin');
-        audio.src = replacement.streamUrl;
-        audio.load();
-        await audio.play().catch(() => {});
-        setIsLoadingAudio(false);
-        return true;
+        try {
+          await loadIntoEngine(replacement, replacement.streamUrl, { autoPlay: true });
+          setIsPlaying(true);
+          setIsLoadingAudio(false);
+          return true;
+        } catch {
+          // Fall through to showing original error
+        }
       }
 
       setIsLoadingAudio(false);
@@ -197,14 +368,123 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       showToast(reason);
       return false;
     },
-    [revokeActiveBlobUrl, showToast],
+    [loadIntoEngine, revokeActiveBlobUrl, showToast],
   );
+
+  // Shared error recovery pipeline (offline guard -> JioSaavn step-down -> YouTube client/expiry refresh -> Smart Replace)
+  const handleStreamError = useCallback(
+    async (errText: string, httpStatus?: number) => {
+      const active = stateRef.current.currentTrack;
+      if (!active) return;
+
+      if (fallbackAttemptRef.current.usingOfflineBlob) {
+        setIsLoadingAudio(false);
+        setIsPlaying(false);
+        setPlaybackError(`Offline file error: ${errText}`);
+        showToast(`Offline file error: ${errText}`);
+        return;
+      }
+
+      if (fallbackAttemptRef.current.trackId !== active.id) {
+        fallbackAttemptRef.current = {
+          trackId: active.id,
+          bitrateIdx: 0,
+          triedAlternate: false,
+          usingOfflineBlob: false,
+        };
+      }
+
+      // 1) Step down JioSaavn bitrates first (320k -> 160k -> unmodified decrypted URL)
+      if (active.source === 'saavn' && active.fallbackUrls && active.fallbackUrls.length > 1) {
+        const nextBitrateIdx = fallbackAttemptRef.current.bitrateIdx + 1;
+        if (nextBitrateIdx < active.fallbackUrls.length) {
+          fallbackAttemptRef.current.bitrateIdx = nextBitrateIdx;
+          const nextOpt = active.fallbackUrls[nextBitrateIdx];
+          const updatedTrack: Track = {
+            ...active,
+            streamUrl: nextOpt.url,
+            qualityLabel: nextOpt.quality,
+            sourceDetail: `JioSaavn · ${nextOpt.quality.replace('k', ' kbps')}`,
+          };
+          setCurrentTrack(updatedTrack);
+          showToast(`Stepped down to ${nextOpt.quality}`);
+          try {
+            await loadIntoEngine(updatedTrack, nextOpt.url, { autoPlay: true });
+          } catch {
+            // let next error event continue recovery
+          }
+          return;
+        }
+      }
+
+      // 2) YouTube stream expired or returned 403/error -> refresh & cycle InnerTube clients before Smart Replace
+      if (active.source === 'youtube') {
+        if (ytRefreshAttemptRef.current.trackId !== active.id) {
+          ytRefreshAttemptRef.current = {
+            trackId: active.id,
+            skippedResolvers: [],
+            count: 0,
+          };
+        }
+
+        const wasExpired = isStreamUrlExpired(active.streamUrl, active.streamExpiresAt);
+        if (ytRefreshAttemptRef.current.count < 3) {
+          const skip = [...ytRefreshAttemptRef.current.skippedResolvers];
+          // If the URL wasn't simply expired, skip the client that just failed (e.g. HTTP 403)
+          if (!wasExpired && active.streamResolver && !skip.includes(active.streamResolver)) {
+            skip.push(active.streamResolver);
+          }
+          ytRefreshAttemptRef.current = {
+            trackId: active.id,
+            skippedResolvers: skip,
+            count: ytRefreshAttemptRef.current.count + 1,
+          };
+
+          const resumePos = getActiveTime();
+          setIsLoadingAudio(true);
+          showToast(
+            httpStatus === 403 || wasExpired
+              ? 'Refreshing YouTube stream…'
+              : 'Trying alternate YouTube client…',
+          );
+
+          const refreshed = await ensurePlayableTrack(active, stateRef.current.settings, {
+            forceFreshYouTube: true,
+            skipResolvers: skip,
+          });
+          if (refreshed.streamUrl && stateRef.current.currentTrack?.id === active.id) {
+            setCurrentTrack(refreshed);
+            setQueue((prev) => prev.map((t) => (t.id === active.id ? refreshed : t)));
+            try {
+              await loadIntoEngine(refreshed, refreshed.streamUrl, {
+                autoPlay: true,
+                startPositionSec: resumePos > 1 ? resumePos : 0,
+              });
+              setIsPlaying(true);
+              setIsLoadingAudio(false);
+              return;
+            } catch {
+              // continue to Smart Replace below
+            }
+          }
+        }
+      }
+
+      // 3) Bloomee-style Smart Replace (alternate source closest duration match)
+      const replaced = await triggerSmartReplace(active, errText);
+      if (!replaced) {
+        setIsLoadingAudio(false);
+        setIsPlaying(false);
+        setPlaybackError(errText);
+        showToast(errText);
+      }
+    },
+    [getActiveTime, loadIntoEngine, showToast, triggerSmartReplace],
+  );
+  handleStreamErrorRef.current = handleStreamError;
 
   const startStream = useCallback(
     async (track: Track, allowFallbackReset = true) => {
-      const audio = audioRef.current;
-      if (!audio) return;
-
       const reqId = ++playRequestIdRef.current;
       setPlaybackError(null);
       setIsLoadingAudio(true);
@@ -215,6 +495,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           bitrateIdx: 0,
           triedAlternate: false,
           usingOfflineBlob: false,
+        };
+        ytRefreshAttemptRef.current = {
+          trackId: track.id,
+          skippedResolvers: [],
+          count: 0,
         };
         listenTrackerRef.current = {
           trackId: track.id,
@@ -244,10 +529,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           setCurrentTrack(offlineTrack);
           setCurrentTime(0);
           setDuration(track.durationSec || 0);
-          audio.removeAttribute('crossorigin');
-          audio.src = objectUrl;
-          audio.load();
-          await audio.play();
+          await loadIntoEngine(offlineTrack, objectUrl, { autoPlay: true });
           if (reqId === playRequestIdRef.current) {
             setIsPlaying(true);
             setIsLoadingAudio(false);
@@ -255,8 +537,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        // 2) Resolve stream URL fresh (on-demand Saavn details or fresh YouTube InnerTube URL)
-        const playable = await ensurePlayableTrack(track, stateRef.current.settings);
+        // 2) Resolve stream URL fresh (on-demand Saavn details or fresh non-expired YouTube InnerTube URL)
+        const playable = await ensurePlayableTrack(track, stateRef.current.settings, {
+          forceFreshYouTube: track.source === 'youtube',
+        });
         if (reqId !== playRequestIdRef.current) return;
 
         if (!playable.streamUrl) {
@@ -276,13 +560,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setCurrentTime(0);
         setDuration(playable.durationSec || 0);
 
-        audio.removeAttribute('crossorigin');
-        audio.src = playable.streamUrl;
-        audio.load();
-        await audio.play();
+        await loadIntoEngine(playable, playable.streamUrl, { autoPlay: true });
         if (reqId === playRequestIdRef.current) {
           setIsPlaying(true);
-          setIsLoadingAudio(false);
+          if (activeEngineRef.current === 'web') {
+            setIsLoadingAudio(false);
+          }
         }
       } catch (err) {
         if (reqId === playRequestIdRef.current) {
@@ -295,7 +578,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [revokeActiveBlobUrl, showToast, triggerSmartReplace],
+    [loadIntoEngine, revokeActiveBlobUrl, showToast, triggerSmartReplace],
   );
 
   const playTrack = useCallback(
@@ -360,17 +643,58 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playIndex(idx + 1);
     } else if (rep === 'all') {
       playIndex(0);
-    } else if (audioRef.current) {
-      audioRef.current.pause();
+    } else {
+      if (activeEngineRef.current === 'native') {
+        NativeAudio.pause().catch(() => {});
+      } else {
+        audioRef.current?.pause();
+      }
       setIsPlaying(false);
     }
   }, [playIndex]);
 
+  const handleTrackEnded = useCallback(() => {
+    if (stateRef.current.repeat === 'one') {
+      if (activeEngineRef.current === 'native') {
+        NativeAudio.seek({ positionSec: 0 })
+          .then(() => NativeAudio.play())
+          .catch(() => {});
+        nativeTimeRef.current = 0;
+        setCurrentTime(0);
+      } else if (audioRef.current) {
+        audioRef.current.currentTime = 0;
+        audioRef.current.play().catch(() => {});
+      }
+      return;
+    }
+    playNextTrack();
+  }, [playNextTrack]);
+  handleTrackEndedRef.current = handleTrackEnded;
+
+  const seekTo = useCallback(
+    (seconds: number) => {
+      if (!Number.isFinite(seconds)) return;
+      const maxDur = getActiveDuration();
+      const clamped = Math.max(0, Math.min(seconds, maxDur > 0 ? maxDur : seconds));
+
+      if (activeEngineRef.current === 'native') {
+        nativeTimeRef.current = clamped;
+        setCurrentTime(clamped);
+        NativeAudio.seek({ positionSec: clamped }).catch(() => {});
+        return;
+      }
+
+      const audio = audioRef.current;
+      if (!audio) return;
+      audio.currentTime = clamped;
+      setCurrentTime(clamped);
+    },
+    [getActiveDuration],
+  );
+
   const playPrevTrack = useCallback(() => {
-    const audio = audioRef.current;
-    if (audio && audio.currentTime > 3) {
-      audio.currentTime = 0;
-      setCurrentTime(0);
+    if (getActiveTime() > 3) {
+      seekTo(0);
       return;
     }
     const { queue: q, currentIndex: idx, repeat: rep } = stateRef.current;
@@ -379,156 +703,183 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playIndex(idx - 1);
     } else if (rep === 'all') {
       playIndex(q.length - 1);
-    } else if (audio) {
-      audio.currentTime = 0;
-      setCurrentTime(0);
+    } else {
+      seekTo(0);
     }
-  }, [playIndex]);
+  }, [getActiveTime, playIndex, seekTo]);
 
-  const togglePlayPause = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio || !stateRef.current.currentTrack) return;
+  const resumePlayback = useCallback(() => {
+    const active = stateRef.current.currentTrack;
+    if (!active) return;
 
-    if (audio.paused) {
-      if (!audio.src) {
-        startStream(stateRef.current.currentTrack, false);
+    if (activeEngineRef.current === 'native') {
+      if (!nativeHasMediaRef.current || (active.source === 'youtube' && isStreamUrlExpired(active.streamUrl, active.streamExpiresAt))) {
+        startStream(active, false);
         return;
       }
-      audio
-        .play()
+      NativeAudio.play()
         .then(() => setIsPlaying(true))
-        .catch(() => {
-          if (stateRef.current.currentTrack) startStream(stateRef.current.currentTrack, false);
-        });
-    } else {
-      audio.pause();
-      setIsPlaying(false);
+        .catch(() => startStream(active, false));
+      return;
     }
+
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!audio.src || (active.source === 'youtube' && isStreamUrlExpired(active.streamUrl, active.streamExpiresAt))) {
+      startStream(active, false);
+      return;
+    }
+    audio
+      .play()
+      .then(() => setIsPlaying(true))
+      .catch(() => startStream(active, false));
   }, [startStream]);
 
-  const seekTo = useCallback((seconds: number) => {
-    const audio = audioRef.current;
-    if (!audio || !Number.isFinite(seconds)) return;
-    const clamped = Math.max(
-      0,
-      Math.min(seconds, audio.duration || stateRef.current.currentTrack?.durationSec || seconds),
-    );
-    audio.currentTime = clamped;
-    setCurrentTime(clamped);
+  const pausePlayback = useCallback(() => {
+    if (activeEngineRef.current === 'native') {
+      NativeAudio.pause().catch(() => {});
+    } else {
+      audioRef.current?.pause();
+    }
+    setIsPlaying(false);
   }, []);
 
-  // HTMLAudioElement listeners with JioSaavn bitrate step-down + Bloomee Smart Replace
+  const togglePlayPause = useCallback(() => {
+    if (!stateRef.current.currentTrack) return;
+    if (isPlaying) {
+      pausePlayback();
+    } else {
+      resumePlayback();
+    }
+  }, [isPlaying, pausePlayback, resumePlayback]);
+
+  // Native Media3 ExoPlayer listeners (Android APK only)
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    let disposed = false;
+    const handles: PluginListenerHandle[] = [];
+
+    const setup = async () => {
+      try {
+        const hState = await NativeAudio.addListener('stateChange', (evt) => {
+          if (activeEngineRef.current !== 'native') return;
+          setIsPlaying(Boolean(evt.isPlaying));
+          setIsLoadingAudio(Boolean(evt.isBuffering));
+          if (typeof evt.currentTime === 'number' && Number.isFinite(evt.currentTime)) {
+            nativeTimeRef.current = evt.currentTime;
+            setCurrentTime(evt.currentTime);
+          }
+          if (typeof evt.duration === 'number' && Number.isFinite(evt.duration) && evt.duration > 0) {
+            nativeDurationRef.current = evt.duration;
+            setDuration(evt.duration);
+          }
+        });
+        if (disposed) {
+          hState.remove();
+          return;
+        }
+        handles.push(hState);
+
+        const hTime = await NativeAudio.addListener('timeUpdate', (evt) => {
+          if (activeEngineRef.current !== 'native') return;
+          const t = Number.isFinite(evt.currentTime) ? evt.currentTime : 0;
+          const d = Number.isFinite(evt.duration) && evt.duration > 0 ? evt.duration : nativeDurationRef.current;
+          nativeTimeRef.current = t;
+          if (d > 0) {
+            nativeDurationRef.current = d;
+            setDuration(d);
+          }
+          setCurrentTime(t);
+          handleListenProgressRef.current(t, d);
+        });
+        if (disposed) {
+          hTime.remove();
+          return;
+        }
+        handles.push(hTime);
+
+        const hEnd = await NativeAudio.addListener('ended', () => {
+          if (activeEngineRef.current !== 'native') return;
+          handleTrackEndedRef.current();
+        });
+        if (disposed) {
+          hEnd.remove();
+          return;
+        }
+        handles.push(hEnd);
+
+        const hErr = await NativeAudio.addListener('error', (evt) => {
+          if (activeEngineRef.current !== 'native') return;
+          const msg = evt.message || 'Native ExoPlayer error';
+          handleStreamErrorRef.current(msg, evt.httpStatus);
+        });
+        if (disposed) {
+          hErr.remove();
+          return;
+        }
+        handles.push(hErr);
+      } catch {
+        // Ignore if native plugin unavailable
+      }
+    };
+
+    setup();
+
+    return () => {
+      disposed = true;
+      for (const h of handles) {
+        try {
+          h.remove();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
+
+  // HTMLAudioElement listeners (Web preview & offline/local blob: playback)
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
 
     const onPlay = () => {
+      if (activeEngineRef.current !== 'web') return;
       setIsPlaying(true);
       setIsLoadingAudio(false);
     };
-    const onPause = () => setIsPlaying(false);
-    const onWaiting = () => setIsLoadingAudio(true);
-    const onCanPlay = () => setIsLoadingAudio(false);
+    const onPause = () => {
+      if (activeEngineRef.current !== 'web') return;
+      setIsPlaying(false);
+    };
+    const onWaiting = () => {
+      if (activeEngineRef.current !== 'web') return;
+      setIsLoadingAudio(true);
+    };
+    const onCanPlay = () => {
+      if (activeEngineRef.current !== 'web') return;
+      setIsLoadingAudio(false);
+    };
     const onTimeUpdate = () => {
+      if (activeEngineRef.current !== 'web') return;
       const t = audio.currentTime;
       setCurrentTime(t);
-
-      const active = stateRef.current.currentTrack;
-      if (!active) return;
-
-      const tracker = listenTrackerRef.current;
-      if (tracker.trackId !== active.id) {
-        tracker.trackId = active.id;
-        tracker.lastTime = t;
-        tracker.accumulatedSec = 0;
-        tracker.flushedExtraSec = 0;
-        tracker.recordedPlay = false;
-        return;
-      }
-
-      const delta = t - tracker.lastTime;
-      tracker.lastTime = t;
-      // Ignore seeks / jumps and pauses
-      if (delta > 0 && delta < 3) {
-        tracker.accumulatedSec += delta;
-        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : active.durationSec;
-        const threshold = dur > 0 && dur < 50 ? Math.max(8, dur * 0.5) : 25;
-
-        if (!tracker.recordedPlay && tracker.accumulatedSec >= threshold) {
-          tracker.recordedPlay = true;
-          tracker.flushedExtraSec = tracker.accumulatedSec;
-          const saved = recordValidPlay({ ...active, durationSec: dur || active.durationSec }, tracker.accumulatedSec);
-          if (saved) notifyStatsChanged();
-        } else if (tracker.recordedPlay && tracker.accumulatedSec - tracker.flushedExtraSec >= 10) {
-          const extra = tracker.accumulatedSec - tracker.flushedExtraSec;
-          tracker.flushedExtraSec = tracker.accumulatedSec;
-          addListenSeconds(active.id, extra);
-          notifyStatsChanged();
-        }
-      }
+      handleListenProgressRef.current(t, audio.duration);
     };
     const onLoadedMetadata = () => {
+      if (activeEngineRef.current !== 'web') return;
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         setDuration(audio.duration);
       }
     };
     const onEnded = () => {
-      if (stateRef.current.repeat === 'one') {
-        audio.currentTime = 0;
-        audio.play().catch(() => {});
-        return;
-      }
-      playNextTrack();
+      if (activeEngineRef.current !== 'web') return;
+      handleTrackEndedRef.current();
     };
-
-    const onError = async () => {
-      const active = stateRef.current.currentTrack;
-      if (!active) return;
+    const onError = () => {
+      if (activeEngineRef.current !== 'web') return;
       const errText = describeMediaError(audio.error);
-
-      if (fallbackAttemptRef.current.usingOfflineBlob) {
-        setIsLoadingAudio(false);
-        setIsPlaying(false);
-        setPlaybackError(`Offline file error: ${errText}`);
-        showToast(`Offline file error: ${errText}`);
-        return;
-      }
-
-      if (fallbackAttemptRef.current.trackId !== active.id) {
-        fallbackAttemptRef.current = {
-          trackId: active.id,
-          bitrateIdx: 0,
-          triedAlternate: false,
-          usingOfflineBlob: false,
-        };
-      }
-
-      // 1) Step down JioSaavn bitrates first (320k -> 160k -> unmodified decrypted URL)
-      if (active.source === 'saavn' && active.fallbackUrls && active.fallbackUrls.length > 1) {
-        const nextBitrateIdx = fallbackAttemptRef.current.bitrateIdx + 1;
-        if (nextBitrateIdx < active.fallbackUrls.length) {
-          fallbackAttemptRef.current.bitrateIdx = nextBitrateIdx;
-          const nextOpt = active.fallbackUrls[nextBitrateIdx];
-          setCurrentTrack((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  streamUrl: nextOpt.url,
-                  qualityLabel: nextOpt.quality,
-                  sourceDetail: `JioSaavn · ${nextOpt.quality.replace('k', ' kbps')}`,
-                }
-              : prev,
-          );
-          showToast(`Stepped down to ${nextOpt.quality}`);
-          audio.src = nextOpt.url;
-          audio.load();
-          audio.play().catch(() => {});
-          return;
-        }
-      }
-
-      // 2) Bloomee-style Smart Replace (alternate source closest duration match)
-      await triggerSmartReplace(active, errText);
+      handleStreamErrorRef.current(errText);
     };
 
     audio.addEventListener('play', onPlay);
@@ -550,7 +901,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
     };
-  }, [playNextTrack, showToast, triggerSmartReplace]);
+  }, []);
 
   // Auto-populate Up Next related tracks
   useEffect(() => {
@@ -584,10 +935,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (!mediaSessionInitializedRef.current) {
           mediaSessionInitializedRef.current = true;
           MediaSession.setActionHandler({ action: 'play' }, () => {
-            audioRef.current?.play().catch(() => {});
+            resumePlayback();
           }).catch(() => {});
           MediaSession.setActionHandler({ action: 'pause' }, () => {
-            audioRef.current?.pause();
+            pausePlayback();
           }).catch(() => {});
           MediaSession.setActionHandler({ action: 'previoustrack' }, playPrevTrack).catch(() => {});
           MediaSession.setActionHandler({ action: 'nexttrack' }, playNextTrack).catch(() => {});
@@ -616,10 +967,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           artwork,
         });
         navigator.mediaSession.setActionHandler('play', () => {
-          audioRef.current?.play().catch(() => {});
+          resumePlayback();
         });
         navigator.mediaSession.setActionHandler('pause', () => {
-          audioRef.current?.pause();
+          pausePlayback();
         });
         navigator.mediaSession.setActionHandler('previoustrack', playPrevTrack);
         navigator.mediaSession.setActionHandler('nexttrack', playNextTrack);
@@ -630,7 +981,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // ignore unsupported browser handlers
       }
     }
-  }, [currentTrack, isPlaying, playNextTrack, playPrevTrack, seekTo]);
+  }, [currentTrack, isPlaying, pausePlayback, playNextTrack, playPrevTrack, resumePlayback, seekTo]);
 
   useEffect(() => {
     if (!currentTrack || !mediaSessionInitializedRef.current) return;
@@ -754,8 +1105,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const switchAudioSource = useCallback(
     async (explicitTrack?: Track) => {
       const target = explicitTrack || stateRef.current.currentTrack;
-      const audio = audioRef.current;
-      if (!target || !audio) return;
+      if (!target) return;
       if (target.source === 'local') {
         showToast('Local device files have no alternate stream source');
         return;
@@ -774,9 +1124,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }
 
         const resumeTime =
-          stateRef.current.currentTrack?.id === target.id && Number.isFinite(audio.currentTime)
-            ? audio.currentTime
-            : 0;
+          stateRef.current.currentTrack?.id === target.id ? getActiveTime() : 0;
 
         revokeActiveBlobUrl();
         fallbackAttemptRef.current = {
@@ -785,23 +1133,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           triedAlternate: true,
           usingOfflineBlob: false,
         };
+        ytRefreshAttemptRef.current = {
+          trackId: replacement.id,
+          skippedResolvers: [],
+          count: 0,
+        };
         setCurrentTrack(replacement);
         setQueue((prev) => prev.map((t) => (t.id === target.id ? replacement : t)));
-        audio.removeAttribute('crossorigin');
-        audio.src = replacement.streamUrl;
-        audio.load();
-        if (resumeTime > 2) {
-          audio.addEventListener(
-            'loadedmetadata',
-            () => {
-              if (resumeTime < (audio.duration || Infinity)) {
-                audio.currentTime = resumeTime;
-              }
-            },
-            { once: true },
-          );
-        }
-        await audio.play().catch(() => {});
+        await loadIntoEngine(replacement, replacement.streamUrl, {
+          autoPlay: true,
+          startPositionSec: resumeTime > 2 ? resumeTime : 0,
+        });
         setIsPlaying(true);
         setIsLoadingAudio(false);
         showToast(
@@ -814,7 +1156,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         showToast(`Switch failed: ${err instanceof Error ? err.message : 'network error'}`);
       }
     },
-    [revokeActiveBlobUrl, showToast],
+    [getActiveTime, loadIntoEngine, revokeActiveBlobUrl, showToast],
   );
 
   const value = useMemo(

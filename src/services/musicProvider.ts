@@ -1,6 +1,6 @@
 import type { AppSettings, HomeSection, SearchFilter, Track } from '../types/music';
 import { fetchSaavnSongDetails, searchSaavn } from './saavnApi';
-import { resolveYouTubeStream, searchYouTube } from './youtubeApi';
+import { isStreamUrlExpired, resolveYouTubeStream, searchYouTube } from './youtubeApi';
 
 export function toStreamProxyUrl(rawUrl: string): string {
   if (!rawUrl) return '';
@@ -113,7 +113,11 @@ export async function loadHomeFeed(
  * Resolves a fresh playable audio URL right before playback.
  * Always resolves YouTube streams fresh (signed URLs expire quickly).
  */
-export async function ensurePlayableTrack(track: Track, settings: AppSettings): Promise<Track> {
+export async function ensurePlayableTrack(
+  track: Track,
+  settings: AppSettings,
+  options: { skipResolvers?: string[]; forceFreshYouTube?: boolean } = {},
+): Promise<Track> {
   if (track.source === 'local') {
     return track;
   }
@@ -148,20 +152,41 @@ export async function ensurePlayableTrack(track: Track, settings: AppSettings): 
     return track;
   }
 
-  // YouTube: always resolve fresh right before playback
+  // YouTube: never reuse expired googlevideo.com URLs; always preserve exact User-Agent & format metadata
+  const shouldResolveFresh =
+    Boolean(options.forceFreshYouTube) ||
+    Boolean(options.skipResolvers?.length) ||
+    !track.streamUrl ||
+    !track.streamUserAgent ||
+    isStreamUrlExpired(track.streamUrl, track.streamExpiresAt);
+
+  if (!shouldResolveFresh) {
+    return track;
+  }
+
   const videoId = track.videoId || track.id.replace(/^yt_/, '');
   const resolved = await resolveYouTubeStream(videoId, {
     customInstances: settings.pipedInstances,
+    skipResolvers: options.skipResolvers,
   });
   if (resolved) {
     return {
       ...track,
       streamUrl: resolved.url,
+      streamUserAgent: resolved.userAgent,
+      streamMimeType: resolved.mimeType,
+      streamItag: resolved.itag,
+      streamExpiresAt: resolved.expiresAt,
+      streamResolver: resolved.resolver,
       qualityLabel: 'YT',
       sourceDetail: `YouTube · ${resolved.bitrateLabel}`,
     };
   }
-  return track;
+  return {
+    ...track,
+    streamUrl: '',
+    streamExpiresAt: undefined,
+  };
 }
 
 /**

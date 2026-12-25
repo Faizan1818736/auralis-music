@@ -19,7 +19,6 @@ const ALLOWED_HOST_SUFFIXES = [
   'saavncdn.com',
   'googlevideo.com',
   'jiosaavn.com',
-  'kavin.rocks',
   'private.coffee',
   'adminforge.de',
   'projectsegfau.lt',

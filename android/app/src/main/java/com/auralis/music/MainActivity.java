@@ -9,6 +9,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(DisplayRefreshPlugin.class);
         registerPlugin(LocalDownloadPlugin.class);
+        registerPlugin(NativeAudioPlugin.class);
         super.onCreate(savedInstanceState);
         DisplayRefreshPlugin.applySavedRefreshRate(this);
     }
