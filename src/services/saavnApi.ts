@@ -1,6 +1,14 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import CryptoJS from 'crypto-js';
-import type { AudioQuality, Track } from '../types/music';
+import type {
+  ArtistDetail,
+  AudioQuality,
+  CatalogAlbum,
+  CatalogArtist,
+  CatalogPlaylist,
+  CollectionDetail,
+  Track,
+} from '../types/music';
 import { decodeHtmlEntities, makeFallbackArtwork, normalizeCompare } from '../utils/format';
 
 export const DEFAULT_SAAVN_ENDPOINT = 'https://www.jiosaavn.com/api.php';
@@ -480,3 +488,471 @@ export async function runApiAndAudioDiagnostic(apiOverride?: string): Promise<Di
     };
   }
 }
+
+interface RawSaavnAlbum {
+  id?: string;
+  albumid?: string;
+  title?: string;
+  name?: string;
+  subtitle?: string;
+  image?: RawSaavnSong['image'];
+  year?: string | number;
+  language?: string;
+  list_count?: string | number;
+  songCount?: string | number;
+  song_count?: string | number;
+  perma_url?: string;
+  more_info?: {
+    year?: string | number;
+    song_count?: string | number;
+    artistMap?: {
+      primary_artists?: Array<{ name?: string }>;
+      artists?: Array<{ name?: string }>;
+    };
+    music?: string;
+  };
+  artists?: { primary?: Array<{ name?: string }> };
+  primary_artists?: string;
+  list?: RawSaavnSong[];
+  songs?: RawSaavnSong[];
+}
+
+interface RawSaavnArtist {
+  id?: string;
+  artistid?: string;
+  artistId?: string;
+  name?: string;
+  title?: string;
+  subtitle?: string;
+  role?: string;
+  description?: string;
+  image?: RawSaavnSong['image'];
+  isVerified?: boolean;
+  follower_count?: string | number;
+  fan_count?: string | number;
+  topSongs?: RawSaavnSong[];
+  topAlbums?: RawSaavnAlbum[];
+  albums?: RawSaavnAlbum[];
+}
+
+interface RawSaavnPlaylist {
+  id?: string;
+  listid?: string;
+  title?: string;
+  name?: string;
+  subtitle?: string;
+  listname?: string;
+  header_desc?: string;
+  image?: RawSaavnSong['image'];
+  list_count?: string | number;
+  songCount?: string | number;
+  more_info?: {
+    firstname?: string;
+    lastname?: string;
+    artist_name?: string[];
+    song_count?: string | number;
+    username?: string;
+  };
+  list?: RawSaavnSong[];
+  songs?: RawSaavnSong[];
+}
+
+function normalizeSaavnAlbum(raw: RawSaavnAlbum, idx = 0): CatalogAlbum | null {
+  const id = String(raw.id || raw.albumid || '').trim();
+  const title = decodeHtmlEntities(raw.title || raw.name);
+  if (!id || !title) return null;
+
+  const primaryMap = raw.more_info?.artistMap?.primary_artists || raw.more_info?.artistMap?.artists;
+  let artist = '';
+  if (Array.isArray(primaryMap) && primaryMap.length > 0) {
+    artist = primaryMap.map((a) => decodeHtmlEntities(a.name)).filter(Boolean).join(', ');
+  } else if (Array.isArray(raw.artists?.primary) && raw.artists.primary.length > 0) {
+    artist = raw.artists.primary.map((a) => decodeHtmlEntities(a.name)).filter(Boolean).join(', ');
+  } else {
+    artist = decodeHtmlEntities(raw.primary_artists || raw.more_info?.music || raw.subtitle || 'Album');
+  }
+  const year = raw.year || raw.more_info?.year ? String(raw.year || raw.more_info?.year) : undefined;
+  const trackCount = Number(raw.list_count || raw.song_count || raw.songCount || raw.more_info?.song_count || 0) || undefined;
+  const { artworkUrl } = resolveArtworkUrls(raw.image, title);
+
+  return {
+    id: `saavn_album_${id}`,
+    provider: 'saavn',
+    browseId: id,
+    title,
+    artist: artist || 'Unknown Artist',
+    year,
+    trackCount,
+    artworkUrl: artworkUrl || makeFallbackArtwork(title, idx),
+    subtitle: [year, artist || 'Album'].filter(Boolean).join(' • '),
+  };
+}
+
+function normalizeSaavnArtist(raw: RawSaavnArtist, idx = 0): CatalogArtist | null {
+  const id = String(raw.id || raw.artistid || raw.artistId || '').trim();
+  const name = decodeHtmlEntities(raw.name || raw.title);
+  if (!id || !name) return null;
+  const { artworkUrl } = resolveArtworkUrls(raw.image, name);
+  const role = decodeHtmlEntities(raw.role || raw.subtitle || raw.description || 'Artist');
+
+  return {
+    id: `saavn_artist_${id}`,
+    provider: 'saavn',
+    browseId: id,
+    name,
+    subtitle: role || 'Artist',
+    artworkUrl: artworkUrl || makeFallbackArtwork(name, idx),
+  };
+}
+
+function normalizeSaavnPlaylist(raw: RawSaavnPlaylist, idx = 0): CatalogPlaylist | null {
+  const id = String(raw.id || raw.listid || '').trim();
+  const title = decodeHtmlEntities(raw.title || raw.name || raw.listname);
+  if (!id || !title) return null;
+  const { artworkUrl } = resolveArtworkUrls(raw.image, title);
+  const authorParts = [raw.more_info?.firstname, raw.more_info?.lastname].filter(Boolean).join(' ').trim();
+  const author =
+    decodeHtmlEntities(authorParts || raw.more_info?.username || raw.subtitle || raw.header_desc || 'JioSaavn');
+  const trackCount = Number(raw.list_count || raw.songCount || raw.more_info?.song_count || 0) || undefined;
+
+  return {
+    id: `saavn_playlist_${id}`,
+    provider: 'saavn',
+    browseId: id,
+    title,
+    author: author || 'JioSaavn',
+    trackCount,
+    artworkUrl: artworkUrl || makeFallbackArtwork(title, idx),
+    subtitle: [author || 'Playlist', trackCount ? `${trackCount} songs` : ''].filter(Boolean).join(' • '),
+  };
+}
+
+export async function searchSaavnAlbums(
+  query: string,
+  options: { apiOverride?: string; limit?: number } = {},
+): Promise<CatalogAlbum[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const limit = options.limit ?? 20;
+  const base = resolveSaavnEndpointBase(options.apiOverride);
+
+  const url = isWrapperOverride(base)
+    ? `${base.replace(/\/api$/i, '')}/api/search/albums?query=${encodeURIComponent(trimmed)}&page=0&limit=${limit}`
+    : `${base}?__call=search.getAlbumResults&p=1&q=${encodeURIComponent(trimmed)}&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=${limit}`;
+
+  const { data } = await saavnGetJson<{
+    results?: RawSaavnAlbum[];
+    data?: { results?: RawSaavnAlbum[] };
+  }>(url);
+
+  const rawList = Array.isArray(data?.results)
+    ? data.results
+    : Array.isArray(data?.data?.results)
+      ? data.data.results
+      : [];
+
+  return rawList
+    .map((item, i) => normalizeSaavnAlbum(item, i))
+    .filter((x): x is CatalogAlbum => Boolean(x));
+}
+
+export async function searchSaavnArtists(
+  query: string,
+  options: { apiOverride?: string; limit?: number } = {},
+): Promise<CatalogArtist[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const limit = options.limit ?? 20;
+  const base = resolveSaavnEndpointBase(options.apiOverride);
+
+  const url = isWrapperOverride(base)
+    ? `${base.replace(/\/api$/i, '')}/api/search/artists?query=${encodeURIComponent(trimmed)}&page=0&limit=${limit}`
+    : `${base}?__call=search.getArtistResults&p=1&q=${encodeURIComponent(trimmed)}&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=${limit}`;
+
+  const { data } = await saavnGetJson<{
+    results?: RawSaavnArtist[];
+    data?: { results?: RawSaavnArtist[] };
+  }>(url);
+
+  const rawList = Array.isArray(data?.results)
+    ? data.results
+    : Array.isArray(data?.data?.results)
+      ? data.data.results
+      : [];
+
+  return rawList
+    .map((item, i) => normalizeSaavnArtist(item, i))
+    .filter((x): x is CatalogArtist => Boolean(x));
+}
+
+export async function searchSaavnPlaylists(
+  query: string,
+  options: { apiOverride?: string; limit?: number } = {},
+): Promise<CatalogPlaylist[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const limit = options.limit ?? 20;
+  const base = resolveSaavnEndpointBase(options.apiOverride);
+
+  const url = isWrapperOverride(base)
+    ? `${base.replace(/\/api$/i, '')}/api/search/playlists?query=${encodeURIComponent(trimmed)}&page=0&limit=${limit}`
+    : `${base}?__call=search.getPlaylistResults&p=1&q=${encodeURIComponent(trimmed)}&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=${limit}`;
+
+  const { data } = await saavnGetJson<{
+    results?: RawSaavnPlaylist[];
+    data?: { results?: RawSaavnPlaylist[] };
+  }>(url);
+
+  const rawList = Array.isArray(data?.results)
+    ? data.results
+    : Array.isArray(data?.data?.results)
+      ? data.data.results
+      : [];
+
+  return rawList
+    .map((item, i) => normalizeSaavnPlaylist(item, i))
+    .filter((x): x is CatalogPlaylist => Boolean(x));
+}
+
+function mapRawAlbumToDetail(
+  raw: RawSaavnAlbum,
+  preferred: AudioQuality,
+  fallbackId = '',
+): CollectionDetail {
+  const title = decodeHtmlEntities(raw.title || raw.name || 'Album');
+  const year = raw.year || raw.more_info?.year ? String(raw.year || raw.more_info?.year) : undefined;
+  const { artworkUrl } = resolveArtworkUrls(raw.image, title);
+  const rawSongs = Array.isArray(raw.list) ? raw.list : Array.isArray(raw.songs) ? raw.songs : [];
+  const tracks = rawSongs
+    .map((s) => normalizeSaavnSong(s, preferred))
+    .filter((t): t is Track => Boolean(t));
+  const artist =
+    decodeHtmlEntities(
+      raw.primary_artists ||
+        raw.more_info?.music ||
+        raw.subtitle ||
+        tracks[0]?.artist ||
+        'JioSaavn',
+    );
+  return {
+    id: `saavn_album_${raw.id || raw.albumid || fallbackId}`,
+    provider: 'saavn',
+    kind: 'album',
+    title,
+    subtitle: [artist, year].filter(Boolean).join(' • ') || 'Album',
+    artworkUrl: artworkUrl || tracks[0]?.artworkUrl || makeFallbackArtwork(title),
+    year,
+    trackCount: tracks.length || Number(raw.list_count || raw.songCount || 0) || 0,
+    tracks,
+  };
+}
+
+function mapRawPlaylistToDetail(
+  raw: RawSaavnPlaylist,
+  preferred: AudioQuality,
+  fallbackId = '',
+): CollectionDetail {
+  const title = decodeHtmlEntities(raw.title || raw.name || raw.listname || 'Playlist');
+  const { artworkUrl } = resolveArtworkUrls(raw.image, title);
+  const rawSongs = Array.isArray(raw.list) ? raw.list : Array.isArray(raw.songs) ? raw.songs : [];
+  const tracks = rawSongs
+    .map((s) => normalizeSaavnSong(s, preferred))
+    .filter((t): t is Track => Boolean(t));
+  const authorParts = [raw.more_info?.firstname, raw.more_info?.lastname].filter(Boolean).join(' ').trim();
+  const subtitle =
+    decodeHtmlEntities(
+      authorParts || raw.subtitle || raw.header_desc || raw.more_info?.username || 'JioSaavn Playlist',
+    );
+  return {
+    id: `saavn_playlist_${raw.id || raw.listid || fallbackId}`,
+    provider: 'saavn',
+    kind: 'playlist',
+    title,
+    subtitle,
+    artworkUrl: artworkUrl || tracks[0]?.artworkUrl || makeFallbackArtwork(title),
+    trackCount: tracks.length || Number(raw.list_count || raw.songCount || 0) || 0,
+    tracks,
+  };
+}
+
+export async function fetchSaavnAlbumDetails(
+  albumId: string,
+  options: { preferredQuality?: AudioQuality; apiOverride?: string } = {},
+): Promise<CollectionDetail | null> {
+  const cleanId = albumId.replace(/^saavn_album_/, '').trim();
+  if (!cleanId) return null;
+  const preferred = options.preferredQuality || '320k';
+  const base = resolveSaavnEndpointBase(options.apiOverride);
+
+  const url = isWrapperOverride(base)
+    ? `${base.replace(/\/api$/i, '')}/api/albums?id=${encodeURIComponent(cleanId)}`
+    : `${base}?__call=content.getAlbumDetails&albumid=${encodeURIComponent(cleanId)}&_format=json&_marker=0&api_version=4&ctx=web6dot0`;
+
+  const { data } = await saavnGetJson<RawSaavnAlbum & { data?: RawSaavnAlbum }>(url);
+  const payload = (data?.data && typeof data.data === 'object' ? data.data : data) as RawSaavnAlbum;
+  if (!payload || (!payload.list && !payload.songs && !payload.title && !payload.name)) return null;
+  return mapRawAlbumToDetail(payload, preferred, cleanId);
+}
+
+export async function fetchSaavnPlaylistDetails(
+  playlistId: string,
+  options: { preferredQuality?: AudioQuality; apiOverride?: string } = {},
+): Promise<CollectionDetail | null> {
+  const cleanId = playlistId.replace(/^saavn_playlist_/, '').trim();
+  if (!cleanId) return null;
+  const preferred = options.preferredQuality || '320k';
+  const base = resolveSaavnEndpointBase(options.apiOverride);
+
+  const url = isWrapperOverride(base)
+    ? `${base.replace(/\/api$/i, '')}/api/playlists?id=${encodeURIComponent(cleanId)}&limit=200`
+    : `${base}?__call=playlist.getDetails&listid=${encodeURIComponent(cleanId)}&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=200&p=1`;
+
+  const { data } = await saavnGetJson<RawSaavnPlaylist & { data?: RawSaavnPlaylist }>(url);
+  const payload = (data?.data && typeof data.data === 'object' ? data.data : data) as RawSaavnPlaylist;
+  if (!payload || (!payload.list && !payload.songs && !payload.title && !payload.name && !payload.listname)) {
+    return null;
+  }
+  return mapRawPlaylistToDetail(payload, preferred, cleanId);
+}
+
+export async function fetchSaavnArtistDetails(
+  artistId: string,
+  options: { preferredQuality?: AudioQuality; apiOverride?: string } = {},
+): Promise<ArtistDetail | null> {
+  const cleanId = artistId.replace(/^saavn_artist_/, '').trim();
+  if (!cleanId) return null;
+  const preferred = options.preferredQuality || '320k';
+  const base = resolveSaavnEndpointBase(options.apiOverride);
+
+  const url = isWrapperOverride(base)
+    ? `${base.replace(/\/api$/i, '')}/api/artists/${encodeURIComponent(cleanId)}?songCount=25&albumCount=20`
+    : `${base}?__call=artist.getArtistPageDetails&artistId=${encodeURIComponent(cleanId)}&n_song=25&n_album=20&category=&sort_order=&_format=json&_marker=0&api_version=4&ctx=web6dot0`;
+
+  const { data } = await saavnGetJson<RawSaavnArtist & { data?: RawSaavnArtist }>(url);
+  const payload = (data?.data && typeof data.data === 'object' ? data.data : data) as RawSaavnArtist;
+  if (!payload || (!payload.name && !payload.title && !payload.topSongs && !payload.topAlbums)) {
+    return null;
+  }
+
+  const name = decodeHtmlEntities(payload.name || payload.title || 'Artist');
+  const { artworkUrl } = resolveArtworkUrls(payload.image, name);
+  const topSongsRaw = Array.isArray(payload.topSongs) ? payload.topSongs : [];
+  const topSongs = topSongsRaw
+    .map((s) => normalizeSaavnSong(s, preferred))
+    .filter((t): t is Track => Boolean(t));
+  const albumsRaw = Array.isArray(payload.topAlbums)
+    ? payload.topAlbums
+    : Array.isArray(payload.albums)
+      ? payload.albums
+      : [];
+  const albums = albumsRaw
+    .map((a, i) => normalizeSaavnAlbum(a, i))
+    .filter((a): a is CatalogAlbum => Boolean(a));
+  const fans = payload.follower_count || payload.fan_count;
+  const subtitle = fans ? `${Number(fans).toLocaleString()} followers` : decodeHtmlEntities(payload.subtitle || 'Artist');
+
+  return {
+    id: `saavn_artist_${cleanId}`,
+    provider: 'saavn',
+    name,
+    subtitle,
+    artworkUrl: artworkUrl || makeFallbackArtwork(name),
+    topSongs,
+    albums,
+  };
+}
+
+/**
+ * Resolves a JioSaavn public URL (album, playlist/featured, or song) via `webapi.get`.
+ */
+export async function fetchSaavnByLink(
+  rawUrl: string,
+  options: { preferredQuality?: AudioQuality; apiOverride?: string } = {},
+): Promise<CollectionDetail | null> {
+  const cleaned = rawUrl.trim();
+  if (!cleaned) return null;
+  const preferred = options.preferredQuality || '320k';
+  const base = resolveSaavnEndpointBase(options.apiOverride);
+
+  let pathname = cleaned;
+  try {
+    pathname = new URL(cleaned).pathname;
+  } catch {
+    // keep raw string
+  }
+
+  const lowerPath = pathname.toLowerCase();
+  const segments = pathname.split('/').filter(Boolean);
+  const token = segments[segments.length - 1] || '';
+  if (!token) return null;
+
+  const isAlbum = lowerPath.includes('/album/');
+  const isPlaylist =
+    lowerPath.includes('/playlist/') || lowerPath.includes('/featured/') || lowerPath.includes('/s/playlist/');
+  const isSong = lowerPath.includes('/song/');
+  const type = isAlbum ? 'album' : isSong ? 'song' : isPlaylist ? 'playlist' : 'playlist';
+
+  if (isWrapperOverride(base)) {
+    const cleanBase = base.replace(/\/api$/i, '');
+    const apiPath = isAlbum ? 'albums' : isSong ? 'songs' : 'playlists';
+    const { data } = await saavnGetJson<{ data?: RawSaavnAlbum & RawSaavnPlaylist & RawSaavnSong }>(
+      `${cleanBase}/api/${apiPath}?link=${encodeURIComponent(cleaned)}`,
+    );
+    const payload = data?.data;
+    if (!payload) return null;
+    if (isSong) {
+      const song = normalizeSaavnSong(payload, preferred);
+      if (!song) return null;
+      return {
+        id: song.id,
+        provider: 'saavn',
+        kind: 'playlist',
+        title: song.title,
+        subtitle: song.artist,
+        artworkUrl: song.artworkUrl,
+        trackCount: 1,
+        tracks: [song],
+      };
+    }
+    return isAlbum
+      ? mapRawAlbumToDetail(payload, preferred, token)
+      : mapRawPlaylistToDetail(payload, preferred, token);
+  }
+
+  const url = `${base}?__call=webapi.get&token=${encodeURIComponent(token)}&type=${encodeURIComponent(type)}&includeMetaTags=0&ctx=web6dot0&api_version=4&_format=json&_marker=0`;
+  const { data } = await saavnGetJson<RawSaavnAlbum & RawSaavnPlaylist & { songs?: RawSaavnSong[] }>(url);
+  if (!data) return null;
+
+  if (isSong && Array.isArray(data.songs) && data.songs.length > 0) {
+    const song = normalizeSaavnSong(data.songs[0], preferred);
+    if (!song) return null;
+    return {
+      id: song.id,
+      provider: 'saavn',
+      kind: 'playlist',
+      title: song.title,
+      subtitle: song.artist,
+      artworkUrl: song.artworkUrl,
+      trackCount: 1,
+      tracks: [song],
+    };
+  }
+
+  const detail = isAlbum
+    ? mapRawAlbumToDetail(data, preferred, token)
+    : mapRawPlaylistToDetail(data, preferred, token);
+
+  // If webapi.get returned a playlist/album id without full list, hydrate via details call
+  if (detail.tracks.length === 0) {
+    const id = String(data.id || data.listid || data.albumid || '').trim();
+    if (id) {
+      const hydrated = isAlbum
+        ? await fetchSaavnAlbumDetails(id, options)
+        : await fetchSaavnPlaylistDetails(id, options);
+      if (hydrated && hydrated.tracks.length > 0) return hydrated;
+    }
+  }
+
+  return detail.tracks.length > 0 ? detail : null;
+}
+

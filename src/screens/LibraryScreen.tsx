@@ -6,6 +6,7 @@ import {
   Flame,
   FolderOpen,
   Heart,
+  Link2,
   ListMusic,
   Loader2,
   Pencil,
@@ -33,6 +34,7 @@ import { TrackArtwork } from '../components/TrackArtwork';
 import { TrackRow } from '../components/TrackRow';
 import { WrappedModal } from '../components/WrappedModal';
 import { AiOrganizeModal } from '../components/AiOrganizeModal';
+import { ImportPlaylistModal } from '../components/ImportPlaylistModal';
 
 type LibraryTab = 'collections' | 'foryou' | 'downloads' | 'local';
 type LibraryView = { type: 'root' } | { type: 'liked' } | { type: 'playlist'; id: string };
@@ -73,6 +75,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
   const [editName, setEditName] = useState('');
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [aiOrganizeOpen, setAiOrganizeOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   // Priority 100 — Create / Rename modals
   useBackHandler(showCreateModal, 100, () => {
@@ -455,18 +458,28 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
           </button>
 
           <section>
-            <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
               <h2 className="font-display text-[17px] font-bold text-white">
                 Playlists ({playlists.length})
               </h2>
-              <button
-                type="button"
-                onClick={() => setAiOrganizeOpen(true)}
-                className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-bold ios-glass-tile text-[var(--accent-primary)] hover:text-white active:scale-95 transition-transform"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                Organize with AI
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-bold ios-glass-tile text-white hover:bg-white/15 active:scale-95 transition-transform"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                  Import Link
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAiOrganizeOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-bold ios-glass-tile text-[var(--accent-primary)] hover:text-white active:scale-95 transition-transform"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Organize with AI
+                </button>
+              </div>
             </div>
 
             {playlists.length === 0 ? (
@@ -478,13 +491,23 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
                 <p className="text-sm text-white/65 mt-1 mb-4">
                   Organize favorite studio masters and YouTube lo-fi gems.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(true)}
-                  className="rounded-full px-5 py-2.5 text-sm font-semibold ios-glass-tile text-white"
-                >
-                  Create Playlist
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateModal(true)}
+                    className="rounded-full px-5 py-2.5 text-sm font-semibold ios-glass-tile text-white"
+                  >
+                    Create Playlist
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-full px-5 py-2.5 text-sm font-bold bg-accent"
+                  >
+                    <Link2 className="w-4 h-4" />
+                    Import Link
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="flex flex-col gap-2.5">
@@ -971,6 +994,11 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
         isOpen={aiOrganizeOpen}
         onClose={() => setAiOrganizeOpen(false)}
         onGoToSettings={onGoToSettings}
+      />
+      <ImportPlaylistModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onImported={(playlistId) => setView({ type: 'playlist', id: playlistId })}
       />
     </div>
   );

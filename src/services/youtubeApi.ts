@@ -1,5 +1,15 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
-import type { Track } from '../types/music';
+import type {
+  ArtistDetail,
+  CatalogAlbum,
+  CatalogArtist,
+  CatalogPlaylist,
+  CatalogSearchResult,
+  CollectionDetail,
+  SearchCategory,
+  TopResultItem,
+  Track,
+} from '../types/music';
 import { decodeHtmlEntities, makeFallbackArtwork } from '../utils/format';
 import {
   isPluginAvailable,
@@ -1253,3 +1263,1039 @@ export async function runYouTubeDiagnostic(
     };
   }
 }
+
+/* ============================================================================
+ * YouTube Music (`WEB_REMIX`) Category Search + Artist/Album/Playlist Browse
+ * ============================================================================ */
+
+const YTM_SEARCH_URL = 'https://music.youtube.com/youtubei/v1/search?prettyPrint=false';
+const YTM_BROWSE_URL = 'https://music.youtube.com/youtubei/v1/browse?prettyPrint=false';
+const YT_WEB_BROWSE_URL = 'https://www.youtube.com/youtubei/v1/browse?prettyPrint=false';
+
+const YTM_WEB_REMIX_HEADERS: Record<string, string> = {
+  'Content-Type': 'application/json',
+  'User-Agent': WEB_USER_AGENT,
+  'Accept-Language': 'en-IN,en;q=0.9',
+  Origin: 'https://music.youtube.com',
+  Referer: 'https://music.youtube.com/',
+  'X-YouTube-Client-Name': '67',
+  'X-YouTube-Client-Version': '1.20250210.01.00',
+};
+
+const YTM_FILTER_PARAMS_FALLBACK: Record<Exclude<SearchCategory, 'all'>, string> = {
+  songs: 'EgWKAQIIAWoKEAkQBRAKEAMQBA==',
+  videos: 'EgWKAQIQAWoKEAkQBRAKEAMQBA==',
+  albums: 'EgWKAQIYAWoKEAkQBRAKEAMQBA==',
+  artists: 'EgWKAQIgAWoKEAkQBRAKEAMQBA==',
+  playlists: 'EgeKAQQoAEABagoQAxAEEAkQChAF',
+};
+
+function ytmContext() {
+  return {
+    client: {
+      clientName: 'WEB_REMIX',
+      clientVersion: '1.20250210.01.00',
+      hl: 'en',
+      gl: 'IN',
+      ...(cachedVisitorData ? { visitorData: cachedVisitorData } : {}),
+    },
+  };
+}
+
+async function ytmPostJson(
+  url: string,
+  body: Record<string, unknown>,
+  headers: Record<string, string> = YTM_WEB_REMIX_HEADERS,
+  timeoutMs = 9500,
+): Promise<Record<string, unknown>> {
+  const hdrs = {
+    ...headers,
+    ...(cachedVisitorData ? { 'X-Goog-Visitor-Id': cachedVisitorData } : {}),
+  };
+
+  if (Capacitor.isNativePlatform()) {
+    const res = await CapacitorHttp.post({
+      url,
+      headers: hdrs,
+      data: body,
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+    });
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`YouTube Music returned HTTP ${res.status}`);
+    }
+    const parsed = parseJsonSafe<Record<string, unknown>>(res.data);
+    const rc = parsed?.responseContext as { visitorData?: string } | undefined;
+    if (rc?.visitorData) cachedVisitorData = rc.visitorData;
+    return parsed || {};
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: hdrs,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`YouTube Music returned HTTP ${res.status}`);
+    const parsed = (await res.json()) as Record<string, unknown>;
+    const rc = parsed?.responseContext as { visitorData?: string } | undefined;
+    if (rc?.visitorData) cachedVisitorData = rc.visitorData;
+    return parsed || {};
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+type YtmRun = {
+  text?: string;
+  navigationEndpoint?: {
+    watchEndpoint?: { videoId?: string; playlistId?: string };
+    browseEndpoint?: {
+      browseId?: string;
+      browseEndpointContextSupportedConfigs?: {
+        browseEndpointContextMusicConfig?: { pageType?: string };
+      };
+    };
+  };
+};
+
+type YtmTextObj = { runs?: YtmRun[]; simpleText?: string };
+
+function ytmRunsText(obj: unknown): string {
+  const t = obj as YtmTextObj | undefined;
+  if (!t) return '';
+  if (Array.isArray(t.runs)) {
+    return decodeHtmlEntities(t.runs.map((r) => r.text || '').join(''));
+  }
+  return decodeHtmlEntities(t.simpleText || '');
+}
+
+function pickBestThumb(container: unknown, upgrade = true): string {
+  if (!container || typeof container !== 'object') return '';
+  const obj = container as {
+    musicThumbnailRenderer?: { thumbnail?: { thumbnails?: Array<{ url?: string; width?: number }> } };
+    croppedSquareThumbnailRenderer?: { thumbnail?: { thumbnails?: Array<{ url?: string; width?: number }> } };
+    thumbnail?: { thumbnails?: Array<{ url?: string; width?: number }> };
+    thumbnails?: Array<{ url?: string; width?: number }>;
+  };
+  const list =
+    obj.musicThumbnailRenderer?.thumbnail?.thumbnails ||
+    obj.croppedSquareThumbnailRenderer?.thumbnail?.thumbnails ||
+    obj.thumbnail?.thumbnails ||
+    obj.thumbnails ||
+    [];
+  if (!Array.isArray(list) || list.length === 0) return '';
+  const best = [...list].sort((a, b) => (b.width || 0) - (a.width || 0))[0]?.url || list[list.length - 1]?.url || '';
+  if (!best) return '';
+  let url = best.startsWith('//') ? `https:${best}` : best;
+  if (upgrade && url.includes('googleusercontent.com') && /=w\d+-h\d+/.test(url)) {
+    url = url.replace(/=w\d+-h\d+[^&]*/, '=w544-h544-l90-rj');
+  }
+  return url;
+}
+
+function getBrowseMeta(nav: unknown): { browseId: string; pageType: string } {
+  const ep = (nav as { browseEndpoint?: { browseId?: string; browseEndpointContextSupportedConfigs?: { browseEndpointContextMusicConfig?: { pageType?: string } } } } | undefined)
+    ?.browseEndpoint;
+  return {
+    browseId: ep?.browseId || '',
+    pageType: ep?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType || '',
+  };
+}
+
+function extractChipParams(data: Record<string, unknown>): Partial<Record<Exclude<SearchCategory, 'all'>, string>> {
+  const chips: Partial<Record<Exclude<SearchCategory, 'all'>, string>> = {};
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (obj.chipCloudRenderer && typeof obj.chipCloudRenderer === 'object') {
+      const list = (obj.chipCloudRenderer as { chips?: unknown[] }).chips;
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          const r = (item as { chipCloudChipRenderer?: Record<string, unknown> })?.chipCloudChipRenderer;
+          if (!r) continue;
+          const label = ytmRunsText(r.text).toLowerCase().trim();
+          const params = (
+            r.navigationEndpoint as { searchEndpoint?: { params?: string } } | undefined
+          )?.searchEndpoint?.params;
+          if (!params) continue;
+          if (label === 'songs' || label === 'song') chips.songs = params;
+          else if (label === 'videos' || label === 'video') chips.videos = params;
+          else if (label === 'albums' || label === 'album') chips.albums = params;
+          else if (label === 'artists' || label === 'artist') chips.artists = params;
+          else if (label.includes('playlist')) chips.playlists = params;
+        }
+      }
+      return;
+    }
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  };
+  walk(data);
+  return chips;
+}
+
+function splitSubtitleParts(raw: string): string[] {
+  return raw
+    .split(/\s*[•·]\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function extractDurationFromParts(parts: string[]): number {
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(parts[i])) {
+      return parseDurationText(parts[i]);
+    }
+  }
+  return 0;
+}
+
+function cleanArtistFromSubtitle(parts: string[], fallback = 'YouTube Music'): string {
+  const skip = /^(song|video|single|ep|album|playlist|artist|podcast|episode|\d{4}|\d+[\d.,]*\s*(views|plays|songs|tracks|listeners|subscribers)|.*:\d{2})$/i;
+  for (const part of parts) {
+    if (!skip.test(part)) {
+      return part.replace(/\s*-\s*Topic$/i, '').trim();
+    }
+  }
+  return fallback;
+}
+
+function parseResponsiveListItem(
+  r: Record<string, unknown>,
+  hintKind?: 'song' | 'video' | 'artist' | 'album' | 'playlist',
+  idx = 0,
+):
+  | { kind: 'song' | 'video'; track: Track }
+  | { kind: 'artist'; artist: CatalogArtist }
+  | { kind: 'album'; album: CatalogAlbum }
+  | { kind: 'playlist'; playlist: CatalogPlaylist }
+  | null {
+  const flexCols = Array.isArray(r.flexColumns)
+    ? (r.flexColumns as Array<{ musicResponsiveListItemFlexColumnRenderer?: { text?: YtmTextObj } }>)
+    : [];
+  const fixedCols = Array.isArray(r.fixedColumns)
+    ? (r.fixedColumns as Array<{ musicResponsiveListItemFixedColumnRenderer?: { text?: YtmTextObj } }>)
+    : [];
+
+  const col0Text = flexCols[0]?.musicResponsiveListItemFlexColumnRenderer?.text;
+  const col1Text = flexCols[1]?.musicResponsiveListItemFlexColumnRenderer?.text;
+  const col2Text = flexCols[2]?.musicResponsiveListItemFlexColumnRenderer?.text;
+  const title = ytmRunsText(col0Text);
+  if (!title) return null;
+
+  const subRaw = [ytmRunsText(col1Text), ytmRunsText(col2Text)].filter(Boolean).join(' • ');
+  const parts = splitSubtitleParts(subRaw);
+  const fixedDurationText = fixedCols[0]?.musicResponsiveListItemFixedColumnRenderer?.text;
+  const fixedDuration = parseDurationText(ytmRunsText(fixedDurationText));
+  const durationSec = fixedDuration || extractDurationFromParts(parts);
+
+  const thumb = pickBestThumb(r.thumbnail);
+  const nav = r.navigationEndpoint as Record<string, unknown> | undefined;
+  const { browseId: navBrowseId, pageType } = getBrowseMeta(nav);
+
+  const playlistItemVid = (r.playlistItemData as { videoId?: string } | undefined)?.videoId;
+  const overlayVid = (
+    r.overlay as {
+      musicItemThumbnailOverlayRenderer?: {
+        content?: {
+          musicPlayButtonRenderer?: {
+            playNavigationEndpoint?: { watchEndpoint?: { videoId?: string } };
+          };
+        };
+      };
+    } | undefined
+  )?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint
+    ?.videoId;
+  const col0Vid = col0Text?.runs?.find((run) => run.navigationEndpoint?.watchEndpoint?.videoId)
+    ?.navigationEndpoint?.watchEndpoint?.videoId;
+  const videoId = playlistItemVid || col0Vid || overlayVid || '';
+
+  const lowerFirstPart = (parts[0] || '').toLowerCase();
+  const isArtist =
+    hintKind === 'artist' ||
+    pageType === 'MUSIC_PAGE_TYPE_ARTIST' ||
+    (navBrowseId.startsWith('UC') && !videoId) ||
+    lowerFirstPart === 'artist';
+  const isAlbum =
+    hintKind === 'album' ||
+    pageType === 'MUSIC_PAGE_TYPE_ALBUM' ||
+    (navBrowseId.startsWith('MPRE') && !videoId) ||
+    ['album', 'ep', 'single'].includes(lowerFirstPart);
+  const isPlaylist =
+    hintKind === 'playlist' ||
+    pageType === 'MUSIC_PAGE_TYPE_PLAYLIST' ||
+    (navBrowseId.startsWith('VL') && !videoId) ||
+    lowerFirstPart === 'playlist';
+
+  if (isArtist && navBrowseId) {
+    return {
+      kind: 'artist',
+      artist: {
+        id: `yt_artist_${navBrowseId}`,
+        provider: 'youtube',
+        browseId: navBrowseId,
+        name: title,
+        subtitle: parts.filter((p) => p.toLowerCase() !== 'artist').join(' • ') || 'Artist',
+        artworkUrl: thumb || makeFallbackArtwork(title, idx),
+      },
+    };
+  }
+
+  if (isAlbum && navBrowseId) {
+    const yearMatch = subRaw.match(/\b(19|20)\d{2}\b/);
+    const artist = cleanArtistFromSubtitle(parts, 'Artist');
+    return {
+      kind: 'album',
+      album: {
+        id: `yt_album_${navBrowseId}`,
+        provider: 'youtube',
+        browseId: navBrowseId,
+        title,
+        artist,
+        year: yearMatch?.[0],
+        artworkUrl: thumb || makeFallbackArtwork(title, idx),
+        subtitle: parts.join(' • ') || 'Album',
+      },
+    };
+  }
+
+  if (isPlaylist && navBrowseId) {
+    const normalizedBrowse = navBrowseId.startsWith('VL') ? navBrowseId : `VL${navBrowseId}`;
+    const countMatch = subRaw.match(/(\d[\d,]*)\s*(?:songs?|tracks?|videos?)/i);
+    const trackCount = countMatch ? Number(countMatch[1].replace(/,/g, '')) : undefined;
+    const author = cleanArtistFromSubtitle(parts, 'YouTube Music');
+    return {
+      kind: 'playlist',
+      playlist: {
+        id: `yt_playlist_${normalizedBrowse}`,
+        provider: 'youtube',
+        browseId: normalizedBrowse,
+        title,
+        author,
+        trackCount,
+        artworkUrl: thumb || makeFallbackArtwork(title, idx),
+        subtitle: parts.join(' • ') || 'Playlist',
+      },
+    };
+  }
+
+  if (videoId) {
+    const artist = cleanArtistFromSubtitle(parts, 'YouTube Music');
+    const isVideo = hintKind === 'video' || lowerFirstPart === 'video';
+    // Try extracting album run if present
+    let album = isVideo ? 'YouTube Video' : 'YouTube Music';
+    if (col1Text?.runs) {
+      const albumRun = col1Text.runs.find((run) =>
+        run.navigationEndpoint?.browseEndpoint?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType ===
+        'MUSIC_PAGE_TYPE_ALBUM',
+      );
+      if (albumRun?.text) album = decodeHtmlEntities(albumRun.text);
+    }
+    return {
+      kind: isVideo ? 'video' : 'song',
+      track: {
+        id: `yt_${videoId}`,
+        source: 'youtube',
+        videoId,
+        title,
+        artist,
+        album,
+        durationSec,
+        artworkUrl: thumb || makeFallbackArtwork(title, idx),
+        originalArtworkUrl: thumb || undefined,
+        streamUrl: '',
+        qualityLabel: 'YT',
+        sourceDetail: isVideo ? 'YouTube · Video' : 'YouTube · Audio',
+      },
+    };
+  }
+
+  return null;
+}
+
+function parseMusicCardShelfTopResult(card: Record<string, unknown>): TopResultItem | null {
+  const title = ytmRunsText(card.title);
+  if (!title) return null;
+  const subRaw = ytmRunsText(card.subtitle);
+  const parts = splitSubtitleParts(subRaw);
+  const thumb = pickBestThumb(card.thumbnail);
+  const titleRuns = (card.title as YtmTextObj | undefined)?.runs || [];
+  const firstRunNav = titleRuns[0]?.navigationEndpoint as Record<string, unknown> | undefined;
+  const watchVid = (firstRunNav?.watchEndpoint as { videoId?: string } | undefined)?.videoId ||
+    (
+      card.onTap as { watchEndpoint?: { videoId?: string } } | undefined
+    )?.watchEndpoint?.videoId ||
+    '';
+  const { browseId, pageType } = getBrowseMeta(firstRunNav || card.onTap);
+  const lowerFirst = (parts[0] || '').toLowerCase();
+
+  if (pageType === 'MUSIC_PAGE_TYPE_ARTIST' || (browseId.startsWith('UC') && !watchVid)) {
+    return {
+      kind: 'artist',
+      artist: {
+        id: `yt_artist_${browseId}`,
+        provider: 'youtube',
+        browseId,
+        name: title,
+        subtitle: subRaw || 'Artist',
+        artworkUrl: thumb || makeFallbackArtwork(title),
+      },
+      subtitle: subRaw || 'Artist',
+    };
+  }
+
+  if (pageType === 'MUSIC_PAGE_TYPE_ALBUM' || (browseId.startsWith('MPRE') && !watchVid)) {
+    const yearMatch = subRaw.match(/\b(19|20)\d{2}\b/);
+    return {
+      kind: 'album',
+      album: {
+        id: `yt_album_${browseId}`,
+        provider: 'youtube',
+        browseId,
+        title,
+        artist: cleanArtistFromSubtitle(parts, 'Artist'),
+        year: yearMatch?.[0],
+        artworkUrl: thumb || makeFallbackArtwork(title),
+        subtitle: subRaw || 'Album',
+      },
+      subtitle: subRaw || 'Album',
+    };
+  }
+
+  if (pageType === 'MUSIC_PAGE_TYPE_PLAYLIST' || (browseId.startsWith('VL') && !watchVid)) {
+    const normalizedBrowse = browseId.startsWith('VL') ? browseId : `VL${browseId}`;
+    return {
+      kind: 'playlist',
+      playlist: {
+        id: `yt_playlist_${normalizedBrowse}`,
+        provider: 'youtube',
+        browseId: normalizedBrowse,
+        title,
+        author: cleanArtistFromSubtitle(parts, 'YouTube Music'),
+        artworkUrl: thumb || makeFallbackArtwork(title),
+        subtitle: subRaw || 'Playlist',
+      },
+      subtitle: subRaw || 'Playlist',
+    };
+  }
+
+  if (watchVid) {
+    const isVideo = lowerFirst === 'video';
+    const artist = cleanArtistFromSubtitle(parts, 'YouTube Music');
+    const durationSec = extractDurationFromParts(parts);
+    return {
+      kind: isVideo ? 'video' : 'song',
+      track: {
+        id: `yt_${watchVid}`,
+        source: 'youtube',
+        videoId: watchVid,
+        title,
+        artist,
+        album: isVideo ? 'YouTube Video' : 'YouTube Music',
+        durationSec,
+        artworkUrl: thumb || makeFallbackArtwork(title),
+        originalArtworkUrl: thumb || undefined,
+        streamUrl: '',
+        qualityLabel: 'YT',
+        sourceDetail: isVideo ? 'YouTube · Video' : 'YouTube · Audio',
+      },
+      subtitle: subRaw || `${isVideo ? 'Video' : 'Song'} • ${artist}`,
+    };
+  }
+
+  return null;
+}
+
+function parseTwoRowItem(r: Record<string, unknown>, idx = 0): CatalogAlbum | CatalogPlaylist | null {
+  const title = ytmRunsText(r.title);
+  if (!title) return null;
+  const subRaw = ytmRunsText(r.subtitle);
+  const parts = splitSubtitleParts(subRaw);
+  const thumb = pickBestThumb(r.thumbnailRenderer || r.thumbnail);
+  const { browseId, pageType } = getBrowseMeta(r.navigationEndpoint);
+  if (!browseId) return null;
+
+  if (pageType === 'MUSIC_PAGE_TYPE_PLAYLIST' || browseId.startsWith('VL')) {
+    const normalizedBrowse = browseId.startsWith('VL') ? browseId : `VL${browseId}`;
+    return {
+      id: `yt_playlist_${normalizedBrowse}`,
+      provider: 'youtube',
+      browseId: normalizedBrowse,
+      title,
+      author: cleanArtistFromSubtitle(parts, 'YouTube Music'),
+      artworkUrl: thumb || makeFallbackArtwork(title, idx),
+      subtitle: subRaw || 'Playlist',
+    };
+  }
+
+  if (pageType === 'MUSIC_PAGE_TYPE_ALBUM' || browseId.startsWith('MPRE') || browseId.startsWith('OLAK')) {
+    const yearMatch = subRaw.match(/\b(19|20)\d{2}\b/);
+    return {
+      id: `yt_album_${browseId}`,
+      provider: 'youtube',
+      browseId,
+      title,
+      artist: parts.filter((p) => !/^(album|single|ep|\d{4})$/i.test(p)).join(' • ') || 'Album',
+      year: yearMatch?.[0],
+      artworkUrl: thumb || makeFallbackArtwork(title, idx),
+      subtitle: subRaw || 'Album',
+    };
+  }
+  return null;
+}
+
+/**
+ * YouTube Music (`WEB_REMIX`) categorized search.
+ * Captures `chipCloudRenderer` params from the response and uses standard fallbacks.
+ */
+export async function searchYouTubeMusic(
+  query: string,
+  category: SearchCategory = 'all',
+  options: { chipParams?: string; limit?: number; customInstances?: string } = {},
+): Promise<CatalogSearchResult> {
+  const trimmed = query.trim();
+  const empty: CatalogSearchResult = {
+    topResult: null,
+    songs: [],
+    videos: [],
+    artists: [],
+    albums: [],
+    playlists: [],
+    chipParams: {},
+  };
+  if (!trimmed) return empty;
+
+  const limit = options.limit ?? 25;
+  const params =
+    category === 'all'
+      ? undefined
+      : options.chipParams || YTM_FILTER_PARAMS_FALLBACK[category];
+
+  try {
+    const data = await ytmPostJson(YTM_SEARCH_URL, {
+      context: ytmContext(),
+      query: trimmed,
+      ...(params ? { params } : {}),
+    });
+
+    const chipParams = extractChipParams(data);
+    let topResult: TopResultItem | null = null;
+    const songs: Track[] = [];
+    const videos: Track[] = [];
+    const artists: CatalogArtist[] = [];
+    const albums: CatalogAlbum[] = [];
+    const playlists: CatalogPlaylist[] = [];
+    const seen = new Set<string>();
+
+    const hintKind =
+      category === 'songs'
+        ? 'song'
+        : category === 'videos'
+          ? 'video'
+          : category === 'artists'
+            ? 'artist'
+            : category === 'albums'
+              ? 'album'
+              : category === 'playlists'
+                ? 'playlist'
+                : undefined;
+
+    const pushParsed = (parsed: ReturnType<typeof parseResponsiveListItem>) => {
+      if (!parsed) return;
+      if (parsed.kind === 'song' && songs.length < limit) {
+        if (!seen.has(parsed.track.id)) {
+          seen.add(parsed.track.id);
+          songs.push(parsed.track);
+        }
+      } else if (parsed.kind === 'video' && videos.length < limit) {
+        if (!seen.has(parsed.track.id)) {
+          seen.add(parsed.track.id);
+          videos.push(parsed.track);
+        }
+      } else if (parsed.kind === 'artist' && artists.length < limit) {
+        if (!seen.has(parsed.artist.id)) {
+          seen.add(parsed.artist.id);
+          artists.push(parsed.artist);
+        }
+      } else if (parsed.kind === 'album' && albums.length < limit) {
+        if (!seen.has(parsed.album.id)) {
+          seen.add(parsed.album.id);
+          albums.push(parsed.album);
+        }
+      } else if (parsed.kind === 'playlist' && playlists.length < limit) {
+        if (!seen.has(parsed.playlist.id)) {
+          seen.add(parsed.playlist.id);
+          playlists.push(parsed.playlist);
+        }
+      }
+    };
+
+    const walk = (node: unknown) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const child of node) walk(child);
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      if (obj.musicCardShelfRenderer && typeof obj.musicCardShelfRenderer === 'object') {
+        const card = obj.musicCardShelfRenderer as Record<string, unknown>;
+        if (!topResult && category === 'all') {
+          topResult = parseMusicCardShelfTopResult(card);
+        }
+        // Also parse nested contents inside the card shelf ("more from...")
+        if (Array.isArray(card.contents)) {
+          for (const sub of card.contents) {
+            const mrli = (sub as { musicResponsiveListItemRenderer?: Record<string, unknown> })
+              ?.musicResponsiveListItemRenderer;
+            if (mrli) pushParsed(parseResponsiveListItem(mrli, hintKind, songs.length + videos.length));
+          }
+        }
+        return;
+      }
+      if (obj.musicResponsiveListItemRenderer && typeof obj.musicResponsiveListItemRenderer === 'object') {
+        pushParsed(
+          parseResponsiveListItem(
+            obj.musicResponsiveListItemRenderer as Record<string, unknown>,
+            hintKind,
+            songs.length + videos.length + artists.length + albums.length + playlists.length,
+          ),
+        );
+        return;
+      }
+      for (const val of Object.values(obj)) {
+        if (val && typeof val === 'object') walk(val);
+      }
+    };
+
+    walk(data);
+
+    // Fallback topResult if YouTube didn't emit a card shelf on `all`
+    if (!topResult && category === 'all') {
+      if (songs[0]) {
+        topResult = { kind: 'song', track: songs[0], subtitle: `Song • ${songs[0].artist}` };
+      } else if (videos[0]) {
+        topResult = { kind: 'video', track: videos[0], subtitle: `Video • ${videos[0].artist}` };
+      } else if (artists[0]) {
+        topResult = { kind: 'artist', artist: artists[0], subtitle: artists[0].subtitle || 'Artist' };
+      } else if (albums[0]) {
+        topResult = { kind: 'album', album: albums[0], subtitle: albums[0].subtitle || `Album • ${albums[0].artist}` };
+      } else if (playlists[0]) {
+        topResult = { kind: 'playlist', playlist: playlists[0], subtitle: playlists[0].subtitle || 'Playlist' };
+      }
+    }
+
+    return { topResult, songs, videos, artists, albums, playlists, chipParams };
+  } catch {
+    // Web preview fallback when browser CORS blocks music.youtube.com
+    if (!Capacitor.isNativePlatform() && (category === 'all' || category === 'songs' || category === 'videos')) {
+      const tracks = await searchYouTube(trimmed, {
+        customInstances: options.customInstances,
+        limit,
+      });
+      if (category === 'videos') {
+        return { ...empty, videos: tracks };
+      }
+      return {
+        ...empty,
+        topResult: tracks[0]
+          ? { kind: 'song', track: tracks[0], subtitle: `Song • ${tracks[0].artist}` }
+          : null,
+        songs: tracks,
+      };
+    }
+    return empty;
+  }
+}
+
+function extractContinuationToken(data: Record<string, unknown>): string | null {
+  let found: string | null = null;
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object' || found) return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (obj.nextContinuationData && typeof obj.nextContinuationData === 'object') {
+      const tok = (obj.nextContinuationData as { continuation?: string }).continuation;
+      if (tok) {
+        found = tok;
+        return;
+      }
+    }
+    if (obj.continuationItemRenderer && typeof obj.continuationItemRenderer === 'object') {
+      const cmd = (
+        obj.continuationItemRenderer as {
+          continuationEndpoint?: { continuationCommand?: { token?: string } };
+        }
+      )?.continuationEndpoint?.continuationCommand?.token;
+      if (cmd) {
+        found = cmd;
+        return;
+      }
+    }
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  };
+  walk(data);
+  return found;
+}
+
+function extractCollectionHeader(
+  data: Record<string, unknown>,
+  fallbackTitle: string,
+): { title: string; subtitle: string; artworkUrl: string; year?: string } {
+  let title = fallbackTitle;
+  let subtitle = '';
+  let artworkUrl = '';
+  let year: string | undefined;
+
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object' || (title !== fallbackTitle && artworkUrl)) return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    const header =
+      (obj.musicResponsiveHeaderRenderer as Record<string, unknown> | undefined) ||
+      (obj.musicDetailHeaderRenderer as Record<string, unknown> | undefined) ||
+      (
+        obj.musicEditablePlaylistDetailHeaderRenderer as {
+          header?: { musicDetailHeaderRenderer?: Record<string, unknown>; musicResponsiveHeaderRenderer?: Record<string, unknown> };
+        } | undefined
+      )?.header?.musicResponsiveHeaderRenderer ||
+      (
+        obj.musicEditablePlaylistDetailHeaderRenderer as {
+          header?: { musicDetailHeaderRenderer?: Record<string, unknown>; musicResponsiveHeaderRenderer?: Record<string, unknown> };
+        } | undefined
+      )?.header?.musicDetailHeaderRenderer;
+
+    if (header) {
+      const t = ytmRunsText(header.title);
+      if (t) title = t;
+      const subParts = [ytmRunsText(header.subtitle), ytmRunsText(header.secondSubtitle)].filter(Boolean);
+      if (subParts.length > 0) subtitle = subParts.join(' • ');
+      const yMatch = subtitle.match(/\b(19|20)\d{2}\b/);
+      if (yMatch) year = yMatch[0];
+      const img = pickBestThumb(header.thumbnail);
+      if (img) artworkUrl = img;
+      return;
+    }
+    if (obj.playlistMetadataRenderer && typeof obj.playlistMetadataRenderer === 'object') {
+      const meta = obj.playlistMetadataRenderer as { title?: string };
+      if (meta.title) title = decodeHtmlEntities(meta.title);
+    }
+    if (obj.playlistHeaderRenderer && typeof obj.playlistHeaderRenderer === 'object') {
+      const ph = obj.playlistHeaderRenderer as Record<string, unknown>;
+      const t = ytmRunsText(ph.title);
+      if (t) title = t;
+      const owner = ytmRunsText(ph.ownerText);
+      const numVids = ytmRunsText(ph.numVideosText);
+      subtitle = [owner, numVids].filter(Boolean).join(' • ');
+      const banner = pickBestThumb(
+        (ph.playlistHeaderBanner as { heroPlaylistThumbnailRenderer?: { thumbnail?: unknown } } | undefined)
+          ?.heroPlaylistThumbnailRenderer?.thumbnail,
+      );
+      if (banner) artworkUrl = banner;
+    }
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  };
+
+  walk(data);
+  return { title, subtitle, artworkUrl, year };
+}
+
+function extractTracksFromBrowseNode(
+  data: Record<string, unknown>,
+  seen: Set<string>,
+  out: Track[],
+  maxTracks: number,
+  fallbackAlbum: string,
+  fallbackArtwork: string,
+) {
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object' || out.length >= maxTracks) return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (obj.musicResponsiveListItemRenderer && typeof obj.musicResponsiveListItemRenderer === 'object') {
+      const r = obj.musicResponsiveListItemRenderer as Record<string, unknown>;
+      const parsed = parseResponsiveListItem(r, 'song', out.length);
+      if (parsed && (parsed.kind === 'song' || parsed.kind === 'video')) {
+        const t = parsed.track;
+        const vid = t.videoId || t.id;
+        if (vid && !seen.has(vid)) {
+          seen.add(vid);
+          out.push({
+            ...t,
+            album: t.album && t.album !== 'YouTube Music' ? t.album : fallbackAlbum,
+            artworkUrl: t.artworkUrl || fallbackArtwork || makeFallbackArtwork(t.title, out.length),
+          });
+        }
+      }
+      return;
+    }
+    if (obj.playlistVideoRenderer && typeof obj.playlistVideoRenderer === 'object') {
+      const vr = obj.playlistVideoRenderer as Record<string, unknown>;
+      const vid = typeof vr.videoId === 'string' ? vr.videoId : '';
+      if (vid && !seen.has(vid)) {
+        const title = ytmRunsText(vr.title);
+        if (title) {
+          seen.add(vid);
+          const artist = (ytmRunsText(vr.shortBylineText) || 'YouTube').replace(/\s*-\s*Topic$/i, '');
+          const dur = Number(vr.lengthSeconds || 0) || parseDurationText(ytmRunsText(vr.lengthText));
+          const thumb = pickBestThumb(vr.thumbnail) || fallbackArtwork || makeFallbackArtwork(title, out.length);
+          out.push({
+            id: `yt_${vid}`,
+            source: 'youtube',
+            videoId: vid,
+            title,
+            artist,
+            album: fallbackAlbum,
+            durationSec: dur,
+            artworkUrl: thumb,
+            originalArtworkUrl: thumb,
+            streamUrl: '',
+            qualityLabel: 'YT',
+            sourceDetail: 'YouTube · Audio',
+          });
+        }
+      }
+      return;
+    }
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  };
+  walk(data);
+}
+
+/**
+ * Fetches a YouTube Music Album (`MPRE...`) or Playlist (`VL...` / raw `PL...`) via `WEB_REMIX` `browse`.
+ * Follows `continuation` tokens up to `maxTracks` (default 300).
+ * Falls back to `www.youtube.com/youtubei/v1/browse` (`WEB`) if needed for standard YT playlists.
+ */
+export async function browseYouTubeMusicCollection(
+  rawBrowseId: string,
+  maxTracks = 300,
+): Promise<CollectionDetail | null> {
+  const trimmed = rawBrowseId.trim();
+  if (!trimmed) return null;
+
+  const isAlbum = trimmed.startsWith('MPRE') || trimmed.startsWith('OLAK');
+  const browseId = isAlbum
+    ? trimmed
+    : trimmed.startsWith('VL')
+      ? trimmed
+      : `VL${trimmed}`;
+
+  const seen = new Set<string>();
+  const tracks: Track[] = [];
+  let title = isAlbum ? 'Album' : 'Playlist';
+  let subtitle = isAlbum ? 'YouTube Music Album' : 'YouTube Music Playlist';
+  let artworkUrl = '';
+  let year: string | undefined;
+
+  const runBrowseLoop = async (
+    url: string,
+    headers: Record<string, string>,
+    clientCtx: Record<string, unknown>,
+  ) => {
+    const first = await ytmPostJson(url, { context: clientCtx, browseId }, headers, 10_000);
+    const hdr = extractCollectionHeader(first, title);
+    title = hdr.title || title;
+    subtitle = hdr.subtitle || subtitle;
+    artworkUrl = hdr.artworkUrl || artworkUrl;
+    year = hdr.year || year;
+
+    extractTracksFromBrowseNode(first, seen, tracks, maxTracks, title, artworkUrl);
+
+    let cont = extractContinuationToken(first);
+    let pages = 0;
+    while (cont && tracks.length < maxTracks && pages < 10) {
+      pages += 1;
+      try {
+        const next = await ytmPostJson(
+          url,
+          { context: clientCtx, continuation: cont },
+          headers,
+          10_000,
+        );
+        const before = tracks.length;
+        extractTracksFromBrowseNode(next, seen, tracks, maxTracks, title, artworkUrl);
+        if (tracks.length === before) break;
+        cont = extractContinuationToken(next);
+      } catch {
+        break;
+      }
+    }
+  };
+
+  try {
+    await runBrowseLoop(YTM_BROWSE_URL, YTM_WEB_REMIX_HEADERS, ytmContext());
+  } catch {
+    // will try WEB browse fallback below for playlists
+  }
+
+  // Fallback for regular YouTube playlists that WEB_REMIX hides/omits
+  if (tracks.length === 0 && !isAlbum) {
+    try {
+      await runBrowseLoop(
+        YT_WEB_BROWSE_URL,
+        {
+          'Content-Type': 'application/json',
+          'User-Agent': WEB_USER_AGENT,
+          'Accept-Language': 'en-IN,en;q=0.9',
+          Origin: 'https://www.youtube.com',
+          Referer: 'https://www.youtube.com/',
+        },
+        {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20250210.01.00',
+            hl: 'en',
+            gl: 'IN',
+          },
+        },
+      );
+    } catch {
+      // leave empty
+    }
+  }
+
+  if (tracks.length === 0 && !artworkUrl) return null;
+
+  return {
+    id: browseId,
+    provider: 'youtube',
+    kind: isAlbum ? 'album' : 'playlist',
+    title,
+    subtitle,
+    artworkUrl: artworkUrl || tracks[0]?.artworkUrl || makeFallbackArtwork(title),
+    year,
+    trackCount: tracks.length,
+    tracks,
+  };
+}
+
+/**
+ * Fetches a YouTube Music Artist (`UC...`) page via `WEB_REMIX` `browse`, returning Top Songs & Albums.
+ */
+export async function browseYouTubeMusicArtist(browseId: string): Promise<ArtistDetail | null> {
+  const cleanId = browseId.trim();
+  if (!cleanId) return null;
+
+  const data = await ytmPostJson(
+    YTM_BROWSE_URL,
+    { context: ytmContext(), browseId: cleanId },
+    YTM_WEB_REMIX_HEADERS,
+    10_000,
+  );
+
+  let name = 'Artist';
+  let subtitle = 'Artist';
+  let artworkUrl = '';
+  const topSongs: Track[] = [];
+  const albums: CatalogAlbum[] = [];
+  const seenSongs = new Set<string>();
+  const seenAlbums = new Set<string>();
+
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (obj.musicImmersiveHeaderRenderer && typeof obj.musicImmersiveHeaderRenderer === 'object') {
+      const h = obj.musicImmersiveHeaderRenderer as Record<string, unknown>;
+      const t = ytmRunsText(h.title);
+      if (t) name = t;
+      const sub = ytmRunsText(h.monthlyListenerCount) || ytmRunsText(h.description);
+      if (sub) subtitle = sub;
+      const img = pickBestThumb(h.thumbnail);
+      if (img) artworkUrl = img;
+      return;
+    }
+    if (obj.musicVisualHeaderRenderer && typeof obj.musicVisualHeaderRenderer === 'object') {
+      const h = obj.musicVisualHeaderRenderer as Record<string, unknown>;
+      const t = ytmRunsText(h.title);
+      if (t) name = t;
+      const img = pickBestThumb(h.foregroundThumbnail) || pickBestThumb(h.thumbnail);
+      if (img) artworkUrl = img;
+      return;
+    }
+    if (obj.musicShelfRenderer && typeof obj.musicShelfRenderer === 'object') {
+      const shelf = obj.musicShelfRenderer as { contents?: unknown[] };
+      if (Array.isArray(shelf.contents)) {
+        for (const item of shelf.contents) {
+          const mrli = (item as { musicResponsiveListItemRenderer?: Record<string, unknown> })
+            ?.musicResponsiveListItemRenderer;
+          if (!mrli) continue;
+          const parsed = parseResponsiveListItem(mrli, 'song', topSongs.length);
+          if (parsed && (parsed.kind === 'song' || parsed.kind === 'video')) {
+            if (!seenSongs.has(parsed.track.id) && topSongs.length < 20) {
+              seenSongs.add(parsed.track.id);
+              topSongs.push(parsed.track);
+            }
+          }
+        }
+      }
+      return;
+    }
+    if (obj.musicCarouselShelfRenderer && typeof obj.musicCarouselShelfRenderer === 'object') {
+      const shelf = obj.musicCarouselShelfRenderer as {
+        header?: { musicCarouselShelfBasicHeaderRenderer?: { title?: YtmTextObj } };
+        contents?: unknown[];
+      };
+      const shelfTitle = ytmRunsText(shelf.header?.musicCarouselShelfBasicHeaderRenderer?.title).toLowerCase();
+      if (
+        (shelfTitle.includes('album') || shelfTitle.includes('single') || shelfTitle.includes('ep') || shelfTitle === '') &&
+        Array.isArray(shelf.contents)
+      ) {
+        for (const item of shelf.contents) {
+          const twoRow = (item as { musicTwoRowItemRenderer?: Record<string, unknown> })
+            ?.musicTwoRowItemRenderer;
+          if (!twoRow) continue;
+          const parsed = parseTwoRowItem(twoRow, albums.length);
+          if (parsed && 'artist' in parsed && !seenAlbums.has(parsed.id) && albums.length < 20) {
+            seenAlbums.add(parsed.id);
+            albums.push(parsed);
+          }
+        }
+      }
+      return;
+    }
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  };
+
+  walk(data);
+
+  return {
+    id: `yt_artist_${cleanId}`,
+    provider: 'youtube',
+    name,
+    subtitle,
+    artworkUrl: artworkUrl || topSongs[0]?.artworkUrl || makeFallbackArtwork(name),
+    topSongs,
+    albums,
+  };
+}
+

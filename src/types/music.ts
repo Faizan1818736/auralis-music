@@ -4,6 +4,8 @@ export type AudioQuality = '320k' | '160k' | '96k';
 
 export type SearchFilter = 'all' | 'saavn' | 'youtube';
 
+export type SearchCategory = 'all' | 'songs' | 'videos' | 'artists' | 'albums' | 'playlists';
+
 export type SourceMode = 'both' | 'youtube' | 'jiosaavn';
 
 export type ThemeId =
@@ -127,3 +129,77 @@ export interface ExtractedPalette {
   secondaryRgb: string;
   tertiaryRgb: string;
 }
+
+export type CatalogProvider = 'youtube' | 'saavn';
+
+export interface CatalogArtist {
+  id: string;
+  provider: CatalogProvider;
+  browseId: string;
+  name: string;
+  subtitle?: string;
+  artworkUrl: string;
+}
+
+export interface CatalogAlbum {
+  id: string;
+  provider: CatalogProvider;
+  browseId: string;
+  title: string;
+  artist: string;
+  year?: string;
+  trackCount?: number;
+  artworkUrl: string;
+  subtitle?: string;
+}
+
+export interface CatalogPlaylist {
+  id: string;
+  provider: CatalogProvider;
+  browseId: string;
+  title: string;
+  author?: string;
+  trackCount?: number;
+  artworkUrl: string;
+  subtitle?: string;
+}
+
+export type TopResultItem =
+  | { kind: 'song'; track: Track; subtitle: string }
+  | { kind: 'video'; track: Track; subtitle: string }
+  | { kind: 'artist'; artist: CatalogArtist; subtitle: string }
+  | { kind: 'album'; album: CatalogAlbum; subtitle: string }
+  | { kind: 'playlist'; playlist: CatalogPlaylist; subtitle: string };
+
+export interface CatalogSearchResult {
+  topResult: TopResultItem | null;
+  songs: Track[];
+  videos: Track[];
+  artists: CatalogArtist[];
+  albums: CatalogAlbum[];
+  playlists: CatalogPlaylist[];
+  chipParams: Partial<Record<Exclude<SearchCategory, 'all'>, string>>;
+}
+
+export interface CollectionDetail {
+  id: string;
+  provider: CatalogProvider;
+  kind: 'album' | 'playlist';
+  title: string;
+  subtitle: string;
+  artworkUrl: string;
+  year?: string;
+  trackCount: number;
+  tracks: Track[];
+}
+
+export interface ArtistDetail {
+  id: string;
+  provider: CatalogProvider;
+  name: string;
+  subtitle?: string;
+  artworkUrl: string;
+  topSongs: Track[];
+  albums: CatalogAlbum[];
+}
+

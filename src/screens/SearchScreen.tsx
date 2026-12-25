@@ -1,18 +1,42 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Disc3, Loader2, Search, Sparkles, X } from 'lucide-react';
-import type { SearchFilter, Track } from '../types/music';
-import { unifiedSearch } from '../services/musicProvider';
+import {
+  BookmarkPlus,
+  Clock,
+  Disc3,
+  Heart,
+  Loader2,
+  Play,
+  Search,
+  Sparkles,
+  UserRound,
+  X,
+} from 'lucide-react';
+import type {
+  CatalogAlbum,
+  CatalogArtist,
+  CatalogPlaylist,
+  CatalogSearchResult,
+  SearchCategory,
+  TopResultItem,
+  Track,
+} from '../types/music';
+import { fetchCollectionDetail, unifiedCatalogSearch } from '../services/musicProvider';
 import { dedupeTracks } from '../utils/dedupe';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useBackHandler } from '../utils/backNavigation';
+import { TrackArtwork } from '../components/TrackArtwork';
 import { TrackRow } from '../components/TrackRow';
 import { AiDjModal } from '../components/AiDjModal';
+import { CatalogDetailModal, type CatalogDetailTarget } from '../components/CatalogDetailModal';
 
-const FILTER_OPTIONS: { id: SearchFilter; label: string }[] = [
+const CATEGORY_OPTIONS: { id: SearchCategory; label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'saavn', label: 'Studio' },
-  { id: 'youtube', label: 'YouTube' },
+  { id: 'songs', label: 'Songs' },
+  { id: 'videos', label: 'Videos' },
+  { id: 'artists', label: 'Artists' },
+  { id: 'albums', label: 'Albums' },
+  { id: 'playlists', label: 'Playlists' },
 ];
 
 const DISCOVER_MOODS = [
@@ -23,6 +47,16 @@ const DISCOVER_MOODS = [
   { label: 'Global Pop', query: 'Top English pop hits', tint: 'from-fuchsia-500/35 to-purple-500/20' },
   { label: 'Workout Drive', query: 'Phonk workout high energy', tint: 'from-red-500/35 to-rose-500/20' },
 ];
+
+const EMPTY_RESULT: CatalogSearchResult = {
+  topResult: null,
+  songs: [],
+  videos: [],
+  artists: [],
+  albums: [],
+  playlists: [],
+  chipParams: {},
+};
 
 interface SearchScreenProps {
   onGoToSettings?: () => void;
@@ -38,39 +72,46 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
     openActionSheet,
     pendingSearchQuery,
     clearPendingSearchQuery,
+    isLiked,
+    toggleLike,
+    showToast,
   } = useLibrary();
-  const { playTrack, currentTrack, isPlaying } = usePlayer();
+  const { playSingleWithRadio, playCollection, currentTrack, isPlaying } = usePlayer();
 
   const sourceMode = settings.sourceMode || 'both';
-  const visibleFilterOptions = useMemo(() => {
-    if (sourceMode === 'youtube') return FILTER_OPTIONS.filter((o) => o.id === 'youtube');
-    if (sourceMode === 'jiosaavn') return FILTER_OPTIONS.filter((o) => o.id === 'saavn');
-    return FILTER_OPTIONS;
+  const visibleCategories = useMemo(() => {
+    if (sourceMode === 'jiosaavn') {
+      return CATEGORY_OPTIONS.filter((opt) => opt.id !== 'videos');
+    }
+    return CATEGORY_OPTIONS;
   }, [sourceMode]);
 
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<SearchFilter>(() =>
-    sourceMode === 'youtube' ? 'youtube' : sourceMode === 'jiosaavn' ? 'saavn' : 'all',
-  );
-  const [results, setResults] = useState<Track[]>([]);
+  const [category, setCategory] = useState<SearchCategory>('all');
+  const [catalog, setCatalog] = useState<CatalogSearchResult>(EMPTY_RESULT);
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [aiDjOpen, setAiDjOpen] = useState(false);
+  const [detailTarget, setDetailTarget] = useState<CatalogDetailTarget | null>(null);
+  const [playingTopCollection, setPlayingTopCollection] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const searchSeqRef = useRef(0);
+  const chipCacheRef = useRef<{
+    query: string;
+    chips: Partial<Record<Exclude<SearchCategory, 'all'>, string>>;
+  }>({ query: '', chips: {} });
 
+  // Reset from Videos if user switches to JioSaavn-only mode
   useEffect(() => {
-    if (sourceMode === 'youtube') {
-      setFilter('youtube');
-    } else if (sourceMode === 'jiosaavn') {
-      setFilter('saavn');
+    if (sourceMode === 'jiosaavn' && category === 'videos') {
+      setCategory('all');
     }
-  }, [sourceMode]);
+  }, [sourceMode, category]);
 
   // Priority 40 — Clear active search query before leaving Search tab
-  useBackHandler(query.trim().length > 0, 40, () => {
+  useBackHandler(!detailTarget && query.trim().length > 0, 40, () => {
     setQuery('');
     return true;
   });
@@ -78,6 +119,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
   useEffect(() => {
     if (pendingSearchQuery) {
       setQuery(pendingSearchQuery);
+      setCategory('all');
       clearPendingSearchQuery();
     }
   }, [pendingSearchQuery, clearPendingSearchQuery]);
@@ -85,11 +127,15 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
-      setResults([]);
+      setCatalog(EMPTY_RESULT);
       setLoading(false);
       setHasSearched(false);
       setSearchError(null);
       return;
+    }
+
+    if (chipCacheRef.current.query.toLowerCase() !== trimmed.toLowerCase()) {
+      chipCacheRef.current = { query: trimmed, chips: {} };
     }
 
     const seq = ++searchSeqRef.current;
@@ -98,15 +144,33 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
 
     const timer = window.setTimeout(async () => {
       try {
-        const tracks = dedupeTracks(await unifiedSearch(trimmed, filter, settings));
+        const res = await unifiedCatalogSearch(
+          trimmed,
+          category,
+          settings,
+          chipCacheRef.current.chips,
+        );
         if (seq === searchSeqRef.current) {
-          setResults(tracks);
+          if (res.chipParams && Object.keys(res.chipParams).length > 0) {
+            chipCacheRef.current = {
+              query: trimmed,
+              chips: { ...chipCacheRef.current.chips, ...res.chipParams },
+            };
+          }
+          setCatalog(res);
           setHasSearched(true);
-          if (tracks.length > 0) addRecentSearch(trimmed);
+          const hasAny =
+            Boolean(res.topResult) ||
+            res.songs.length > 0 ||
+            res.videos.length > 0 ||
+            res.artists.length > 0 ||
+            res.albums.length > 0 ||
+            res.playlists.length > 0;
+          if (hasAny) addRecentSearch(trimmed);
         }
       } catch (err) {
         if (seq === searchSeqRef.current) {
-          setResults([]);
+          setCatalog(EMPTY_RESULT);
           setHasSearched(true);
           setSearchError(err instanceof Error ? err.message : String(err));
         }
@@ -118,7 +182,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
     return () => window.clearTimeout(timer);
   }, [
     query,
-    filter,
+    category,
     sourceMode,
     settings.preferredQuality,
     settings.saavnApiOverride,
@@ -131,18 +195,300 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
     inputRef.current?.blur();
   };
 
+  const openArtist = (artist: CatalogArtist) => {
+    setDetailTarget({
+      kind: 'artist',
+      provider: artist.provider,
+      browseId: artist.browseId,
+      title: artist.name,
+      subtitle: artist.subtitle,
+      artworkUrl: artist.artworkUrl,
+    });
+  };
+
+  const openAlbum = (album: CatalogAlbum) => {
+    setDetailTarget({
+      kind: 'album',
+      provider: album.provider,
+      browseId: album.browseId,
+      title: album.title,
+      subtitle: album.subtitle || album.artist,
+      artworkUrl: album.artworkUrl,
+    });
+  };
+
+  const openPlaylist = (playlist: CatalogPlaylist) => {
+    setDetailTarget({
+      kind: 'playlist',
+      provider: playlist.provider,
+      browseId: playlist.browseId,
+      title: playlist.title,
+      subtitle: playlist.subtitle || playlist.author,
+      artworkUrl: playlist.artworkUrl,
+    });
+  };
+
+  const handlePlayTopResult = async (top: TopResultItem) => {
+    if (top.kind === 'song' || top.kind === 'video') {
+      playSingleWithRadio(top.track);
+      return;
+    }
+    if (top.kind === 'artist') {
+      openArtist(top.artist);
+      return;
+    }
+    setPlayingTopCollection(true);
+    try {
+      const browseId = top.kind === 'album' ? top.album.browseId : top.playlist.browseId;
+      const provider = top.kind === 'album' ? top.album.provider : top.playlist.provider;
+      const detail = await fetchCollectionDetail(provider, top.kind, browseId, settings);
+      if (detail && detail.tracks.length > 0) {
+        playCollection(detail.tracks, 0);
+      } else {
+        showToast(`Could not load tracks for this ${top.kind}`);
+      }
+    } catch {
+      showToast(`Could not play this ${top.kind}`);
+    } finally {
+      setPlayingTopCollection(false);
+    }
+  };
+
+  const handleOpenTopResult = (top: TopResultItem) => {
+    if (top.kind === 'artist') openArtist(top.artist);
+    else if (top.kind === 'album') openAlbum(top.album);
+    else if (top.kind === 'playlist') openPlaylist(top.playlist);
+    else toggleLike(top.track);
+  };
+
+  // Deduplicated songs list for `All` tab (omit top result track if already hero)
+  const dedupedAllSongs = useMemo(() => {
+    const cleaned = dedupeTracks([...catalog.songs, ...catalog.videos]);
+    if (catalog.topResult && (catalog.topResult.kind === 'song' || catalog.topResult.kind === 'video')) {
+      const topId = catalog.topResult.track.id;
+      return cleaned.filter((t) => t.id !== topId);
+    }
+    return cleaned;
+  }, [catalog.songs, catalog.videos, catalog.topResult]);
+
+  const hasAnyResults = useMemo(() => {
+    if (category === 'all') {
+      return (
+        Boolean(catalog.topResult) ||
+        dedupedAllSongs.length > 0 ||
+        catalog.artists.length > 0 ||
+        catalog.albums.length > 0 ||
+        catalog.playlists.length > 0
+      );
+    }
+    if (category === 'songs') return catalog.songs.length > 0;
+    if (category === 'videos') return catalog.videos.length > 0;
+    if (category === 'artists') return catalog.artists.length > 0;
+    if (category === 'albums') return catalog.albums.length > 0;
+    return catalog.playlists.length > 0;
+  }, [category, catalog, dedupedAllSongs.length]);
+
+  const renderTopResultCard = (top: TopResultItem) => {
+    const isTrack = top.kind === 'song' || top.kind === 'video';
+    const artwork =
+      top.kind === 'song' || top.kind === 'video'
+        ? top.track.artworkUrl
+        : top.kind === 'artist'
+          ? top.artist.artworkUrl
+          : top.kind === 'album'
+            ? top.album.artworkUrl
+            : top.playlist.artworkUrl;
+    const title =
+      top.kind === 'song' || top.kind === 'video'
+        ? top.track.title
+        : top.kind === 'artist'
+          ? top.artist.name
+          : top.kind === 'album'
+            ? top.album.title
+            : top.playlist.title;
+    const liked = top.kind === 'song' || top.kind === 'video' ? isLiked(top.track.id) : false;
+
+    return (
+      <div
+        className="ios-surface rounded-[24px] p-3.5 mb-5"
+        style={{
+          background:
+            'linear-gradient(135deg, rgba(var(--accent-rgb), 0.16) 0%, rgba(255,255,255,0.03) 68%)',
+        }}
+      >
+        <div
+          className="flex items-center gap-3.5 cursor-pointer"
+          onClick={() => (isTrack ? playSingleWithRadio(top.track) : handleOpenTopResult(top))}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              if (isTrack) playSingleWithRadio(top.track);
+              else handleOpenTopResult(top);
+            }
+          }}
+        >
+          <TrackArtwork
+            src={artwork}
+            alt={title}
+            className={`w-16 h-16 shrink-0 shadow-xl ${
+              top.kind === 'artist' ? 'rounded-full border border-white/15' : 'rounded-2xl'
+            }`}
+          />
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent-primary)]">
+              Top result
+            </p>
+            <p className="font-display text-[17px] font-extrabold text-white truncate leading-snug mt-0.5">
+              {title}
+            </p>
+            <p className="text-[12.5px] text-white/65 truncate mt-0.5">{top.subtitle}</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 mt-3.5">
+          <button
+            type="button"
+            disabled={playingTopCollection}
+            onClick={() => handlePlayTopResult(top)}
+            className="flex-1 inline-flex items-center justify-center gap-2 rounded-full py-2 px-4 text-[13px] font-bold bg-accent shadow-md active:scale-[0.97] transition-transform disabled:opacity-60"
+          >
+            {playingTopCollection ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Play className="w-4 h-4" fill="currentColor" />
+            )}
+            Play
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenTopResult(top)}
+            className="flex-1 inline-flex items-center justify-center gap-2 rounded-full py-2 px-4 text-[13px] font-semibold ios-glass-tile text-white active:scale-[0.97] transition-transform"
+          >
+            {isTrack ? (
+              <>
+                <Heart
+                  className={`w-4 h-4 ${liked ? 'text-rose-400 fill-rose-400' : ''}`}
+                />
+                {liked ? 'Saved' : 'Save'}
+              </>
+            ) : (
+              <>
+                {top.kind === 'artist' ? (
+                  <UserRound className="w-4 h-4" />
+                ) : (
+                  <BookmarkPlus className="w-4 h-4" />
+                )}
+                Open
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderTrackList = (tracks: Track[]) => (
+    <div className="flex flex-col gap-0.5">
+      {tracks.map((track) => (
+        <TrackRow
+          key={track.id}
+          track={track}
+          isActive={currentTrack?.id === track.id}
+          isPlaying={isPlaying}
+          onPlay={() => playSingleWithRadio(track)}
+          onMore={() => openActionSheet(track)}
+        />
+      ))}
+    </div>
+  );
+
+  const renderArtistRow = (artist: CatalogArtist) => (
+    <button
+      key={artist.id}
+      type="button"
+      onClick={() => openArtist(artist)}
+      className="w-full flex items-center gap-3 px-2.5 py-2 rounded-2xl hover:bg-white/[0.06] active:scale-[0.985] transition-transform text-left"
+    >
+      <TrackArtwork
+        src={artist.artworkUrl}
+        alt={artist.name}
+        className="w-12 h-12 rounded-full border border-white/15 shrink-0 shadow-md"
+      />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[15px] font-semibold text-white/95">{artist.name}</p>
+        <p className="truncate text-[13px] text-white/60 mt-0.5">
+          {artist.subtitle || 'Artist'}
+        </p>
+      </div>
+    </button>
+  );
+
+  const renderAlbumRow = (album: CatalogAlbum) => (
+    <button
+      key={album.id}
+      type="button"
+      onClick={() => openAlbum(album)}
+      className="w-full flex items-center gap-3 px-2.5 py-2 rounded-2xl hover:bg-white/[0.06] active:scale-[0.985] transition-transform text-left"
+    >
+      <TrackArtwork
+        src={album.artworkUrl}
+        alt={album.title}
+        className="w-12 h-12 rounded-xl shrink-0 shadow-md"
+      />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[15px] font-semibold text-white/95">{album.title}</p>
+        <p className="truncate text-[13px] text-white/60 mt-0.5">
+          {album.subtitle || [album.artist, album.year].filter(Boolean).join(' • ') || 'Album'}
+        </p>
+      </div>
+    </button>
+  );
+
+  const renderPlaylistRow = (playlist: CatalogPlaylist) => (
+    <button
+      key={playlist.id}
+      type="button"
+      onClick={() => openPlaylist(playlist)}
+      className="w-full flex items-center gap-3 px-2.5 py-2 rounded-2xl hover:bg-white/[0.06] active:scale-[0.985] transition-transform text-left"
+    >
+      <TrackArtwork
+        src={playlist.artworkUrl}
+        alt={playlist.title}
+        className="w-12 h-12 rounded-xl shrink-0 shadow-md"
+      />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[15px] font-semibold text-white/95">{playlist.title}</p>
+        <p className="truncate text-[13px] text-white/60 mt-0.5">
+          {playlist.subtitle || playlist.author || 'Playlist'}
+        </p>
+      </div>
+    </button>
+  );
+
   return (
     <div className="pt-safe px-4 pb-dock">
-      <header className="pt-2 pb-4">
-        <h1 className="font-display text-[28px] sm:text-[32px] font-extrabold tracking-tight text-white">
-          Search
-        </h1>
-        <p className="text-[13px] text-white/65 mt-0.5">
-          Search songs, artists, covers & lo-fi
-        </p>
+      <header className="pt-2 pb-3 flex items-center justify-between gap-2">
+        <div>
+          <h1 className="font-display text-[28px] sm:text-[32px] font-extrabold tracking-tight text-white">
+            Search
+          </h1>
+          <p className="text-[13px] text-white/65 mt-0.5">
+            Songs, artists, albums & playlists
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setAiDjOpen(true)}
+          className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12.5px] font-bold ios-glass-tile text-[var(--accent-primary)] hover:text-white active:scale-95 transition-transform"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          AI DJ
+        </button>
       </header>
 
-      {/* Sticky Glass Search Bar + Filter Pills */}
+      {/* Sticky Glass Search Bar + YouTube Music–Style Category Pills */}
       <div className="sticky top-0 z-20 -mx-4 px-4 pt-1 pb-3">
         <div className="ios-glass rounded-[22px] flex items-center gap-2.5 pl-3.5 pr-1.5 py-1.5 focus-within:border-[var(--accent-primary)]/70 focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/25 transition-colors">
           <Search className="w-[18px] h-[18px] text-white/65 shrink-0" />
@@ -152,7 +498,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Songs, artists, covers, lo-fi…"
+            placeholder="Songs, artists, albums, playlists…"
             className="w-full py-1.5 bg-transparent text-[15px] text-white placeholder:text-white/45 focus:outline-none [&::-webkit-search-cancel-button]:hidden"
           />
           {loading ? (
@@ -171,16 +517,16 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
           ) : null}
         </div>
 
-        {/* Filter Pills: obey active Music Sources mode + Ask AI DJ */}
+        {/* Clean Horizontally Scrollable Category Pill Bar */}
         <div className="flex items-center gap-2 mt-3 overflow-x-auto no-scrollbar">
-          {visibleFilterOptions.map((opt) => {
-            const active = filter === opt.id;
+          {visibleCategories.map((opt) => {
+            const active = category === opt.id;
             return (
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setFilter(opt.id)}
-                className={`shrink-0 rounded-full px-3.5 py-1.5 text-[12.5px] font-semibold transition-colors transition-transform active:scale-95 ${
+                onClick={() => setCategory(opt.id)}
+                className={`shrink-0 rounded-full px-4 py-1.5 text-[12.5px] font-semibold transition-colors transition-transform active:scale-95 ${
                   active
                     ? 'bg-accent shadow-md'
                     : 'ios-glass-tile text-white/75 hover:text-white'
@@ -190,14 +536,6 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={() => setAiDjOpen(true)}
-            className="shrink-0 inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-[12.5px] font-bold ios-glass-tile text-[var(--accent-primary)] hover:text-white active:scale-95 transition-transform"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            AI DJ
-          </button>
         </div>
       </div>
 
@@ -272,7 +610,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
       {/* Search Results */}
       {query.trim() && (
         <section className="mt-2">
-          {loading && results.length === 0 ? (
+          {loading && !hasAnyResults ? (
             <div className="space-y-2.5 mt-2">
               {Array.from({ length: 7 }).map((_, i) => (
                 <div key={i} className="flex items-center gap-3 px-2 py-2">
@@ -284,21 +622,137 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
                 </div>
               ))}
             </div>
-          ) : results.length > 0 ? (
-            <div className="flex flex-col gap-0.5">
-              <p className="text-[12px] text-white/50 px-2 pb-2">
-                {results.length} {results.length === 1 ? 'result' : 'results'}
-              </p>
-              {results.map((track) => (
-                <TrackRow
-                  key={track.id}
-                  track={track}
-                  isActive={currentTrack?.id === track.id}
-                  isPlaying={isPlaying}
-                  onPlay={() => playTrack(track)}
-                  onMore={() => openActionSheet(track)}
-                />
-              ))}
+          ) : hasAnyResults ? (
+            <div>
+              {category === 'all' && (
+                <div className="space-y-5">
+                  {catalog.topResult && renderTopResultCard(catalog.topResult)}
+
+                  {dedupedAllSongs.length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between px-1 mb-1.5">
+                        <h2 className="font-display text-[16px] font-bold text-white">Songs</h2>
+                        {dedupedAllSongs.length > 6 && (
+                          <button
+                            type="button"
+                            onClick={() => setCategory('songs')}
+                            className="text-[12px] font-semibold text-[var(--accent-primary)]"
+                          >
+                            See all
+                          </button>
+                        )}
+                      </div>
+                      {renderTrackList(dedupedAllSongs.slice(0, 12))}
+                    </div>
+                  )}
+
+                  {catalog.artists.length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between px-1 mb-1.5">
+                        <h2 className="font-display text-[16px] font-bold text-white">Artists</h2>
+                        {catalog.artists.length > 3 && (
+                          <button
+                            type="button"
+                            onClick={() => setCategory('artists')}
+                            className="text-[12px] font-semibold text-[var(--accent-primary)]"
+                          >
+                            See all
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {catalog.artists.slice(0, 4).map(renderArtistRow)}
+                      </div>
+                    </div>
+                  )}
+
+                  {catalog.albums.length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between px-1 mb-1.5">
+                        <h2 className="font-display text-[16px] font-bold text-white">Albums</h2>
+                        {catalog.albums.length > 3 && (
+                          <button
+                            type="button"
+                            onClick={() => setCategory('albums')}
+                            className="text-[12px] font-semibold text-[var(--accent-primary)]"
+                          >
+                            See all
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {catalog.albums.slice(0, 5).map(renderAlbumRow)}
+                      </div>
+                    </div>
+                  )}
+
+                  {catalog.playlists.length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between px-1 mb-1.5">
+                        <h2 className="font-display text-[16px] font-bold text-white">Playlists</h2>
+                        {catalog.playlists.length > 3 && (
+                          <button
+                            type="button"
+                            onClick={() => setCategory('playlists')}
+                            className="text-[12px] font-semibold text-[var(--accent-primary)]"
+                          >
+                            See all
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {catalog.playlists.slice(0, 5).map(renderPlaylistRow)}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {category === 'songs' && (
+                <div>
+                  <p className="text-[12px] text-white/50 px-2 pb-2">
+                    {catalog.songs.length} {catalog.songs.length === 1 ? 'song' : 'songs'}
+                  </p>
+                  {renderTrackList(catalog.songs)}
+                </div>
+              )}
+
+              {category === 'videos' && (
+                <div>
+                  <p className="text-[12px] text-white/50 px-2 pb-2">
+                    {catalog.videos.length} {catalog.videos.length === 1 ? 'video' : 'videos'}
+                  </p>
+                  {renderTrackList(catalog.videos)}
+                </div>
+              )}
+
+              {category === 'artists' && (
+                <div className="flex flex-col gap-0.5">
+                  <p className="text-[12px] text-white/50 px-2 pb-2">
+                    {catalog.artists.length} {catalog.artists.length === 1 ? 'artist' : 'artists'}
+                  </p>
+                  {catalog.artists.map(renderArtistRow)}
+                </div>
+              )}
+
+              {category === 'albums' && (
+                <div className="flex flex-col gap-0.5">
+                  <p className="text-[12px] text-white/50 px-2 pb-2">
+                    {catalog.albums.length} {catalog.albums.length === 1 ? 'album' : 'albums'}
+                  </p>
+                  {catalog.albums.map(renderAlbumRow)}
+                </div>
+              )}
+
+              {category === 'playlists' && (
+                <div className="flex flex-col gap-0.5">
+                  <p className="text-[12px] text-white/50 px-2 pb-2">
+                    {catalog.playlists.length}{' '}
+                    {catalog.playlists.length === 1 ? 'playlist' : 'playlists'}
+                  </p>
+                  {catalog.playlists.map(renderPlaylistRow)}
+                </div>
+              )}
             </div>
           ) : searchError ? (
             <div className="ios-surface rounded-[26px] p-7 text-center mt-6">
@@ -307,10 +761,10 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
             </div>
           ) : hasSearched ? (
             <div className="ios-surface rounded-[26px] p-8 text-center mt-6">
-              <p className="font-display text-base font-bold text-white">No tracks found</p>
+              <p className="font-display text-base font-bold text-white">No results found</p>
               <p className="text-sm text-white/65 mt-1">
                 {sourceMode === 'both'
-                  ? 'Try another keyword or switch filter tabs.'
+                  ? 'Try another keyword or switch category tabs.'
                   : 'Try another keyword or switch Music Sources in Settings.'}
               </p>
             </div>
@@ -318,6 +772,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
         </section>
       )}
 
+      <CatalogDetailModal target={detailTarget} onClose={() => setDetailTarget(null)} />
       <AiDjModal
         isOpen={aiDjOpen}
         onClose={() => setAiDjOpen(false)}

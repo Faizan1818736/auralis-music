@@ -45,6 +45,8 @@ interface PlayerContextValue {
   openNowPlaying: () => void;
   closeNowPlaying: () => void;
   playTrack: (track: Track, contextQueue?: Track[]) => Promise<void>;
+  playSingleWithRadio: (track: Track) => Promise<void>;
+  playCollection: (tracks: Track[], startIndex?: number) => Promise<void>;
   togglePlayPause: () => void;
   playNextTrack: () => void;
   playPrevTrack: () => void;
@@ -700,6 +702,22 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [recordRecentPlay, startStream],
   );
 
+  const playSingleWithRadio = useCallback(
+    async (track: Track) => {
+      await playTrack(track);
+    },
+    [playTrack],
+  );
+
+  const playCollection = useCallback(
+    async (tracks: Track[], startIndex = 0) => {
+      if (!tracks || tracks.length === 0) return;
+      const clampedIndex = Math.max(0, Math.min(startIndex, tracks.length - 1));
+      await playTrack(tracks[clampedIndex], tracks);
+    },
+    [playTrack],
+  );
+
   const playIndex = useCallback(
     async (idx: number) => {
       const { queue: q } = stateRef.current;
@@ -1308,6 +1326,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       openNowPlaying,
       closeNowPlaying,
       playTrack,
+      playSingleWithRadio,
+      playCollection,
       togglePlayPause,
       playNextTrack,
       playPrevTrack,
@@ -1341,6 +1361,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       openNowPlaying,
       closeNowPlaying,
       playTrack,
+      playSingleWithRadio,
+      playCollection,
       togglePlayPause,
       playNextTrack,
       playPrevTrack,

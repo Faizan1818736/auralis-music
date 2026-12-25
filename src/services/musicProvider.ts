@@ -1,11 +1,37 @@
-import type { AppSettings, HomeSection, SearchFilter, Track } from '../types/music';
+import type {
+  AppSettings,
+  ArtistDetail,
+  CatalogAlbum,
+  CatalogArtist,
+  CatalogPlaylist,
+  CatalogProvider,
+  CatalogSearchResult,
+  CollectionDetail,
+  HomeSection,
+  SearchCategory,
+  SearchFilter,
+  TopResultItem,
+  Track,
+} from '../types/music';
 import { dedupeTracks, filterOutExistingTracks } from '../utils/dedupe';
-import { fetchSaavnSongDetails, searchSaavn } from './saavnApi';
 import {
+  fetchSaavnAlbumDetails,
+  fetchSaavnArtistDetails,
+  fetchSaavnPlaylistDetails,
+  fetchSaavnSongDetails,
+  searchSaavn,
+  searchSaavnAlbums,
+  searchSaavnArtists,
+  searchSaavnPlaylists,
+} from './saavnApi';
+import {
+  browseYouTubeMusicArtist,
+  browseYouTubeMusicCollection,
   fetchYouTubeMusicRadio,
   isStreamUrlExpired,
   resolveYouTubeStream,
   searchYouTube,
+  searchYouTubeMusic,
 } from './youtubeApi';
 
 export function toStreamProxyUrl(rawUrl: string): string {
@@ -587,3 +613,426 @@ export async function fetchRelatedTracks(track: Track, settings: AppSettings): P
     return [];
   }
 }
+
+function dedupeCatalogByName<T extends { id: string }>(
+  items: T[],
+  keyFn: (item: T) => string,
+): T[] {
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const k = keyFn(item);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(item);
+  }
+  return out;
+}
+
+function pickSaavnTopResult(
+  query: string,
+  songs: Track[],
+  artists: CatalogArtist[],
+  albums: CatalogAlbum[],
+  playlists: CatalogPlaylist[],
+): TopResultItem | null {
+  const qNorm = normalizeTitleText(query);
+  if (qNorm) {
+    const exactArtist = artists.find((a) => normalizeTitleText(a.name) === qNorm);
+    if (exactArtist) {
+      return { kind: 'artist', artist: exactArtist, subtitle: exactArtist.subtitle || 'Artist' };
+    }
+    const exactAlbum = albums.find((a) => normalizeTitleText(a.title) === qNorm);
+    if (exactAlbum) {
+      return { kind: 'album', album: exactAlbum, subtitle: exactAlbum.subtitle || `Album • ${exactAlbum.artist}` };
+    }
+  }
+  if (songs[0]) {
+    return { kind: 'song', track: songs[0], subtitle: `Song • ${songs[0].artist}` };
+  }
+  if (artists[0]) {
+    return { kind: 'artist', artist: artists[0], subtitle: artists[0].subtitle || 'Artist' };
+  }
+  if (albums[0]) {
+    return { kind: 'album', album: albums[0], subtitle: albums[0].subtitle || `Album • ${albums[0].artist}` };
+  }
+  if (playlists[0]) {
+    return { kind: 'playlist', playlist: playlists[0], subtitle: playlists[0].subtitle || 'Playlist' };
+  }
+  return null;
+}
+
+/**
+ * Categorized YouTube Music-style search respecting `settings.sourceMode`.
+ * Captures `chipCloudRenderer` params from `WEB_REMIX` for accurate sub-tab filtering.
+ */
+export async function unifiedCatalogSearch(
+  query: string,
+  category: SearchCategory,
+  settings: AppSettings,
+  chipParams?: Partial<Record<Exclude<SearchCategory, 'all'>, string>>,
+): Promise<CatalogSearchResult> {
+  const trimmed = query.trim();
+  const empty: CatalogSearchResult = {
+    topResult: null,
+    songs: [],
+    videos: [],
+    artists: [],
+    albums: [],
+    playlists: [],
+    chipParams: chipParams || {},
+  };
+  if (!trimmed) return empty;
+
+  const sourceMode = settings.sourceMode || 'both';
+  const activeChip = category !== 'all' ? chipParams?.[category] : undefined;
+
+  // 1) JioSaavn-only mode
+  if (sourceMode === 'jiosaavn') {
+    const saavnOpts = { apiOverride: settings.saavnApiOverride, limit: 24 };
+    if (category === 'songs' || category === 'videos') {
+      const songs = dedupeTracks(
+        await searchSaavn(trimmed, {
+          preferredQuality: settings.preferredQuality,
+          apiOverride: settings.saavnApiOverride,
+          limit: 25,
+        }),
+      );
+      return { ...empty, songs };
+    }
+    if (category === 'artists') {
+      return { ...empty, artists: await searchSaavnArtists(trimmed, saavnOpts) };
+    }
+    if (category === 'albums') {
+      return { ...empty, albums: await searchSaavnAlbums(trimmed, saavnOpts) };
+    }
+    if (category === 'playlists') {
+      return { ...empty, playlists: await searchSaavnPlaylists(trimmed, saavnOpts) };
+    }
+
+    const [songsRes, artistsRes, albumsRes, playlistsRes] = await Promise.allSettled([
+      searchSaavn(trimmed, {
+        preferredQuality: settings.preferredQuality,
+        apiOverride: settings.saavnApiOverride,
+        limit: 20,
+      }),
+      searchSaavnArtists(trimmed, { apiOverride: settings.saavnApiOverride, limit: 6 }),
+      searchSaavnAlbums(trimmed, { apiOverride: settings.saavnApiOverride, limit: 8 }),
+      searchSaavnPlaylists(trimmed, { apiOverride: settings.saavnApiOverride, limit: 8 }),
+    ]);
+
+    const songs = songsRes.status === 'fulfilled' ? dedupeTracks(songsRes.value) : [];
+    const artists = artistsRes.status === 'fulfilled' ? artistsRes.value : [];
+    const albums = albumsRes.status === 'fulfilled' ? albumsRes.value : [];
+    const playlists = playlistsRes.status === 'fulfilled' ? playlistsRes.value : [];
+
+    if (songs.length === 0 && artists.length === 0 && albums.length === 0 && playlists.length === 0) {
+      if (songsRes.status === 'rejected') throw songsRes.reason;
+    }
+
+    return {
+      topResult: pickSaavnTopResult(trimmed, songs, artists, albums, playlists),
+      songs,
+      videos: [],
+      artists,
+      albums,
+      playlists,
+      chipParams: {},
+    };
+  }
+
+  // 2) YouTube-only mode (`WEB_REMIX`)
+  if (sourceMode === 'youtube') {
+    const yt = await searchYouTubeMusic(trimmed, category, {
+      chipParams: activeChip,
+      limit: 25,
+      customInstances: settings.pipedInstances,
+    });
+    return {
+      ...yt,
+      songs: dedupeTracks(yt.songs),
+      videos: dedupeTracks(yt.videos),
+      chipParams: { ...chipParams, ...yt.chipParams },
+    };
+  }
+
+  // 3) Both mode: combine JioSaavn + YouTube Music WEB_REMIX seamlessly
+  if (category === 'videos') {
+    const yt = await searchYouTubeMusic(trimmed, 'videos', {
+      chipParams: activeChip,
+      limit: 25,
+      customInstances: settings.pipedInstances,
+    });
+    return {
+      ...empty,
+      videos: dedupeTracks(yt.videos),
+      chipParams: { ...chipParams, ...yt.chipParams },
+    };
+  }
+
+  if (category === 'songs') {
+    const [saavnRes, ytRes] = await Promise.allSettled([
+      searchSaavn(trimmed, {
+        preferredQuality: settings.preferredQuality,
+        apiOverride: settings.saavnApiOverride,
+        limit: 18,
+      }),
+      searchYouTubeMusic(trimmed, 'songs', {
+        chipParams: activeChip,
+        limit: 18,
+        customInstances: settings.pipedInstances,
+      }),
+    ]);
+    const saavnTracks = saavnRes.status === 'fulfilled' ? dedupeTracks(saavnRes.value) : [];
+    const ytTracks = ytRes.status === 'fulfilled' ? dedupeTracks(ytRes.value.songs) : [];
+    const mergedChips = {
+      ...chipParams,
+      ...(ytRes.status === 'fulfilled' ? ytRes.value.chipParams : {}),
+    };
+    return {
+      ...empty,
+      songs: dedupeTracks(interleaveSmartMix(saavnTracks, ytTracks)),
+      chipParams: mergedChips,
+    };
+  }
+
+  if (category === 'artists') {
+    const [ytRes, saavnRes] = await Promise.allSettled([
+      searchYouTubeMusic(trimmed, 'artists', {
+        chipParams: activeChip,
+        limit: 15,
+        customInstances: settings.pipedInstances,
+      }),
+      searchSaavnArtists(trimmed, { apiOverride: settings.saavnApiOverride, limit: 15 }),
+    ]);
+    const ytArtists = ytRes.status === 'fulfilled' ? ytRes.value.artists : [];
+    const saavnArtists = saavnRes.status === 'fulfilled' ? saavnRes.value : [];
+    return {
+      ...empty,
+      artists: dedupeCatalogByName([...saavnArtists, ...ytArtists], (a) => normalizeArtistText(a.name) || a.name.toLowerCase()),
+      chipParams: {
+        ...chipParams,
+        ...(ytRes.status === 'fulfilled' ? ytRes.value.chipParams : {}),
+      },
+    };
+  }
+
+  if (category === 'albums') {
+    const [saavnRes, ytRes] = await Promise.allSettled([
+      searchSaavnAlbums(trimmed, { apiOverride: settings.saavnApiOverride, limit: 15 }),
+      searchYouTubeMusic(trimmed, 'albums', {
+        chipParams: activeChip,
+        limit: 15,
+        customInstances: settings.pipedInstances,
+      }),
+    ]);
+    const saavnAlbums = saavnRes.status === 'fulfilled' ? saavnRes.value : [];
+    const ytAlbums = ytRes.status === 'fulfilled' ? ytRes.value.albums : [];
+    return {
+      ...empty,
+      albums: dedupeCatalogByName(
+        [...saavnAlbums, ...ytAlbums],
+        (a) => `${normalizeTitleText(a.title)}::${normalizeArtistText(a.artist)}`,
+      ),
+      chipParams: {
+        ...chipParams,
+        ...(ytRes.status === 'fulfilled' ? ytRes.value.chipParams : {}),
+      },
+    };
+  }
+
+  if (category === 'playlists') {
+    const [ytRes, saavnRes] = await Promise.allSettled([
+      searchYouTubeMusic(trimmed, 'playlists', {
+        chipParams: activeChip,
+        limit: 15,
+        customInstances: settings.pipedInstances,
+      }),
+      searchSaavnPlaylists(trimmed, { apiOverride: settings.saavnApiOverride, limit: 15 }),
+    ]);
+    const ytPlaylists = ytRes.status === 'fulfilled' ? ytRes.value.playlists : [];
+    const saavnPlaylists = saavnRes.status === 'fulfilled' ? saavnRes.value : [];
+    return {
+      ...empty,
+      playlists: dedupeCatalogByName(
+        [...ytPlaylists, ...saavnPlaylists],
+        (p) => `${normalizeTitleText(p.title)}::${normalizeArtistText(p.author || '')}`,
+      ),
+      chipParams: {
+        ...chipParams,
+        ...(ytRes.status === 'fulfilled' ? ytRes.value.chipParams : {}),
+      },
+    };
+  }
+
+  // `all` tab in `both` mode
+  const [saavnSongsRes, ytAllRes, saavnAlbumsRes, saavnArtistsRes] = await Promise.allSettled([
+    searchSaavn(trimmed, {
+      preferredQuality: settings.preferredQuality,
+      apiOverride: settings.saavnApiOverride,
+      limit: 16,
+    }),
+    searchYouTubeMusic(trimmed, 'all', {
+      limit: 18,
+      customInstances: settings.pipedInstances,
+    }),
+    searchSaavnAlbums(trimmed, { apiOverride: settings.saavnApiOverride, limit: 6 }),
+    searchSaavnArtists(trimmed, { apiOverride: settings.saavnApiOverride, limit: 4 }),
+  ]);
+
+  const saavnSongs = saavnSongsRes.status === 'fulfilled' ? dedupeTracks(saavnSongsRes.value) : [];
+  const ytAll = ytAllRes.status === 'fulfilled' ? ytAllRes.value : empty;
+  const saavnAlbums = saavnAlbumsRes.status === 'fulfilled' ? saavnAlbumsRes.value : [];
+  const saavnArtists = saavnArtistsRes.status === 'fulfilled' ? saavnArtistsRes.value : [];
+
+  const mergedSongs = dedupeTracks(interleaveSmartMix(saavnSongs, ytAll.songs));
+  const mergedArtists = dedupeCatalogByName(
+    [...ytAll.artists, ...saavnArtists],
+    (a) => normalizeArtistText(a.name) || a.name.toLowerCase(),
+  );
+  const mergedAlbums = dedupeCatalogByName(
+    [...saavnAlbums, ...ytAll.albums],
+    (a) => `${normalizeTitleText(a.title)}::${normalizeArtistText(a.artist)}`,
+  );
+
+  if (
+    mergedSongs.length === 0 &&
+    ytAll.videos.length === 0 &&
+    mergedArtists.length === 0 &&
+    mergedAlbums.length === 0 &&
+    ytAll.playlists.length === 0
+  ) {
+    if (saavnSongsRes.status === 'rejected' && ytAllRes.status === 'rejected') {
+      throw saavnSongsRes.reason || ytAllRes.reason;
+    }
+  }
+
+  // Prefer Top Result from YouTube Music card shelf or first JioSaavn song/exact match
+  const topResult: TopResultItem | null =
+    ytAll.topResult ||
+    pickSaavnTopResult(trimmed, mergedSongs, mergedArtists, mergedAlbums, ytAll.playlists);
+
+  return {
+    topResult,
+    songs: mergedSongs,
+    videos: dedupeTracks(ytAll.videos),
+    artists: mergedArtists,
+    albums: mergedAlbums,
+    playlists: ytAll.playlists,
+    chipParams: { ...chipParams, ...ytAll.chipParams },
+  };
+}
+
+export async function fetchCollectionDetail(
+  provider: CatalogProvider,
+  kind: 'album' | 'playlist',
+  browseId: string,
+  settings: AppSettings,
+): Promise<CollectionDetail | null> {
+  if (provider === 'youtube') {
+    return browseYouTubeMusicCollection(browseId, 300);
+  }
+  const opts = {
+    preferredQuality: settings.preferredQuality,
+    apiOverride: settings.saavnApiOverride,
+  };
+  return kind === 'album'
+    ? fetchSaavnAlbumDetails(browseId, opts)
+    : fetchSaavnPlaylistDetails(browseId, opts);
+}
+
+export async function fetchArtistDetail(
+  provider: CatalogProvider,
+  browseId: string,
+  settings: AppSettings,
+): Promise<ArtistDetail | null> {
+  if (provider === 'youtube') {
+    return browseYouTubeMusicArtist(browseId);
+  }
+  return fetchSaavnArtistDetails(browseId, {
+    preferredQuality: settings.preferredQuality,
+    apiOverride: settings.saavnApiOverride,
+  });
+}
+
+function scoreImportMatch(targetTitle: string, targetArtist: string, candidate: Track): number {
+  const tTitle = normalizeTitleText(targetTitle);
+  const cTitle = normalizeTitleText(candidate.title);
+  let score = 0;
+  if (tTitle && cTitle) {
+    if (tTitle === cTitle) score += 100;
+    else if (cTitle.includes(tTitle) || tTitle.includes(cTitle)) score += 60;
+    else {
+      const tToks = tTitle.split(/\s+/).filter((w) => w.length >= 2);
+      const cSet = new Set(cTitle.split(/\s+/));
+      const overlap = tToks.filter((w) => cSet.has(w)).length;
+      if (tToks.length > 0) score += Math.round((overlap / tToks.length) * 45);
+    }
+  }
+  if (targetArtist) {
+    if (artistsOverlap(targetArtist, candidate.artist, candidate.title)) score += 50;
+  }
+  if (candidate.durationSec > 0) score += 3;
+  if (candidate.artworkUrl) score += 2;
+  return score;
+}
+
+/**
+ * Matches a single imported song (from Spotify or pasted text) against Auralis's
+ * active search engine (`WEB_REMIX` Songs filter or JioSaavn based on `sourceMode`).
+ */
+export async function matchTrackForImport(
+  title: string,
+  artist: string,
+  settings: AppSettings,
+): Promise<Track | null> {
+  const cleanTitle = title.trim();
+  const cleanArtist = artist.trim();
+  const query = `${cleanTitle} ${cleanArtist}`.trim();
+  if (!query) return null;
+
+  const sourceMode = settings.sourceMode || 'both';
+  let candidates: Track[] = [];
+
+  try {
+    if (sourceMode === 'jiosaavn') {
+      candidates = await searchSaavn(query, {
+        preferredQuality: settings.preferredQuality,
+        apiOverride: settings.saavnApiOverride,
+        limit: 8,
+      });
+    } else if (sourceMode === 'youtube') {
+      const yt = await searchYouTubeMusic(query, 'songs', {
+        limit: 8,
+        customInstances: settings.pipedInstances,
+      });
+      candidates = yt.songs.length > 0 ? yt.songs : yt.videos;
+    } else {
+      // 'both': prefer JioSaavn instant stream or WEB_REMIX Songs
+      const [saavnRes, ytRes] = await Promise.allSettled([
+        searchSaavn(query, {
+          preferredQuality: settings.preferredQuality,
+          apiOverride: settings.saavnApiOverride,
+          limit: 5,
+        }),
+        searchYouTubeMusic(query, 'songs', {
+          limit: 5,
+          customInstances: settings.pipedInstances,
+        }),
+      ]);
+      const s = saavnRes.status === 'fulfilled' ? saavnRes.value : [];
+      const y = ytRes.status === 'fulfilled' ? ytRes.value.songs : [];
+      candidates = [...s, ...y];
+    }
+  } catch {
+    return null;
+  }
+
+  if (candidates.length === 0) return null;
+  const ranked = [...candidates]
+    .map((c) => ({ track: c, score: scoreImportMatch(cleanTitle, cleanArtist, c) }))
+    .sort((a, b) => b.score - a.score);
+
+  return ranked[0]?.track || candidates[0] || null;
+}
+
