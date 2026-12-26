@@ -60,7 +60,7 @@ const SpeedDialTile = memo(function SpeedDialTile({
         onContextMenu(track);
       }}
       className={`aspect-square rounded-xl overflow-hidden relative text-left bg-white/[0.05] active:scale-[0.96] transition-transform ${
-        active ? 'ring-2 ring-white shadow-lg' : ''
+        active ? 'speed-dial-active shadow-lg' : ''
       }`}
     >
       <TrackArtwork
@@ -359,7 +359,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                             openActionSheet(track);
                           }}
                           className={`ios-glass-tile rounded-lg overflow-hidden flex items-center gap-2.5 pr-2 text-left h-[54px] relative ${
-                            active ? 'ring-1 ring-white/80' : ''
+                            active ? 'speed-dial-active' : ''
                           }`}
                         >
                           <TrackArtwork
@@ -397,7 +397,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                 </div>
               ) : (
                 <div
-                  className="flex overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 gap-3"
+                  className="flex overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 py-2 -my-2 gap-3"
                   onScroll={(e) => {
                     const el = e.currentTarget;
                     if (el.clientWidth > 0) {

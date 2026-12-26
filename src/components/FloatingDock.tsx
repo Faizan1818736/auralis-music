@@ -158,72 +158,73 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
   };
 
   return (
-    <div
-      ref={dockRef}
-      className={`fixed inset-x-0 bottom-0 z-40 pointer-events-none flex flex-col items-center ${
-        isYtm
-          ? 'gap-0 px-0 pb-0'
-          : isSpotify
-            ? 'gap-1.5 px-0 pb-0'
-            : 'gap-2.5 px-3.5 pb-safe'
-      }`}
-    >
-      {/* Mini-Player */}
-      {currentTrack && (
-        <div
-          onTouchStart={handleMiniTouchStart}
-          onTouchMove={handleMiniTouchMove}
-          onTouchEnd={handleMiniTouchEnd}
-          onTouchCancel={handleMiniTouchEnd}
-          onClick={() => {
-            if (swipeRef.current.didSwipe) return;
-            openNowPlaying();
-          }}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              openNowPlaying();
-            }
-          }}
-          className={`pointer-events-auto relative overflow-hidden cursor-pointer transition-transform ${
-            isYtm
-              ? 'w-full bg-[#1a1a1a] border-t border-white/10 rounded-none shadow-[0_-8px_24px_rgba(0,0,0,0.45)]'
-              : isSpotify
-                ? 'w-[calc(100%-16px)] max-w-[460px] bg-[#242424] border border-white/10 rounded-xl shadow-[0_12px_32px_rgba(0,0,0,0.65)]'
-                : isVinyl
-                  ? 'w-full max-w-[440px] ios-glass bg-[#1a1613]/88 border border-amber-100/15 rounded-2xl shadow-[0_16px_40px_rgba(0,0,0,0.55)]'
-                  : 'w-full max-w-[440px] ios-glass rounded-[22px]'
-          }`}
-        >
-          {/* Crisp 2px adaptive GPU-composited progress line along the VERY TOP edge */}
-          <div className="pointer-events-none relative h-[2px] w-full bg-white/12 overflow-hidden">
-            <div
-              className="h-full w-full origin-left will-change-transform"
-              style={{
-                transform: `scaleX(${progressRatio}) translateZ(0)`,
-                background: 'var(--accent-primary)',
-              }}
-            />
-          </div>
+    <>
+      {/* Theme-colored bottom scrim fading upward above page content and below dock */}
+      <div
+        aria-hidden="true"
+        className="fixed inset-x-0 bottom-0 z-30 pointer-events-none"
+        style={{
+          height: currentTrack ? 'calc(188px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))' : 'calc(104px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))',
+          background:
+            'linear-gradient(to top, var(--bg-base) 0%, var(--bg-base) 26%, color-mix(in srgb, var(--bg-base) 82%, transparent) 58%, transparent 100%)',
+        }}
+      />
 
-          {/* Ambient soft tint inside Auralis Special mini-player */}
-          {!isYtm && !isSpotify && (
-            <div
-              className="pointer-events-none absolute inset-0 opacity-20"
-              style={{
-                background:
-                  'linear-gradient(100deg, rgba(var(--accent-rgb), 0.35) 0%, transparent 55%)',
-              }}
-            />
-          )}
-
+      <div
+        ref={dockRef}
+        className={`fixed inset-x-0 bottom-0 z-40 pointer-events-none flex flex-col items-center ${
+          isYtm
+            ? 'gap-0 px-0 pb-0'
+            : isSpotify
+              ? 'gap-1.5 px-0 pb-0'
+              : 'gap-2.5 px-3.5 pb-safe'
+        }`}
+      >
+        {/* Mini-Player */}
+        {currentTrack && (
           <div
-            ref={miniContentRef}
-            className="relative flex items-center gap-3 px-2.5 py-2 will-change-transform"
-            style={{ transform: 'translate3d(0, 0, 0)' }}
+            onTouchStart={handleMiniTouchStart}
+            onTouchMove={handleMiniTouchMove}
+            onTouchEnd={handleMiniTouchEnd}
+            onTouchCancel={handleMiniTouchEnd}
+            onClick={() => {
+              if (swipeRef.current.didSwipe) return;
+              openNowPlaying();
+            }}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openNowPlaying();
+              }
+            }}
+            className={`pointer-events-auto relative overflow-hidden cursor-pointer transition-transform ${
+              isYtm
+                ? 'w-full bg-[#1a1a1a] border-t border-white/[0.08] rounded-none shadow-[0_-8px_24px_rgba(0,0,0,0.45)]'
+                : isSpotify
+                  ? 'w-[calc(100%-16px)] max-w-[460px] bg-[#242424] border border-white/[0.08] rounded-xl shadow-[0_12px_32px_rgba(0,0,0,0.65)]'
+                  : isVinyl
+                    ? 'w-full max-w-[440px] ios-glass bg-[#1a1613]/88 border border-white/[0.08] rounded-2xl shadow-[0_16px_40px_rgba(0,0,0,0.55)]'
+                    : 'w-full max-w-[440px] ios-glass border border-white/[0.08] rounded-[22px]'
+            }`}
           >
+            {/* Ambient soft tint inside Auralis Special mini-player */}
+            {!isYtm && !isSpotify && (
+              <div
+                className="pointer-events-none absolute inset-0 opacity-20"
+                style={{
+                  background:
+                    'linear-gradient(100deg, rgba(var(--accent-rgb), 0.35) 0%, transparent 55%)',
+                }}
+              />
+            )}
+
+            <div
+              ref={miniContentRef}
+              className="relative flex items-center gap-3 px-2.5 pt-2 pb-2.5 will-change-transform"
+              style={{ transform: 'translate3d(0, 0, 0)' }}
+            >
             <TrackArtwork
               src={currentTrack.localArtwork || currentTrack.artworkUrl}
               fallbackSrc={currentTrack.localArtwork ? currentTrack.artworkUrl : currentTrack.originalArtworkUrl}
@@ -278,6 +279,20 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
                 )}
               </button>
             </div>
+          </div>
+
+          {/* Crisp 2px rounded progress bar at the inner bottom edge (75% theme accent, scaleX) */}
+          <div
+            className="pointer-events-none absolute bottom-[3px] h-[2px] rounded-full overflow-hidden bg-white/12"
+            style={{ left: 14, right: 14 }}
+          >
+            <div
+              className="h-full w-full origin-left rounded-full will-change-transform"
+              style={{
+                transform: `scaleX(${progressRatio}) translateZ(0)`,
+                background: 'rgba(var(--accent-rgb), 0.75)',
+              }}
+            />
           </div>
         </div>
       )}
@@ -342,5 +357,6 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
         })}
       </nav>
     </div>
+    </>
   );
 }
