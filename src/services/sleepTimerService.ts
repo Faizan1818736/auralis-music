@@ -22,20 +22,27 @@ class SleepTimerService {
   private onFadeStep: ((factor: number) => void) | null = null;
   private onComplete: ((reason: 'fixed' | 'end_of_track') => void) | null = null;
   private onRestoreVolume: (() => void) | null = null;
+  private onEndOfTrackModeChange: ((enabled: boolean) => void) | null = null;
   private inFadeOut = false;
 
   attachPlayerHooks(hooks: {
     onFadeStep: (factor: number) => void;
     onComplete: (reason: 'fixed' | 'end_of_track') => void;
     onRestoreVolume: () => void;
+    onEndOfTrackModeChange?: (enabled: boolean) => void;
   }): () => void {
     this.onFadeStep = hooks.onFadeStep;
     this.onComplete = hooks.onComplete;
     this.onRestoreVolume = hooks.onRestoreVolume;
+    this.onEndOfTrackModeChange = hooks.onEndOfTrackModeChange ?? null;
+    this.onEndOfTrackModeChange?.(this.mode === 'end_of_track');
     return () => {
       if (this.onFadeStep === hooks.onFadeStep) this.onFadeStep = null;
       if (this.onComplete === hooks.onComplete) this.onComplete = null;
       if (this.onRestoreVolume === hooks.onRestoreVolume) this.onRestoreVolume = null;
+      if (this.onEndOfTrackModeChange === hooks.onEndOfTrackModeChange) {
+        this.onEndOfTrackModeChange = null;
+      }
     };
   }
 
@@ -139,6 +146,7 @@ class SleepTimerService {
   }
 
   startFixed(minutes: number): void {
+    const wasEndOfTrack = this.mode === 'end_of_track';
     if (this.inFadeOut) {
       this.inFadeOut = false;
       this.onRestoreVolume?.();
@@ -146,6 +154,9 @@ class SleepTimerService {
     this.mode = 'fixed';
     this.endsAtMs = Date.now() + Math.max(1, minutes) * 60_000;
     this.inFadeOut = false;
+    if (wasEndOfTrack) {
+      this.onEndOfTrackModeChange?.(false);
+    }
     this.startTicker();
     this.emit();
   }
@@ -156,9 +167,13 @@ class SleepTimerService {
       this.onRestoreVolume?.();
     }
     this.clearTicker();
+    const wasEndOfTrack = this.mode === 'end_of_track';
     this.mode = 'end_of_track';
     this.endsAtMs = null;
     this.inFadeOut = false;
+    if (!wasEndOfTrack) {
+      this.onEndOfTrackModeChange?.(true);
+    }
     this.emit();
   }
 
@@ -180,9 +195,13 @@ class SleepTimerService {
   cancel(): void {
     this.clearTicker();
     const wasFading = this.inFadeOut;
+    const wasEndOfTrack = this.mode === 'end_of_track';
     this.mode = 'off';
     this.endsAtMs = null;
     this.inFadeOut = false;
+    if (wasEndOfTrack) {
+      this.onEndOfTrackModeChange?.(false);
+    }
     if (wasFading) {
       this.onRestoreVolume?.();
     }
@@ -199,6 +218,7 @@ class SleepTimerService {
     this.endsAtMs = null;
     this.inFadeOut = false;
     this.clearTicker();
+    this.onEndOfTrackModeChange?.(false);
     this.emit();
     return true;
   }

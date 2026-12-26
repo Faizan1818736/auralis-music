@@ -43,6 +43,7 @@ export interface NativeAudioStateEvent {
   playbackState?: number;
   hasMedia?: boolean;
   url?: string;
+  pausedAtEndOfMediaItem?: boolean;
 }
 
 export interface NativeAudioTimeEvent {
@@ -55,6 +56,39 @@ export interface NativeAudioErrorEvent {
   errorCodeName?: string;
   httpStatus?: number;
   message: string;
+  autoSkipped?: boolean;
+}
+
+export interface NativeQueueTrackInput {
+  id: string;
+  url: string;
+  title?: string;
+  artist?: string;
+  artwork?: string;
+  duration?: number;
+  userAgent?: string;
+  headers?: Record<string, string>;
+}
+
+export interface NativeMediaItemTransitionEvent {
+  trackId: string;
+  title?: string;
+  artist?: string;
+  duration: number;
+  position: number;
+  isPlaying: boolean;
+  reason?: number;
+}
+
+export interface NativePlaybackStateResult {
+  trackId: string;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  position: number;
+  duration: number;
+  currentIndex: number;
+  queuedTrackIds: string[];
+  pausedAtEndOfMediaItem?: boolean;
 }
 
 export interface AudioVisualizerFrameEvent {
@@ -87,11 +121,25 @@ export interface EqualizerState {
 export interface NativeAudioPluginInterface {
   load(options: {
     url: string;
+    id?: string;
+    title?: string;
+    artist?: string;
+    artwork?: string;
+    duration?: number;
     userAgent?: string;
     headers?: Record<string, string>;
     autoPlay?: boolean;
     startPositionSec?: number;
   }): Promise<{ loaded: boolean }>;
+  setUpcomingQueue(options: {
+    tracks: NativeQueueTrackInput[];
+  }): Promise<{ queuedCount: number; queuedTrackIds: string[] }>;
+  getPlaybackState(): Promise<NativePlaybackStateResult>;
+  setPauseAtEndOfMediaItems(options: {
+    enabled: boolean;
+  }): Promise<{ enabled: boolean }>;
+  skipNext(): Promise<{ skipped: boolean; trackId?: string }>;
+  skipPrevious(): Promise<{ skipped: boolean; trackId?: string }>;
   play(): Promise<{ isPlaying: boolean }>;
   pause(): Promise<{ isPlaying: boolean }>;
   stop(): Promise<{ stopped: boolean }>;
@@ -112,6 +160,10 @@ export interface NativeAudioPluginInterface {
   addListener(
     eventName: 'timeUpdate',
     listenerFunc: (data: NativeAudioTimeEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'mediaItemTransition',
+    listenerFunc: (data: NativeMediaItemTransitionEvent) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'ended',

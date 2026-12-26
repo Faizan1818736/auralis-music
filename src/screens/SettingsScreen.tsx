@@ -90,6 +90,10 @@ import {
 } from '../services/authService';
 import { GOOGLE_WEB_CLIENT_ID } from '../services/firebaseConfig';
 import {
+  getNativeQueueArmedCount,
+  subscribeNativeQueueArmedCount,
+} from '../context/PlayerContext';
+import {
   applyDeviceRefreshRate,
   queryDeviceRefreshRates,
   StemSplitter,
@@ -278,6 +282,9 @@ export function SettingsScreen() {
     getRecommendationDiagnostics(),
   );
   const [authDiag, setAuthDiag] = useState<AuthErrorDiagnostic | null>(() => getLastAuthError());
+  const [nativeQueueArmed, setNativeQueueArmed] = useState<number>(() =>
+    getNativeQueueArmedCount(),
+  );
 
   const [supportedHz, setSupportedHz] = useState<number[]>([120, 90, 60]);
   const [activeHz, setActiveHz] = useState<number | null>(null);
@@ -312,6 +319,7 @@ export function SettingsScreen() {
     const unsubAlgo = subscribeAlgoMode(setAlgoModeState);
     const unsubRecDiag = subscribeRecommendationDiagnostics(setRecDiag);
     const unsubAuthDiag = subscribeLastAuthError(setAuthDiag);
+    const unsubNativeQ = subscribeNativeQueueArmedCount(setNativeQueueArmed);
 
     getActiveBundleId().then(setBundleId);
     queryDeviceRefreshRates().then((info) => {
@@ -345,6 +353,7 @@ export function SettingsScreen() {
       unsubAlgo();
       unsubRecDiag();
       unsubAuthDiag();
+      unsubNativeQ();
       stemHandle?.remove().catch(() => {});
     };
   }, []);
@@ -1650,6 +1659,27 @@ export function SettingsScreen() {
                   : recDiag.lastStatus === 'fallback'
                     ? 'bg-amber-400/85'
                     : 'bg-white/35'
+              }`}
+            />
+          </div>
+
+          {/* Live Background Handoff / Native ExoPlayer Queue Status */}
+          <div className="rounded-2xl p-3 text-[12px] border border-white/10 bg-white/[0.04] flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[11.5px] font-bold text-white/90">Background Handoff</p>
+              <p className="text-[11px] font-mono text-white/65 truncate mt-0.5">
+                {isNative
+                  ? `Native ExoPlayer Queue: ${nativeQueueArmed} ${nativeQueueArmed === 1 ? 'track' : 'tracks'} armed`
+                  : 'Web Preview (HTML5 audio)'}
+              </p>
+            </div>
+            <span
+              className={`shrink-0 h-2.5 w-2.5 rounded-full ${
+                !isNative
+                  ? 'bg-white/25'
+                  : nativeQueueArmed > 0
+                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
+                    : 'bg-amber-400/85'
               }`}
             />
           </div>
