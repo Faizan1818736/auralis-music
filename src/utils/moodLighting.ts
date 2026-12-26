@@ -1,4 +1,5 @@
 import type { ExtractedPalette, Track } from '../types/music';
+import { getCachedTrackMoodFeatures } from '../services/reccoBeatsApi';
 
 export type LightingMood = 'sad' | 'romantic' | 'hype';
 
@@ -206,8 +207,8 @@ export async function extractArtworkMoodColors(
 }
 
 /**
- * Computes static metadata mood bias from title/artist/album/lyrics text.
- * Returns normalized prior weights in `[-1, 1]`.
+ * Computes static metadata mood bias from title/artist/album/lyrics text
+ * optionally refined by non-blocking cached ReccoBeats audio features.
  */
 export function detectMetadataMood(track: Track | null, lyricsHint?: string): LightingMood {
   if (!track) return 'romantic';
@@ -226,6 +227,18 @@ export function detectMetadataMood(track: Track | null, lyricsHint?: string): Li
   }
   if (/phonk|remix|dj|club|workout/i.test(track.title || '')) {
     hypeScore += 2;
+  }
+
+  // Non-blocking ReccoBeats cached audio features refinement
+  const feat = getCachedTrackMoodFeatures(track);
+  if (feat) {
+    if (typeof feat.valence === 'number' && typeof feat.energy === 'number') {
+      if (feat.valence < 0.35 && feat.energy < 0.52) sadScore += 2.2;
+      else if (feat.energy >= 0.72 && (feat.tempo ?? 0) >= 112) hypeScore += 2.4;
+      else if ((feat.acousticness ?? 0) >= 0.45 || (feat.valence >= 0.35 && feat.energy < 0.65)) {
+        romScore += 1.8;
+      }
+    }
   }
 
   if (sadScore > romScore && sadScore >= hypeScore) return 'sad';

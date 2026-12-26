@@ -10,12 +10,18 @@ import {
 } from 'react';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { MediaSession } from '@capgo/capacitor-media-session';
-import type { RepeatMode, Track } from '../types/music';
+import type { AlgoMode, RepeatMode, Track } from '../types/music';
 import {
   ensurePlayableTrack,
-  fetchRelatedTracks,
   findAlternateProviderTrack,
 } from '../services/musicProvider';
+import {
+  buildRecommendations,
+  getAlgoMode,
+  setAlgoMode as persistAlgoMode,
+  subscribeAlgoMode,
+} from '../services/recommendationEngine';
+import { sleepTimerService } from '../services/sleepTimerService';
 import { getOfflineBlobRecord } from '../services/downloadStore';
 import { NativeAudio } from '../services/nativePlugins';
 import { addListenSeconds, recordValidPlay } from '../services/statsStore';
@@ -45,6 +51,9 @@ interface PlayerContextValue {
   volume: number;
   shuffle: boolean;
   repeat: RepeatMode;
+  algoMode: AlgoMode;
+  isRefreshingAlgo: boolean;
+  switchAlgoMode: (mode: AlgoMode) => Promise<void>;
   isNowPlayingOpen: boolean;
   playbackError: string | null;
   clearPlaybackError: () => void;
@@ -65,7 +74,9 @@ interface PlayerContextValue {
   promoteToPlayNext: (index: number) => void;
   addToQueue: (track: Track) => void;
   removeFromQueue: (index: number) => void;
+  removeFromQueueWithUndo: (index: number) => void;
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
+  reorderQueue: (fromIndex: number, toIndex: number) => void;
   clearUpcoming: () => void;
   markNotInterested: (track: Track) => void;
   switchAudioSource: (track?: Track) => Promise<void>;
@@ -85,7 +96,7 @@ function describeMediaError(err: MediaError | null): string {
 }
 
 export function PlayerProvider({ children }: { children: ReactNode }) {
-  const { settings, recordRecentPlay, notifyStatsChanged, showToast } = useLibrary();
+  const { settings, recentlyPlayed, recordRecentPlay, notifyStatsChanged, showToast } = useLibrary();
   const { updateAdaptiveFromArtwork } = useTheme();
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -129,6 +140,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   });
   const playRequestIdRef = useRef(0);
   const fetchingRelatedForRef = useRef('');
+  const manualPinnedIdsRef = useRef<Set<string>>(new Set());
+  const preFadeVolumeRef = useRef<number | null>(null);
+  const recentlyPlayedRef = useRef<Track[]>(recentlyPlayed);
+  recentlyPlayedRef.current = recentlyPlayed;
   const mediaSessionInitializedRef = useRef(false);
   const handleStreamErrorRef = useRef<(errText: string, httpStatus?: number) => Promise<void>>(
     async () => {},
@@ -146,8 +161,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [volume, setVolumeState] = useState(1);
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<RepeatMode>('off');
+  const [algoMode, setAlgoModeState] = useState<AlgoMode>(() => getAlgoMode());
+  const [isRefreshingAlgo, setIsRefreshingAlgo] = useState(false);
   const [isNowPlayingOpen, setIsNowPlayingOpen] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
+
+  useEffect(() => subscribeAlgoMode(setAlgoModeState), []);
 
   const clearPlaybackError = useCallback(() => setPlaybackError(null), []);
 
@@ -178,6 +197,44 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     volume,
   });
   stateRef.current = { queue, currentIndex, currentTrack, shuffle, repeat, settings, volume };
+
+  // Attach Sleep Timer soft 8-second fade-out & guaranteed volume restore hooks
+  useEffect(() => {
+    const applyRawVolume = (v: number) => {
+      const clamped = Math.max(0, Math.min(1, v));
+      if (audioRef.current) audioRef.current.volume = clamped;
+      if (Capacitor.isNativePlatform()) {
+        NativeAudio.setVolume({ volume: clamped }).catch(() => {});
+      }
+    };
+
+    return sleepTimerService.attachPlayerHooks({
+      onFadeStep: (factor) => {
+        if (preFadeVolumeRef.current === null) {
+          preFadeVolumeRef.current = stateRef.current.volume;
+        }
+        applyRawVolume(preFadeVolumeRef.current * factor);
+      },
+      onComplete: (reason) => {
+        if (activeEngineRef.current === 'native') {
+          NativeAudio.pause().catch(() => {});
+        } else {
+          audioRef.current?.pause();
+        }
+        setIsPlaying(false);
+        showToast(
+          reason === 'end_of_track'
+            ? 'Sleep timer paused after track'
+            : 'Sleep timer paused playback',
+        );
+      },
+      onRestoreVolume: () => {
+        const restoreTo = preFadeVolumeRef.current ?? stateRef.current.volume;
+        preFadeVolumeRef.current = null;
+        applyRawVolume(restoreTo);
+      },
+    });
+  }, [showToast]);
 
   const revokeActiveBlobUrl = useCallback(() => {
     if (activeObjectUrlRef.current) {
@@ -703,6 +760,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // Single-track play (Search, Speed Dial, Home shelf cards):
         // clear stale UP NEXT immediately so old search/queue items never linger
         fetchingRelatedForRef.current = '';
+        manualPinnedIdsRef.current.clear();
         originalQueueRef.current = [track];
         queueRef.current = [track];
         currentIndexRef.current = 0;
@@ -713,7 +771,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setCurrentTrack(track);
       recordRecentPlay(track);
 
-      // Immediately start single-source radio fill for single-track plays
+      // Immediately start 3-way recommendation fill (YT Radio / Spotify-Style ReccoBeats / Hybrid)
       const sourceMode = stateRef.current.settings.sourceMode || 'both';
       const sourceAllowed =
         sourceMode === 'both' ||
@@ -722,28 +780,30 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
       if (!isPlaylistQueue && track.source !== 'local' && sourceAllowed) {
         fetchingRelatedForRef.current = track.id;
-        fetchRelatedTracks(track, stateRef.current.settings)
-          .then((related) => {
-            const cleaned = filterAndRankTracks(related);
-            if (cleaned.length === 0) return;
-            // Ignore stale radio responses if the user switched to another track
-            if (stateRef.current.currentTrack?.id !== track.id) return;
-            const prepared = shuffleRef.current ? fisherYatesShuffle(cleaned) : cleaned;
-            setQueue((prev) => {
-              // Preserve current track + anything manually added via Play Next / Add to Queue
-              const fresh = filterOutExistingTracks(prepared, prev);
-              if (fresh.length === 0) return prev;
-              const nextQ = [...prev, ...fresh];
-              queueRef.current = nextQ;
-              if (originalQueueRef.current) {
-                const origFresh = filterOutExistingTracks(cleaned, originalQueueRef.current);
-                if (origFresh.length > 0) {
-                  originalQueueRef.current = [...originalQueueRef.current, ...origFresh];
-                }
+        const appendBatch = (incoming: Track[]) => {
+          if (stateRef.current.currentTrack?.id !== track.id) return;
+          const cleaned = filterAndRankTracks(incoming);
+          if (cleaned.length === 0) return;
+          const prepared = shuffleRef.current ? fisherYatesShuffle(cleaned) : cleaned;
+          setQueue((prev) => {
+            const fresh = filterOutExistingTracks(prepared, prev);
+            if (fresh.length === 0) return prev;
+            const nextQ = [...prev, ...fresh];
+            queueRef.current = nextQ;
+            if (originalQueueRef.current) {
+              const origFresh = filterOutExistingTracks(cleaned, originalQueueRef.current);
+              if (origFresh.length > 0) {
+                originalQueueRef.current = [...originalQueueRef.current, ...origFresh];
               }
-              return nextQ;
-            });
-          })
+            }
+            return nextQ;
+          });
+        };
+
+        buildRecommendations(track, recentlyPlayedRef.current, stateRef.current.settings, {
+          onBackgroundBatch: appendBatch,
+        })
+          .then(appendBatch)
           .catch(() => {});
       }
 
@@ -807,6 +867,18 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [playIndex]);
 
   const handleTrackEnded = useCallback(() => {
+    // End of Current Track Sleep Timer pauses cleanly right when the active song finishes
+    if (sleepTimerService.consumeTrackEnded()) {
+      if (activeEngineRef.current === 'native') {
+        NativeAudio.pause().catch(() => {});
+      } else {
+        audioRef.current?.pause();
+      }
+      setIsPlaying(false);
+      showToast('Sleep timer paused after track');
+      return;
+    }
+
     const rep = repeatModeRef.current;
     if (rep === 'one') {
       nativeTimeRef.current = 0;
@@ -842,7 +914,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       }
       setIsPlaying(false);
     }
-  }, [playIndex, startStream]);
+  }, [playIndex, showToast, startStream]);
   handleTrackEndedRef.current = handleTrackEnded;
 
   const seekTo = useCallback(
@@ -1093,15 +1165,32 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (remaining > 1 || fetchingRelatedForRef.current === currentTrack.id) return;
 
     fetchingRelatedForRef.current = currentTrack.id;
-    fetchRelatedTracks(currentTrack, settings).then((related) => {
-      if (related.length === 0) return;
+    const appendAutoBatch = (related: Track[]) => {
+      const cleaned = filterAndRankTracks(related);
+      if (cleaned.length === 0) return;
       if (stateRef.current.currentTrack?.id !== currentTrack.id) return;
       setQueue((prev) => {
-        const fresh = filterOutExistingTracks(related, prev);
-        return fresh.length > 0 ? [...prev, ...fresh] : prev;
+        const fresh = filterOutExistingTracks(cleaned, prev);
+        if (fresh.length === 0) return prev;
+        const nextQ = [...prev, ...fresh];
+        queueRef.current = nextQ;
+        if (originalQueueRef.current) {
+          const origFresh = filterOutExistingTracks(cleaned, originalQueueRef.current);
+          if (origFresh.length > 0) {
+            originalQueueRef.current = [...originalQueueRef.current, ...origFresh];
+          }
+        }
+        return nextQ;
       });
-    });
-  }, [currentTrack?.id, currentIndex, queue.length, settings]);
+    };
+
+    buildRecommendations(currentTrack, recentlyPlayedRef.current, settings, {
+      mode: algoMode,
+      onBackgroundBatch: appendAutoBatch,
+    })
+      .then(appendAutoBatch)
+      .catch(() => {});
+  }, [currentTrack?.id, currentIndex, queue.length, settings, algoMode]);
 
   // Lock-screen & notification controls: lazily initialized ONLY after user actually taps Play
   useEffect(() => {
@@ -1272,6 +1361,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         void playTrack(track, [track]);
         return;
       }
+      manualPinnedIdsRef.current.add(track.id);
       setQueue((prev) => {
         const curId = stateRef.current.currentTrack?.id;
         const filtered = prev.filter((t) => t.id !== track.id);
@@ -1309,6 +1399,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         showToast(`Already next: ${target.title}`);
         return;
       }
+      manualPinnedIdsRef.current.add(target.id);
       setQueue((prev) => {
         const curId = stateRef.current.currentTrack?.id;
         const item = prev[index];
@@ -1333,6 +1424,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const addToQueue = useCallback(
     (track: Track) => {
+      manualPinnedIdsRef.current.add(track.id);
       setQueue((prev) => {
         if (prev.some((t) => t.id === track.id)) {
           showToast('Already in queue');
@@ -1343,7 +1435,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (originalQueueRef.current && !originalQueueRef.current.some((t) => t.id === track.id)) {
           originalQueueRef.current = [...originalQueueRef.current, track];
         }
-        showToast('Added to queue');
+        showToast('Added to Up Next');
         return next;
       });
     },
@@ -1354,6 +1446,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setQueue((prev) => {
       if (index < 0 || index >= prev.length) return prev;
       const removed = prev[index];
+      if (removed) manualPinnedIdsRef.current.delete(removed.id);
       const next = prev.filter((_, i) => i !== index);
       queueRef.current = next;
       const ci = currentIndexRef.current;
@@ -1366,6 +1459,35 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       return next;
     });
   }, []);
+
+  const removeFromQueueWithUndo = useCallback(
+    (index: number) => {
+      const prevQueue = [...queueRef.current];
+      const prevOrig = originalQueueRef.current ? [...originalQueueRef.current] : null;
+      const prevIdx = currentIndexRef.current;
+      const removed = prevQueue[index];
+      if (!removed) return;
+      const wasPinned = manualPinnedIdsRef.current.has(removed.id);
+      removeFromQueue(index);
+      showToast(`Removed "${removed.title}"`, {
+        actionLabel: 'Undo',
+        durationMs: 4000,
+        onAction: () => {
+          if (wasPinned) manualPinnedIdsRef.current.add(removed.id);
+          queueRef.current = prevQueue;
+          originalQueueRef.current = prevOrig;
+          setQueue(prevQueue);
+          const curId = stateRef.current.currentTrack?.id;
+          const nextIdx = curId ? prevQueue.findIndex((t) => t.id === curId) : prevIdx;
+          if (nextIdx >= 0) {
+            currentIndexRef.current = nextIdx;
+            setCurrentIndex(nextIdx);
+          }
+        },
+      });
+    },
+    [removeFromQueue, showToast],
+  );
 
   const moveQueueItem = useCallback((fromIndex: number, toIndex: number) => {
     setQueue((prev) => {
@@ -1380,6 +1502,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       }
       const next = [...prev];
       const [moved] = next.splice(fromIndex, 1);
+      if (moved) manualPinnedIdsRef.current.add(moved.id);
       next.splice(toIndex, 0, moved);
       queueRef.current = next;
       const curTrackId = stateRef.current.currentTrack?.id;
@@ -1394,10 +1517,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const reorderQueue = moveQueueItem;
+
   const clearUpcoming = useCallback(() => {
     setQueue((prev) => {
       const idx = currentIndexRef.current;
       const next = idx < 0 || idx >= prev.length ? [] : prev.slice(0, idx + 1);
+      const keepIds = new Set(next.map((t) => t.id));
+      for (const id of Array.from(manualPinnedIdsRef.current)) {
+        if (!keepIds.has(id)) manualPinnedIdsRef.current.delete(id);
+      }
       queueRef.current = next;
       if (originalQueueRef.current) {
         originalQueueRef.current = [...next];
@@ -1406,6 +1535,83 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     });
     showToast('Cleared Up Next queue');
   }, [showToast]);
+
+  const switchAlgoMode = useCallback(
+    async (mode: AlgoMode) => {
+      triggerHaptic('light');
+      persistAlgoMode(mode);
+      setAlgoModeState(mode);
+
+      const active = stateRef.current.currentTrack;
+      if (!active || active.source === 'local') {
+        showToast(
+          mode === 'spotify'
+            ? 'Algorithm: Spotify-Style'
+            : mode === 'youtube'
+              ? 'Algorithm: YouTube Radio'
+              : 'Algorithm: Hybrid',
+        );
+        return;
+      }
+
+      const sourceMode = stateRef.current.settings.sourceMode || 'both';
+      const sourceAllowed =
+        sourceMode === 'both' ||
+        (sourceMode === 'youtube' && active.source === 'youtube') ||
+        (sourceMode === 'jiosaavn' && active.source === 'saavn');
+      if (!sourceAllowed) return;
+
+      setIsRefreshingAlgo(true);
+      fetchingRelatedForRef.current = active.id;
+
+      // Preserve currently playing track + all past tracks + all manually pinned upcoming items
+      const curIdx = currentIndexRef.current;
+      const head = queueRef.current.slice(0, Math.max(0, curIdx + 1));
+      const pinnedUpcoming = queueRef.current
+        .slice(Math.max(0, curIdx + 1))
+        .filter((t) => manualPinnedIdsRef.current.has(t.id));
+
+      const applyRebuild = (incoming: Track[], replaceAuto: boolean) => {
+        if (stateRef.current.currentTrack?.id !== active.id) return;
+        const cleaned = filterAndRankTracks(incoming);
+        const base = [...head, ...pinnedUpcoming];
+        if (replaceAuto) {
+          const fresh = filterOutExistingTracks(cleaned, base);
+          const nextQ = [...base, ...fresh];
+          queueRef.current = nextQ;
+          originalQueueRef.current = nextQ;
+          setQueue(nextQ);
+        } else if (cleaned.length > 0) {
+          setQueue((prev) => {
+            const fresh = filterOutExistingTracks(cleaned, prev);
+            if (fresh.length === 0) return prev;
+            const nextQ = [...prev, ...fresh];
+            queueRef.current = nextQ;
+            if (originalQueueRef.current) {
+              originalQueueRef.current = [...originalQueueRef.current, ...fresh];
+            }
+            return nextQ;
+          });
+        }
+      };
+
+      try {
+        const recs = await buildRecommendations(
+          active,
+          recentlyPlayedRef.current,
+          stateRef.current.settings,
+          {
+            mode,
+            onBackgroundBatch: (extra) => applyRebuild(extra, false),
+          },
+        );
+        applyRebuild(recs, true);
+      } finally {
+        setIsRefreshingAlgo(false);
+      }
+    },
+    [showToast],
+  );
 
   const markNotInterested = useCallback(
     (track: Track) => {
@@ -1569,6 +1775,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       volume,
       shuffle,
       repeat,
+      algoMode,
+      isRefreshingAlgo,
+      switchAlgoMode,
       isNowPlayingOpen,
       playbackError,
       clearPlaybackError,
@@ -1589,7 +1798,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       promoteToPlayNext,
       addToQueue,
       removeFromQueue,
+      removeFromQueueWithUndo,
       moveQueueItem,
+      reorderQueue,
       clearUpcoming,
       markNotInterested,
       switchAudioSource,
@@ -1605,6 +1816,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       volume,
       shuffle,
       repeat,
+      algoMode,
+      isRefreshingAlgo,
+      switchAlgoMode,
       isNowPlayingOpen,
       playbackError,
       clearPlaybackError,
@@ -1624,7 +1838,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       promoteToPlayNext,
       addToQueue,
       removeFromQueue,
+      removeFromQueueWithUndo,
       moveQueueItem,
+      reorderQueue,
       clearUpcoming,
       markNotInterested,
       switchAudioSource,

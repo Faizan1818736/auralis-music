@@ -11,6 +11,7 @@ import { AmbientMesh } from './components/AmbientMesh';
 import { FloatingDock } from './components/FloatingDock';
 import { ActionSheet } from './components/ActionSheet';
 import { EqualizerModal } from './components/EqualizerModal';
+import { SleepTimerModal } from './components/SleepTimerModal';
 import { NowPlayingSheet } from './components/NowPlayingSheet';
 import { HomeScreen } from './screens/HomeScreen';
 import { SearchScreen } from './screens/SearchScreen';
@@ -52,7 +53,7 @@ function ToastBanner() {
 
 function AuralisShell() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
-  const { isEqOpen, closeEq } = useLibrary();
+  const { isEqOpen, closeEq, isSleepTimerOpen, closeSleepTimer, showToast } = useLibrary();
 
   // Immediate OTA boot handshake (marks bundle ready immediately + purges stale YT session on bundle switch)
   useEffect(() => {
@@ -121,6 +122,7 @@ function AuralisShell() {
       <FloatingDock activeTab={activeTab} onSelectTab={setActiveTab} />
       <ActionSheet />
       <EqualizerModal isOpen={isEqOpen} onClose={closeEq} />
+      <SleepTimerModal isOpen={isSleepTimerOpen} onClose={closeSleepTimer} onToast={showToast} />
       <NowPlayingSheet />
       <ToastBanner />
     </div>

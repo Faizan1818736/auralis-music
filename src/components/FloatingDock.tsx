@@ -27,11 +27,22 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
     currentTime,
     duration,
     togglePlayPause,
+    playNextTrack,
+    playPrevTrack,
     openNowPlaying,
   } = usePlayer();
   const { isLiked, toggleLike } = useLibrary();
   const { appStyle } = useTheme();
   const dockRef = useRef<HTMLDivElement | null>(null);
+  const miniContentRef = useRef<HTMLDivElement | null>(null);
+  const swipeRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    dx: number;
+    locked: 'none' | 'x' | 'y';
+    didSwipe: boolean;
+  }>({ startX: 0, startY: 0, startTime: 0, dx: 0, locked: 'none', didSwipe: false });
 
   // Publish exact dynamic clearance so every screen's last item scrolls fully above MiniPlayer + Nav
   useEffect(() => {
@@ -55,13 +66,96 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
   }, [Boolean(currentTrack), appStyle]);
 
   const effectiveDuration = duration || currentTrack?.durationSec || 0;
-  const progressPct =
-    effectiveDuration > 0 ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100)) : 0;
+  const progressRatio =
+    effectiveDuration > 0 ? Math.min(1, Math.max(0, currentTime / effectiveDuration)) : 0;
   const liked = currentTrack ? isLiked(currentTrack.id) : false;
 
   const isYtm = appStyle === 'youtube_music';
   const isSpotify = appStyle === 'spotify';
   const isVinyl = appStyle === 'vinyl_studio';
+
+  const handleMiniTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const t = e.touches[0];
+    if (!t) return;
+    swipeRef.current = {
+      startX: t.clientX,
+      startY: t.clientY,
+      startTime: Date.now(),
+      dx: 0,
+      locked: 'none',
+      didSwipe: false,
+    };
+  };
+
+  const handleMiniTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const g = swipeRef.current;
+    const t = e.touches[0];
+    if (!t || g.locked === 'y') return;
+
+    const rawDx = t.clientX - g.startX;
+    const rawDy = t.clientY - g.startY;
+    if (g.locked === 'none') {
+      if (Math.abs(rawDx) > 12 && Math.abs(rawDx) > Math.abs(rawDy) * 1.4) {
+        g.locked = 'x';
+        if (miniContentRef.current) miniContentRef.current.style.transition = 'none';
+      } else if (Math.abs(rawDy) > 12) {
+        g.locked = 'y';
+        return;
+      } else {
+        return;
+      }
+    }
+    const clamped = Math.max(-110, Math.min(110, rawDx));
+    g.dx = clamped;
+    g.didSwipe = Math.abs(clamped) > 14;
+    if (miniContentRef.current) {
+      miniContentRef.current.style.transform = `translate3d(${clamped}px, 0, 0)`;
+      miniContentRef.current.style.opacity = String(Math.max(0.45, 1 - Math.abs(clamped) / 180));
+    }
+  };
+
+  const handleMiniTouchEnd = () => {
+    const g = swipeRef.current;
+    const el = miniContentRef.current;
+    const dt = Math.max(1, Date.now() - g.startTime);
+    const velocity = Math.abs(g.dx) / dt;
+    const triggered = g.locked === 'x' && (Math.abs(g.dx) >= 62 || (Math.abs(g.dx) >= 34 && velocity >= 0.4));
+
+    if (el) {
+      if (triggered) {
+        const dir = g.dx < 0 ? -1 : 1;
+        el.style.transition = 'transform 0.16s ease-out, opacity 0.16s ease-out';
+        el.style.transform = `translate3d(${dir * 60}px, 0, 0)`;
+        el.style.opacity = '0.25';
+        triggerHaptic('light');
+        if (dir < 0) playNextTrack();
+        else playPrevTrack();
+        window.setTimeout(() => {
+          if (!miniContentRef.current) return;
+          miniContentRef.current.style.transition = 'none';
+          miniContentRef.current.style.transform = `translate3d(${-dir * 28}px, 0, 0)`;
+          requestAnimationFrame(() => {
+            if (!miniContentRef.current) return;
+            miniContentRef.current.style.transition = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease';
+            miniContentRef.current.style.transform = 'translate3d(0, 0, 0)';
+            miniContentRef.current.style.opacity = '1';
+          });
+        }, 120);
+      } else {
+        el.style.transition = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease';
+        el.style.transform = 'translate3d(0, 0, 0)';
+        el.style.opacity = '1';
+      }
+    }
+
+    g.locked = 'none';
+    g.dx = 0;
+    if (g.didSwipe) {
+      window.setTimeout(() => {
+        swipeRef.current.didSwipe = false;
+      }, 220);
+    }
+  };
 
   return (
     <div
@@ -77,7 +171,14 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
       {/* Mini-Player */}
       {currentTrack && (
         <div
-          onClick={openNowPlaying}
+          onTouchStart={handleMiniTouchStart}
+          onTouchMove={handleMiniTouchMove}
+          onTouchEnd={handleMiniTouchEnd}
+          onTouchCancel={handleMiniTouchEnd}
+          onClick={() => {
+            if (swipeRef.current.didSwipe) return;
+            openNowPlaying();
+          }}
           role="button"
           tabIndex={0}
           onKeyDown={(e) => {
@@ -86,7 +187,7 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
               openNowPlaying();
             }
           }}
-          className={`pointer-events-auto relative overflow-hidden cursor-pointer active:scale-[0.985] transition-transform ${
+          className={`pointer-events-auto relative overflow-hidden cursor-pointer transition-transform ${
             isYtm
               ? 'w-full bg-[#1a1a1a] border-t border-white/10 rounded-none shadow-[0_-8px_24px_rgba(0,0,0,0.45)]'
               : isSpotify
@@ -96,6 +197,17 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
                   : 'w-full max-w-[440px] ios-glass rounded-[22px]'
           }`}
         >
+          {/* Crisp 2px adaptive GPU-composited progress line along the VERY TOP edge */}
+          <div className="pointer-events-none relative h-[2px] w-full bg-white/12 overflow-hidden">
+            <div
+              className="h-full w-full origin-left will-change-transform"
+              style={{
+                transform: `scaleX(${progressRatio}) translateZ(0)`,
+                background: 'var(--accent-primary)',
+              }}
+            />
+          </div>
+
           {/* Ambient soft tint inside Auralis Special mini-player */}
           {!isYtm && !isSpotify && (
             <div
@@ -107,7 +219,11 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
             />
           )}
 
-          <div className="relative flex items-center gap-3 px-2.5 py-2">
+          <div
+            ref={miniContentRef}
+            className="relative flex items-center gap-3 px-2.5 py-2 will-change-transform"
+            style={{ transform: 'translate3d(0, 0, 0)' }}
+          >
             <TrackArtwork
               src={currentTrack.localArtwork || currentTrack.artworkUrl}
               fallbackSrc={currentTrack.localArtwork ? currentTrack.artworkUrl : currentTrack.originalArtworkUrl}
@@ -162,23 +278,6 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
                 )}
               </button>
             </div>
-          </div>
-
-          {/* Hairline progress bar */}
-          <div className="relative h-[2px] w-full bg-white/10">
-            <div
-              className="h-full transition-[width] duration-200 ease-linear"
-              style={{
-                width: `${progressPct}%`,
-                background: isYtm
-                  ? '#ffffff'
-                  : isSpotify
-                    ? 'var(--accent-primary)'
-                    : 'linear-gradient(90deg, rgba(var(--accent-rgb), 0.7), var(--accent-primary))',
-                boxShadow:
-                  isYtm || isSpotify ? 'none' : '0 0 10px rgba(var(--accent-rgb), 0.85)',
-              }}
-            />
           </div>
         </div>
       )}

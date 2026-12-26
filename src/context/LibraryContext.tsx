@@ -113,6 +113,10 @@ interface LibraryContextValue {
   isEqOpen: boolean;
   openEq: () => void;
   closeEq: () => void;
+  // Sleep timer modal
+  isSleepTimerOpen: boolean;
+  openSleepTimer: () => void;
+  closeSleepTimer: () => void;
 }
 
 const LibraryContext = createContext<LibraryContextValue | null>(null);
@@ -166,6 +170,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [actionSheetTrack, setActionSheetTrack] = useState<Track | null>(null);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [isEqOpen, setIsEqOpen] = useState(false);
+  const [isSleepTimerOpen, setIsSleepTimerOpen] = useState(false);
 
   useEffect(() => safeStorageSet(LIKED_KEY, likedSongs), [likedSongs]);
   useEffect(() => safeStorageSet(PINNED_KEY, pinnedTracks), [pinnedTracks]);
@@ -596,6 +601,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const closePlaylistPicker = useCallback(() => setPlaylistPickerTrack(null), []);
   const openEq = useCallback(() => setIsEqOpen(true), []);
   const closeEq = useCallback(() => setIsEqOpen(false), []);
+  const openSleepTimer = useCallback(() => setIsSleepTimerOpen(true), []);
+  const closeSleepTimer = useCallback(() => setIsSleepTimerOpen(false), []);
 
   const value = useMemo(
     () => ({
@@ -648,6 +655,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       isEqOpen,
       openEq,
       closeEq,
+      isSleepTimerOpen,
+      openSleepTimer,
+      closeSleepTimer,
     }),
     [
       likedSongs,
@@ -699,6 +709,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       isEqOpen,
       openEq,
       closeEq,
+      isSleepTimerOpen,
+      openSleepTimer,
+      closeSleepTimer,
     ],
   );
 

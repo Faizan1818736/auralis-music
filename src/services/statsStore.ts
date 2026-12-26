@@ -8,6 +8,11 @@ import {
   isArtistBlockedAsSeed,
   isTrackDismissed,
 } from './notInterestedStore';
+import {
+  buildRecommendations,
+  enforceArtistSpacing,
+  getAlgoMode,
+} from './recommendationEngine';
 
 const STATS_KEY = 'auralis_play_stats';
 const HISTORY_KEY = 'auralis_play_history';
@@ -586,22 +591,32 @@ export async function buildMadeForYouMix(
   );
   const queries = seedArtists.length > 0 ? seedArtists : fallbackSeeds.length > 0 ? fallbackSeeds : ['Trending Songs'];
 
-  const settled = await Promise.allSettled(
-    queries.map((artist) =>
-      sourceMode === 'youtube'
-        ? searchYouTube(`${artist} songs`, {
-            customInstances: settings.pipedInstances,
-            limit: 8,
-          })
-        : searchSaavn(`${artist} songs`, {
-            preferredQuality: settings.preferredQuality,
-            apiOverride: settings.saavnApiOverride,
-            limit: 8,
-          }),
-    ),
-  );
+  const algoMode = getAlgoMode();
+  const useEngineRecs = topTracks.length > 0 && algoMode !== 'youtube';
 
-  const recs: Track[] = [];
+  const [settled, engineRecs] = await Promise.all([
+    Promise.allSettled(
+      queries.map((artist) =>
+        sourceMode === 'youtube'
+          ? searchYouTube(`${artist} songs`, {
+              customInstances: settings.pipedInstances,
+              limit: 8,
+            })
+          : searchSaavn(`${artist} songs`, {
+              preferredQuality: settings.preferredQuality,
+              apiOverride: settings.saavnApiOverride,
+              limit: 8,
+            }),
+      ),
+    ),
+    useEngineRecs
+      ? buildRecommendations(topTracks[0], topTracks.slice(1, 5), settings, {
+          mode: algoMode,
+        }).catch(() => [] as Track[])
+      : Promise.resolve([] as Track[]),
+  ]);
+
+  const recs: Track[] = [...filterAndRankTracks(engineRecs)];
   for (const res of settled) {
     if (res.status === 'fulfilled') {
       recs.push(...filterAndRankTracks(res.value));
@@ -622,7 +637,7 @@ export async function buildMadeForYouMix(
   }
 
   const mix: MadeForYouMix = {
-    tracks: filterAndRankTracks(dedupeTracks(blendedRaw)).slice(0, 20),
+    tracks: enforceArtistSpacing(filterAndRankTracks(dedupeTracks(blendedRaw))).slice(0, 20),
     updatedAt: Date.now(),
     seedArtists: queries,
   };

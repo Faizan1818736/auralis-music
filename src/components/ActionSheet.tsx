@@ -9,6 +9,7 @@ import {
   ListMusic,
   ListPlus,
   Loader2,
+  Moon,
   Pin,
   PinOff,
   Play,
@@ -44,6 +45,7 @@ export function ActionSheet() {
     addTrackToPlaylist,
     showToast,
     openEq,
+    openSleepTimer,
   } = useLibrary();
 
   const { playTrack, addPlayNext, addToQueue, switchAudioSource, markNotInterested } = usePlayer();
@@ -289,6 +291,18 @@ export function ActionSheet() {
               >
                 <SlidersHorizontal className="w-5 h-5 text-[var(--accent-primary)]" />
                 Equalizer & Bass Boost
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  closeActionSheet();
+                  openSleepTimer();
+                }}
+                className="flex items-center gap-3.5 px-3 py-3 rounded-2xl text-left text-[15px] font-medium text-white hover:bg-white/10 active:bg-white/15 transition-colors"
+              >
+                <Moon className="w-5 h-5 text-[var(--accent-primary)]" />
+                Sleep Timer
               </button>
 
               <button

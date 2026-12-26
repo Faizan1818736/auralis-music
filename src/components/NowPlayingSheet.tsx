@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpToLine,
   CheckCircle2,
   ChevronDown,
   Download,
@@ -11,6 +8,7 @@ import {
   ListMusic,
   Loader2,
   MicVocal,
+  Moon,
   MoreVertical,
   Pause,
   Play,
@@ -23,8 +21,6 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
-  ThumbsDown,
-  Trash2,
   Volume2,
   X,
 } from 'lucide-react';
@@ -43,23 +39,24 @@ import {
   hasGeminiKey,
   type LyricsInsight,
 } from '../services/geminiApi';
+import { sleepTimerService, type SleepTimerSnapshot } from '../services/sleepTimerService';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
 import { useBackHandler } from '../utils/backNavigation';
 import { formatTime } from '../utils/format';
+import { triggerHaptic } from '../utils/haptics';
 import { TrackArtwork } from './TrackArtwork';
 import { StemMixerPanel } from './StemMixerPanel';
 import { ReactiveAuraLayer } from './ReactiveAuraLayer';
 import { SpectrumWaveLayer } from './SpectrumWaveLayer';
+import { UpNextQueuePanel } from './UpNextQueuePanel';
 
 type SheetMode = 'artwork' | 'lyrics' | 'queue' | 'stems';
 
 export function NowPlayingSheet() {
   const {
     currentTrack,
-    queue,
-    currentIndex,
     isPlaying,
     isLoadingAudio,
     currentTime,
@@ -71,7 +68,6 @@ export function NowPlayingSheet() {
     playbackError,
     clearPlaybackError,
     closeNowPlaying,
-    playTrack,
     togglePlayPause,
     playNextTrack,
     playPrevTrack,
@@ -81,11 +77,6 @@ export function NowPlayingSheet() {
     cycleRepeat,
     addPlayNext,
     addToQueue,
-    promoteToPlayNext,
-    removeFromQueue,
-    moveQueueItem,
-    clearUpcoming,
-    markNotInterested,
   } = usePlayer();
 
   const {
@@ -96,9 +87,14 @@ export function NowPlayingSheet() {
     downloadTrack,
     removeDownload,
     openActionSheet,
+    openSleepTimer,
     showToast,
   } = useLibrary();
   const { adaptivePalette, appStyle, reactiveLightsMode, lightsIntensity, lightsStyle } = useTheme();
+  const [sleepSnap, setSleepSnap] = useState<SleepTimerSnapshot>(() =>
+    sleepTimerService.getSnapshot(),
+  );
+  useEffect(() => sleepTimerService.subscribe(setSleepSnap), []);
 
   const [mode, setMode] = useState<SheetMode>('artwork');
   const [lyrics, setLyrics] = useState<LyricsData | null>(null);
@@ -138,11 +134,22 @@ export function NowPlayingSheet() {
     pendingTarget: null,
   });
 
-  // Zero-rerender direct DOM swipe-down gesture & reactive beat-pop refs
+  // Zero-rerender direct DOM swipe-down / horizontal artwork swipe & reactive beat-pop refs
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const artworkPopRef = useRef<HTMLDivElement | null>(null);
+  const artworkSwipeRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const dragDeltaRef = useRef(0);
+  const artworkGestureRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    axis: 'none' | 'x' | 'y';
+    lastDx: number;
+    lastDy: number;
+    width: number;
+  } | null>(null);
+  const artworkTransitionTimerRef = useRef<number | null>(null);
 
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
@@ -188,10 +195,23 @@ export function NowPlayingSheet() {
       accumulated: 0,
       pendingTarget: null,
     };
+    if (artworkTransitionTimerRef.current !== null) {
+      window.clearTimeout(artworkTransitionTimerRef.current);
+      artworkTransitionTimerRef.current = null;
+    }
+    if (artworkSwipeRef.current) {
+      artworkSwipeRef.current.style.transition = 'none';
+      artworkSwipeRef.current.style.transform = 'translate3d(0, 0, 0)';
+      artworkSwipeRef.current.style.opacity = '1';
+    }
     return () => {
       if (seekHideTimerRef.current !== null) {
         window.clearTimeout(seekHideTimerRef.current);
         seekHideTimerRef.current = null;
+      }
+      if (artworkTransitionTimerRef.current !== null) {
+        window.clearTimeout(artworkTransitionTimerRef.current);
+        artworkTransitionTimerRef.current = null;
       }
     };
   }, [currentTrack?.id, isNowPlayingOpen]);
@@ -422,32 +442,122 @@ export function NowPlayingSheet() {
 
   const handleArtworkTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     const touch = e.touches[0];
-    if (touch) {
-      tapStartRef.current = {
-        x: touch.clientX,
-        y: touch.clientY,
-        time: Date.now(),
-        moved: false,
-      };
+    if (!touch) return;
+    const width = e.currentTarget.getBoundingClientRect().width || window.innerWidth || 360;
+    tapStartRef.current = {
+      x: touch.clientX,
+      y: touch.clientY,
+      time: Date.now(),
+      moved: false,
+    };
+    artworkGestureRef.current = {
+      startX: touch.clientX,
+      startY: touch.clientY,
+      startTime: Date.now(),
+      axis: 'none',
+      lastDx: 0,
+      lastDy: 0,
+      width,
+    };
+    if (artworkTransitionTimerRef.current !== null) {
+      window.clearTimeout(artworkTransitionTimerRef.current);
+      artworkTransitionTimerRef.current = null;
     }
-    handleHeaderTouchStart(e);
+    if (artworkSwipeRef.current) {
+      artworkSwipeRef.current.style.transition = 'none';
+    }
+    if (sheetRef.current) {
+      sheetRef.current.style.transition = 'none';
+    }
   };
 
   const handleArtworkTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     const start = tapStartRef.current;
+    const g = artworkGestureRef.current;
     const touch = e.touches[0];
-    if (start && touch && !start.moved) {
-      if (Math.abs(touch.clientX - start.x) > 14 || Math.abs(touch.clientY - start.y) > 14) {
-        start.moved = true;
+    if (!touch || !g) return;
+
+    const dx = touch.clientX - g.startX;
+    const dy = touch.clientY - g.startY;
+    g.lastDx = dx;
+    g.lastDy = dy;
+
+    if (start && !start.moved && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) {
+      start.moved = true;
+    }
+
+    if (g.axis === 'none') {
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        g.axis = 'x';
+      } else if (dy > 12 && dy > Math.abs(dx) * 1.4) {
+        g.axis = 'y';
+        touchStartYRef.current = g.startY;
       }
     }
-    handleHeaderTouchMove(e);
+
+    if (g.axis === 'x') {
+      if (artworkSwipeRef.current) {
+        const opacity = Math.max(0.45, 1 - Math.abs(dx) / 340);
+        artworkSwipeRef.current.style.transform = `translate3d(${dx}px, 0, 0)`;
+        artworkSwipeRef.current.style.opacity = `${opacity}`;
+      }
+    } else if (g.axis === 'y' && dy > 0 && sheetRef.current) {
+      dragDeltaRef.current = dy;
+      sheetRef.current.style.transform = `translate3d(0, ${dy}px, 0)`;
+    }
   };
 
   const handleArtworkTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     const start = tapStartRef.current;
+    const g = artworkGestureRef.current;
     tapStartRef.current = null;
-    handleHeaderTouchEnd();
+    artworkGestureRef.current = null;
+
+    if (g && g.axis === 'x') {
+      const el = artworkSwipeRef.current;
+      const elapsed = Math.max(1, Date.now() - g.startTime);
+      const velocity = Math.abs(g.lastDx) / elapsed;
+      const threshold = g.width * 0.22;
+      const isFlick = Math.abs(g.lastDx) >= 40 && velocity >= 0.45;
+      if (Math.abs(g.lastDx) >= threshold || isFlick) {
+        const goNext = g.lastDx < 0;
+        triggerHaptic('light');
+        if (el) {
+          el.style.transition =
+            'transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease-out';
+          el.style.transform = `translate3d(${goNext ? '-115%' : '115%'}, 0, 0)`;
+          el.style.opacity = '0.2';
+        }
+        artworkTransitionTimerRef.current = window.setTimeout(() => {
+          artworkTransitionTimerRef.current = null;
+          if (goNext) playNextTrack();
+          else playPrevTrack();
+          if (artworkSwipeRef.current) {
+            artworkSwipeRef.current.style.transition = 'none';
+            artworkSwipeRef.current.style.transform = `translate3d(${goNext ? '24%' : '-24%'}, 0, 0)`;
+            artworkSwipeRef.current.style.opacity = '0.35';
+            requestAnimationFrame(() => {
+              if (!artworkSwipeRef.current) return;
+              artworkSwipeRef.current.style.transition =
+                'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease-out';
+              artworkSwipeRef.current.style.transform = 'translate3d(0, 0, 0)';
+              artworkSwipeRef.current.style.opacity = '1';
+            });
+          }
+        }, 160);
+      } else if (el) {
+        el.style.transition =
+          'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease-out';
+        el.style.transform = 'translate3d(0, 0, 0)';
+        el.style.opacity = '1';
+      }
+      return;
+    }
+
+    if (g && g.axis === 'y') {
+      handleHeaderTouchEnd();
+      return;
+    }
 
     if (!start || start.moved || Date.now() - start.time > 350) return;
     const touch = e.changedTouches[0];
@@ -467,10 +577,6 @@ export function NowPlayingSheet() {
     const side: 'left' | 'right' = e.clientX < rect.left + rect.width / 2 ? 'left' : 'right';
     registerArtworkTap(side);
   };
-
-  const upcomingQueue = queue
-    .map((track, idx) => ({ track, idx }))
-    .filter(({ idx }) => idx > currentIndex);
 
   return (
     <div
@@ -611,19 +717,46 @@ export function NowPlayingSheet() {
               </p>
             </div>
 
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onTouchStart={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                openActionSheet(currentTrack);
-              }}
-              aria-label="Track options"
-              className="p-2 -mr-2 rounded-full text-white/80 hover:text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors shrink-0"
-            >
-              <MoreVertical className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerHaptic('light');
+                  openSleepTimer();
+                }}
+                aria-label="Sleep timer"
+                title={sleepSnap.mode !== 'off' ? `Sleep Timer: ${sleepSnap.label}` : 'Sleep Timer'}
+                className={`flex items-center gap-1 rounded-full active:scale-90 transition-transform transition-colors shrink-0 ${
+                  sleepSnap.mode !== 'off'
+                    ? 'px-2.5 py-1.5 bg-[rgba(var(--accent-rgb),0.22)] border border-[rgba(var(--accent-rgb),0.45)] text-[var(--accent-primary)]'
+                    : 'p-2 text-white/75 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                <Moon className="w-4 h-4 shrink-0" />
+                {sleepSnap.mode !== 'off' && (
+                  <span className="text-[11px] font-bold tabular-nums leading-none">
+                    {sleepSnap.mode === 'end_of_track' ? 'End' : sleepSnap.label}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openActionSheet(currentTrack);
+                }}
+                aria-label="Track options"
+                className="p-2 -mr-2 rounded-full text-white/80 hover:text-white hover:bg-white/10 active:scale-90 transition-transform transition-colors shrink-0"
+              >
+                <MoreVertical className="w-5 h-5" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -637,6 +770,11 @@ export function NowPlayingSheet() {
               onTouchEnd={handleArtworkTouchEnd}
               onClick={handleArtworkClick}
             >
+              <div
+                ref={artworkSwipeRef}
+                className="flex items-center justify-center will-change-transform"
+                style={{ transform: 'translate3d(0, 0, 0)' }}
+              >
               <div
                 ref={artworkPopRef}
                 className="flex items-center justify-center will-change-transform"
@@ -708,6 +846,7 @@ export function NowPlayingSheet() {
                   />
                 </div>
               )}
+              </div>
               </div>
 
               {/* YouTube-style Double-Tap ±10s Dark-Glass Ripple & Pill */}
@@ -915,133 +1054,7 @@ export function NowPlayingSheet() {
             </div>
           )}
 
-          {mode === 'queue' && (
-            <div className="h-full overflow-y-auto no-scrollbar py-1 space-y-4">
-              <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-white/50 mb-2">
-                  Playing Now
-                </p>
-                <div className="ios-surface rounded-2xl p-2.5 flex items-center gap-3">
-                  <TrackArtwork
-                    src={currentTrack.artworkUrl}
-                    fallbackSrc={currentTrack.originalArtworkUrl}
-                    alt={currentTrack.title}
-                    className="w-11 h-11 rounded-xl"
-                    isActive
-                    isPlaying={isPlaying}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-bold text-[var(--accent-primary)]">
-                      {currentTrack.title}
-                    </p>
-                    <p className="truncate text-xs text-white/60">{currentTrack.artist}</p>
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-white/50">
-                    Up Next ({upcomingQueue.length})
-                  </p>
-                  {upcomingQueue.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={clearUpcoming}
-                      className="text-[11.5px] font-semibold text-white/55 hover:text-white"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-
-                {upcomingQueue.length === 0 ? (
-                  <p className="py-10 text-center text-sm text-white/50">
-                    Auto-related tracks will queue up here.
-                  </p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {upcomingQueue.map(({ track, idx }, pos) => (
-                      <div
-                        key={`${track.id}-${idx}`}
-                        className="flex items-center gap-2 rounded-2xl bg-white/[0.05] hover:bg-white/10 p-2 transition-colors"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => playTrack(track, queue)}
-                          className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
-                        >
-                          <TrackArtwork
-                            src={track.artworkUrl}
-                            fallbackSrc={track.originalArtworkUrl}
-                            alt={track.title}
-                            className="w-10 h-10 rounded-lg"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-[13.5px] font-semibold text-white">
-                              {track.title}
-                            </p>
-                            <p className="truncate text-[11.5px] text-white/55">
-                              {track.artist}
-                            </p>
-                          </div>
-                        </button>
-
-                        <div className="flex items-center shrink-0">
-                          {pos > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => promoteToPlayNext(idx)}
-                              aria-label="Play next"
-                              title="Play next"
-                              className="p-1.5 text-[var(--accent-primary)] hover:text-white transition-colors"
-                            >
-                              <ArrowUpToLine className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={pos === 0}
-                            onClick={() => moveQueueItem(idx, idx - 1)}
-                            aria-label="Move up"
-                            className="p-1.5 text-white/45 hover:text-white disabled:opacity-20"
-                          >
-                            <ArrowUp className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={pos === upcomingQueue.length - 1}
-                            onClick={() => moveQueueItem(idx, idx + 1)}
-                            aria-label="Move down"
-                            className="p-1.5 text-white/45 hover:text-white disabled:opacity-20"
-                          >
-                            <ArrowDown className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => markNotInterested(track)}
-                            aria-label="Not interested"
-                            title="Not interested"
-                            className="p-1.5 text-white/45 hover:text-rose-300"
-                          >
-                            <ThumbsDown className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => removeFromQueue(idx)}
-                            aria-label="Remove from queue"
-                            className="p-1.5 text-white/45 hover:text-rose-300"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+          {mode === 'queue' && <UpNextQueuePanel />}
 
           {mode === 'stems' && <StemMixerPanel track={currentTrack} />}
         </div>

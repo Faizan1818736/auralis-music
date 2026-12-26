@@ -23,6 +23,8 @@ export type ReactiveLightsMode = 'off' | 'subtle' | 'vibrant';
 
 export type LightsStyle = 'wave' | 'aura' | 'both';
 
+export type AlgoMode = 'youtube' | 'spotify' | 'hybrid';
+
 export type RepeatMode = 'off' | 'all' | 'one';
 
 export type AppTab = 'home' | 'search' | 'library' | 'settings';

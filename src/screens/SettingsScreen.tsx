@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { AuralisLogo } from '../components/AuralisLogo';
 import type {
+  AlgoMode,
   AudioQuality,
   GlassMode,
   LightsStyle,
@@ -73,6 +74,14 @@ import {
   type DismissedTrack,
 } from '../services/notInterestedStore';
 import {
+  getAlgoMode,
+  getRecommendationDiagnostics,
+  setAlgoMode,
+  subscribeAlgoMode,
+  subscribeRecommendationDiagnostics,
+  type RecommendationDiagnostics,
+} from '../services/recommendationEngine';
+import {
   applyDeviceRefreshRate,
   queryDeviceRefreshRates,
   StemSplitter,
@@ -95,6 +104,12 @@ const SOURCE_MODE_OPTIONS: { id: SourceMode; label: string; desc: string }[] = [
   { id: 'both', label: 'Both', desc: 'Smart Mix · YT radio' },
   { id: 'youtube', label: 'YouTube Only', desc: 'No JioSaavn calls' },
   { id: 'jiosaavn', label: 'JioSaavn Only', desc: 'No YouTube calls' },
+];
+
+const ALGO_MODE_OPTIONS: { id: AlgoMode; label: string; desc: string }[] = [
+  { id: 'youtube', label: 'YT Radio', desc: 'RDAMVM autoplay' },
+  { id: 'spotify', label: 'Spotify-Style', desc: 'ReccoBeats vibe' },
+  { id: 'hybrid', label: 'Hybrid', desc: '50/50 blended' },
 ];
 
 const GLASS_OPTIONS: { id: GlassMode; label: string; desc: string }[] = [
@@ -250,6 +265,10 @@ export function SettingsScreen() {
     getDismissedTracks(),
   );
   const [notInterestedOpen, setNotInterestedOpen] = useState(false);
+  const [algoMode, setAlgoModeState] = useState<AlgoMode>(() => getAlgoMode());
+  const [recDiag, setRecDiag] = useState<RecommendationDiagnostics>(() =>
+    getRecommendationDiagnostics(),
+  );
 
   const [supportedHz, setSupportedHz] = useState<number[]>([120, 90, 60]);
   const [activeHz, setActiveHz] = useState<number | null>(null);
@@ -281,6 +300,8 @@ export function SettingsScreen() {
     const unsubNi = subscribeNotInterested(() => {
       setDismissedTracks([...getDismissedTracks()]);
     });
+    const unsubAlgo = subscribeAlgoMode(setAlgoModeState);
+    const unsubRecDiag = subscribeRecommendationDiagnostics(setRecDiag);
 
     getActiveBundleId().then(setBundleId);
     queryDeviceRefreshRates().then((info) => {
@@ -311,6 +332,8 @@ export function SettingsScreen() {
       unsubOta();
       unsubSig();
       unsubNi();
+      unsubAlgo();
+      unsubRecDiag();
       stemHandle?.remove().catch(() => {});
     };
   }, []);
@@ -378,6 +401,7 @@ export function SettingsScreen() {
     'auralis_recent_searches',
     'auralis_settings',
     'auralis_source_mode',
+    'auralis_algo_mode',
     'auralis_theme',
     'auralis_app_style',
     'auralis_glass',
@@ -979,6 +1003,58 @@ export function SettingsScreen() {
           </p>
         </div>
 
+        {/* Recommendation Algorithm */}
+        <div className="space-y-2.5 pt-3 border-t border-white/10">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-[var(--accent-primary)]" />
+            <h3 className="text-[13.5px] font-bold text-white">Recommendation Algorithm</h3>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {ALGO_MODE_OPTIONS.map((opt) => {
+              const active = algoMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  id={`algo-mode-${opt.id}`}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setAlgoMode(opt.id);
+                    showToast(
+                      opt.id === 'youtube'
+                        ? 'Autoplay: YouTube Radio'
+                        : opt.id === 'spotify'
+                          ? 'Autoplay: Spotify-Style (ReccoBeats)'
+                          : 'Autoplay: Hybrid (YT + Spotify)',
+                    );
+                  }}
+                  className={`rounded-2xl py-2.5 px-2 min-h-[54px] text-center transition-colors transition-transform active:scale-95 border ${
+                    active
+                      ? 'bg-accent border-transparent shadow-md'
+                      : 'bg-white/[0.05] border-white/10 text-white/85 hover:bg-white/10'
+                  }`}
+                >
+                  <p className="text-[12.5px] font-bold leading-tight">{opt.label}</p>
+                  <p
+                    className={`text-[10px] mt-0.5 leading-tight ${
+                      active ? 'opacity-85' : 'text-white/65'
+                    }`}
+                  >
+                    {opt.desc}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11.5px] text-white/65 leading-snug">
+            {algoMode === 'hybrid'
+              ? 'Blends YouTube RDAMVM and ReccoBeats vibe matches 50/50 with Not Interested filtering.'
+              : algoMode === 'spotify'
+                ? 'Uses keyless ReccoBeats audio-feature recommendations with negative seeds and artist spacing.'
+                : 'Uses YouTube RDAMVM radio directly with Not Interested filtering and penalized-artist avoidance.'}
+          </p>
+        </div>
+
         {/* Streaming Quality */}
         <div className="space-y-2.5 pt-3 border-t border-white/10">
           <div className="flex items-center gap-2">
@@ -1522,6 +1598,44 @@ export function SettingsScreen() {
                   : lightsSignal?.active && lightsSignal.liveFrames
                     ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
                     : 'bg-amber-400/85'
+              }`}
+            />
+          </div>
+
+          {/* Live Recommendation Engine Status */}
+          <div className="rounded-2xl p-3 text-[12px] border border-white/10 bg-white/[0.04] flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[11.5px] font-bold text-white/90">Recommendation Engine</p>
+              <p className="text-[11px] font-mono text-white/65 truncate mt-0.5">
+                {`${
+                  recDiag.mode === 'hybrid'
+                    ? 'Hybrid'
+                    : recDiag.mode === 'spotify'
+                      ? 'Spotify'
+                      : 'YT Radio'
+                } · ${
+                  recDiag.lastStatus === 'ok'
+                    ? 'ReccoBeats: OK'
+                    : recDiag.lastStatus === 'fallback'
+                      ? 'Fallback → YT Radio'
+                      : recDiag.lastStatus === 'yt_only'
+                        ? 'YT Radio only'
+                        : 'Idle'
+                } · Neg seeds: ${recDiag.negativeSeedCount}`}
+              </p>
+              {recDiag.lastReason && (
+                <p className="text-[10.5px] text-white/50 truncate mt-0.5">
+                  {recDiag.lastReason}
+                </p>
+              )}
+            </div>
+            <span
+              className={`shrink-0 h-2.5 w-2.5 rounded-full ${
+                recDiag.lastStatus === 'ok'
+                  ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
+                  : recDiag.lastStatus === 'fallback'
+                    ? 'bg-amber-400/85'
+                    : 'bg-white/35'
               }`}
             />
           </div>
