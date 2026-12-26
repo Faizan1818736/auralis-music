@@ -51,6 +51,7 @@ import {
 } from '../services/saavnApi';
 import {
   DEFAULT_PIPED_INSTANCES,
+  getYouTubeDiagLog,
   resetYouTubeSession,
   runYouTubeDiagnostic,
   type YouTubeDiagnosticResult,
@@ -1919,6 +1920,30 @@ export function SettingsScreen() {
               )}
             </div>
           )}
+
+          {(() => {
+            const log = getYouTubeDiagLog();
+            if (log.length === 0) return null;
+            return (
+              <div className="rounded-2xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-[11px] font-mono space-y-1">
+                <p className="font-sans text-[10.5px] font-bold uppercase tracking-wider text-white/55">
+                  Recent Resolver Events
+                </p>
+                {log.slice(0, 8).map((entry, idx) => (
+                  <p key={`${entry.ts}-${idx}`} className="text-white/75 break-words leading-snug">
+                    <span className="text-white/45">
+                      {new Date(entry.ts).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })}
+                    </span>{' '}
+                    {entry.message}
+                  </p>
+                ))}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Custom Endpoints */}

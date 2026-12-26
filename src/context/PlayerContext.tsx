@@ -15,6 +15,7 @@ import type { AlgoMode, RepeatMode, Track } from '../types/music';
 import {
   ensurePlayableTrack,
   findAlternateProviderTrack,
+  findJioSaavnFallbackForYouTube,
 } from '../services/musicProvider';
 import {
   buildRecommendations,
@@ -29,7 +30,7 @@ import {
   type NativeQueueTrackInput,
 } from '../services/nativePlugins';
 import { addListenSeconds, recordValidPlay } from '../services/statsStore';
-import { isStreamUrlExpired } from '../services/youtubeApi';
+import { isStreamUrlExpired, resetYouTubeSessionState } from '../services/youtubeApi';
 import {
   clearEarlySkip,
   dismissTrack,
@@ -192,6 +193,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   );
   const handleTrackEndedRef = useRef<() => void>(() => {});
   const handleListenProgressRef = useRef<(t: number, dur: number) => void>(() => {});
+  const startStreamRef = useRef<(track: Track, allowFallbackReset?: boolean) => Promise<void>>(
+    async () => {},
+  );
+  const lastHiddenAtRef = useRef<number | null>(null);
   const handleNativeTrackSyncRef = useRef<
     (payload: {
       trackId: string;
@@ -533,7 +538,33 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [loadIntoEngine, revokeActiveBlobUrl, showToast],
   );
 
-  // Shared error recovery pipeline (offline guard -> JioSaavn step-down -> YouTube client/expiry refresh -> Smart Replace)
+  const retryTrackWithReset = useCallback(
+    async (trackToRetry: Track) => {
+      const target = stateRef.current.currentTrack?.id === trackToRetry.id
+        ? stateRef.current.currentTrack
+        : trackToRetry;
+      const vid =
+        target.source === 'youtube' ? target.videoId || target.id.replace(/^yt_/, '') : undefined;
+      for (const [k, v] of resolvedQueueTracksRef.current.entries()) {
+        if (v.source === 'youtube') resolvedQueueTracksRef.current.delete(k);
+      }
+      setIsLoadingAudio(true);
+      setPlaybackError(null);
+      await resetYouTubeSessionState({
+        videoId: vid,
+        clearAllUrls: true,
+        refreshVisitor: true,
+        reason: 'user tapped Retry',
+      });
+      await startStreamRef.current(
+        { ...target, streamUrl: target.source === 'youtube' ? '' : target.streamUrl },
+        true,
+      );
+    },
+    [],
+  );
+
+  // Shared error recovery pipeline (offline guard -> JioSaavn step-down -> YouTube client/expiry refresh -> JioSaavn auto-recovery -> Smart Replace)
   const handleStreamError = useCallback(
     async (errText: string, httpStatus?: number) => {
       const active = stateRef.current.currentTrack;
@@ -543,7 +574,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setIsLoadingAudio(false);
         setIsPlaying(false);
         setPlaybackError(`Offline file error: ${errText}`);
-        showToast(`Offline file error: ${errText}`);
+        showToast(`Offline file error: ${errText}`, { variant: 'error', durationMs: 8000 });
         return;
       }
 
@@ -594,8 +625,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const attemptNum = ytRefreshAttemptRef.current.count + 1;
         if (attemptNum <= 3) {
           const skip = [...ytRefreshAttemptRef.current.skippedResolvers];
-          // If the active stream wasn't simply expired (e.g. HTTP 403 / mid-song block),
-          // immediately skip the failing client so we failover to the next healthy client.
           if (
             !wasExpired &&
             active.streamResolver &&
@@ -640,9 +669,38 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
               setIsLoadingAudio(false);
               setIsPlaying(false);
               setPlaybackError(retryMsg || errText);
-              showToast(retryMsg || errText);
+              showToast(retryMsg || errText, {
+                variant: 'error',
+                durationMs: 12000,
+                actionLabel: 'Retry',
+                onAction: () => void retryTrackWithReset(active),
+              });
               return;
             }
+          }
+        }
+
+        // All YouTube retries exhausted — try automatic high-confidence JioSaavn audio fallback
+        const saavnBackup = await findJioSaavnFallbackForYouTube(
+          active,
+          stateRef.current.settings,
+        );
+        if (saavnBackup?.streamUrl && stateRef.current.currentTrack?.id === active.id) {
+          const resumePos = getActiveTime();
+          revokeActiveBlobUrl();
+          setCurrentTrack(saavnBackup);
+          setQueue((prev) => prev.map((t) => (t.id === active.id ? saavnBackup : t)));
+          try {
+            await loadIntoEngine(saavnBackup, saavnBackup.streamUrl, {
+              autoPlay: true,
+              startPositionSec: resumePos > 1 ? resumePos : 0,
+            });
+            setIsPlaying(true);
+            setIsLoadingAudio(false);
+            showToast('Playing JioSaavn backup');
+            return;
+          } catch {
+            // Fall through to error banner with Retry
           }
         }
       }
@@ -653,10 +711,22 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setIsLoadingAudio(false);
         setIsPlaying(false);
         setPlaybackError(errText);
-        showToast(errText);
+        showToast(errText, {
+          variant: 'error',
+          durationMs: 12000,
+          actionLabel: 'Retry',
+          onAction: () => void retryTrackWithReset(active),
+        });
       }
     },
-    [getActiveTime, loadIntoEngine, showToast, triggerSmartReplace],
+    [
+      getActiveTime,
+      loadIntoEngine,
+      retryTrackWithReset,
+      revokeActiveBlobUrl,
+      showToast,
+      triggerSmartReplace,
+    ],
   );
   handleStreamErrorRef.current = handleStreamError;
 
@@ -726,7 +796,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             setIsLoadingAudio(false);
             setIsPlaying(false);
             setPlaybackError(msg);
-            showToast(msg);
+            showToast(msg, { variant: 'error', durationMs: 6000 });
           }
           return;
         }
@@ -736,7 +806,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             setIsLoadingAudio(false);
             setIsPlaying(false);
             setPlaybackError(msg);
-            showToast(msg);
+            showToast(msg, { variant: 'error', durationMs: 6000 });
           }
           return;
         }
@@ -749,12 +819,40 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
         if (!playable.streamUrl) {
           if (track.source === 'youtube') {
+            // Auto-recover via high-confidence JioSaavn audio match (zero dead-ends)
+            const saavnBackup = await findJioSaavnFallbackForYouTube(
+              track,
+              stateRef.current.settings,
+            );
+            if (reqId !== playRequestIdRef.current) return;
+            if (saavnBackup?.streamUrl) {
+              revokeActiveBlobUrl();
+              setCurrentTrack(saavnBackup);
+              setQueue((prev) => prev.map((t) => (t.id === track.id ? saavnBackup : t)));
+              setCurrentTime(0);
+              setDuration(saavnBackup.durationSec || track.durationSec || 0);
+              await loadIntoEngine(saavnBackup, saavnBackup.streamUrl, { autoPlay: true });
+              if (reqId === playRequestIdRef.current) {
+                setIsPlaying(true);
+                if (activeEngineRef.current === 'web') {
+                  setIsLoadingAudio(false);
+                }
+                showToast('Playing JioSaavn backup');
+              }
+              return;
+            }
+
             const msg = 'Could not resolve playable YouTube stream (check Diagnostics)';
             if (reqId === playRequestIdRef.current) {
               setIsLoadingAudio(false);
               setIsPlaying(false);
               setPlaybackError(msg);
-              showToast(msg);
+              showToast(msg, {
+                variant: 'error',
+                durationMs: 12000,
+                actionLabel: 'Retry',
+                onAction: () => void retryTrackWithReset(track),
+              });
             }
             return;
           }
@@ -766,7 +864,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             setIsLoadingAudio(false);
             setIsPlaying(false);
             setPlaybackError('Could not resolve audio stream for this track');
-            showToast('Could not resolve audio stream for this track');
+            showToast('Could not resolve audio stream for this track', {
+              variant: 'error',
+              durationMs: 12000,
+              actionLabel: 'Retry',
+              onAction: () => void retryTrackWithReset(track),
+            });
           }
           return;
         }
@@ -790,13 +893,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           if (msg && !msg.includes('interrupted') && !msg.includes('aborted')) {
             setIsLoadingAudio(false);
             setPlaybackError(msg);
-            showToast(msg);
+            showToast(msg, {
+              variant: 'error',
+              durationMs: 12000,
+              actionLabel: 'Retry',
+              onAction: () => void retryTrackWithReset(track),
+            });
           }
         }
       }
     },
-    [loadIntoEngine, revokeActiveBlobUrl, showToast, triggerSmartReplace],
+    [loadIntoEngine, retryTrackWithReset, revokeActiveBlobUrl, showToast, triggerSmartReplace],
   );
+  startStreamRef.current = startStream;
 
   const fisherYatesShuffle = useCallback((items: Track[]): Track[] => {
     const arr = [...items];
@@ -1522,9 +1631,24 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         handles.push(hErr);
 
         const hApp = await CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-          if (isActive) {
-            void syncFromNativePlaybackState();
+          if (!isActive) {
+            lastHiddenAtRef.current = Date.now();
+            return;
           }
+          const hiddenForMs =
+            lastHiddenAtRef.current != null ? Date.now() - lastHiddenAtRef.current : 0;
+          lastHiddenAtRef.current = null;
+          if (hiddenForMs > 10 * 60 * 1000) {
+            for (const [k, v] of resolvedQueueTracksRef.current.entries()) {
+              if (v.source === 'youtube') resolvedQueueTracksRef.current.delete(k);
+            }
+            void resetYouTubeSessionState({
+              clearAllUrls: true,
+              refreshVisitor: true,
+              reason: 'resumed after >10m in background',
+            });
+          }
+          void syncFromNativePlaybackState();
         });
         if (disposed) {
           hApp.remove();
@@ -1537,17 +1661,44 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     };
 
     const onVisibility = () => {
-      if (!document.hidden) {
-        void syncFromNativePlaybackState();
+      if (document.hidden) {
+        lastHiddenAtRef.current = Date.now();
+        return;
       }
+      const hiddenForMs =
+        lastHiddenAtRef.current != null ? Date.now() - lastHiddenAtRef.current : 0;
+      lastHiddenAtRef.current = null;
+      if (hiddenForMs > 10 * 60 * 1000) {
+        for (const [k, v] of resolvedQueueTracksRef.current.entries()) {
+          if (v.source === 'youtube') resolvedQueueTracksRef.current.delete(k);
+        }
+        void resetYouTubeSessionState({
+          clearAllUrls: true,
+          refreshVisitor: true,
+          reason: 'tab resumed after >10m hidden',
+        });
+      }
+      void syncFromNativePlaybackState();
+    };
+    const onOnline = () => {
+      for (const [k, v] of resolvedQueueTracksRef.current.entries()) {
+        if (v.source === 'youtube') resolvedQueueTracksRef.current.delete(k);
+      }
+      void resetYouTubeSessionState({
+        clearAllUrls: true,
+        refreshVisitor: true,
+        reason: 'network reconnected',
+      });
     };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
 
     setup();
 
     return () => {
       disposed = true;
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
       for (const h of handles) {
         try {
           h.remove();

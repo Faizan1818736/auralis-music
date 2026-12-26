@@ -62,6 +62,7 @@ export interface ToastPayload {
   actionLabel?: string;
   onAction?: () => void;
   durationMs?: number;
+  variant?: 'default' | 'error';
 }
 
 interface LibraryContextValue {
@@ -90,7 +91,12 @@ interface LibraryContextValue {
   toastPayload: ToastPayload | null;
   showToast: (
     message: string,
-    options?: { actionLabel?: string; onAction?: () => void; durationMs?: number },
+    options?: {
+      actionLabel?: string;
+      onAction?: () => void;
+      durationMs?: number;
+      variant?: 'default' | 'error';
+    },
   ) => void;
   clearToast: () => void;
   // Listening stats live revision signal
@@ -296,13 +302,19 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const showToast = useCallback(
     (
       message: string,
-      options?: { actionLabel?: string; onAction?: () => void; durationMs?: number },
+      options?: {
+        actionLabel?: string;
+        onAction?: () => void;
+        durationMs?: number;
+        variant?: 'default' | 'error';
+      },
     ) => {
       setToastPayload({
         message,
         actionLabel: options?.actionLabel,
         onAction: options?.onAction,
         durationMs: options?.durationMs,
+        variant: options?.variant,
       });
     },
     [],

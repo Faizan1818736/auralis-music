@@ -29,6 +29,7 @@ import {
   browseYouTubeMusicCollection,
   fetchYouTubeMusicRadio,
   isStreamUrlExpired,
+  recordYouTubeDiagEvent,
   resolveYouTubeStream,
   searchYouTube,
   searchYouTubeMusic,
@@ -576,6 +577,72 @@ export async function findAlternateProviderTrack(
     return null;
   }
   return null;
+}
+
+/**
+ * Automatic recovery fallback invoked ONLY when a YouTube track still fails to resolve
+ * after the fresh-session retry (and Piped fallback). Searches JioSaavn with cleaned
+ * title + primary artist, requires a high-confidence title & artist match, and logs
+ * `Auto-recovered via JioSaavn` in Diagnostics.
+ */
+export async function findJioSaavnFallbackForYouTube(
+  track: Track,
+  settings: AppSettings,
+): Promise<Track | null> {
+  if (track.source !== 'youtube') return null;
+  if ((settings.sourceMode || 'both') === 'youtube') return null;
+
+  const cleanTitle = normalizeTitleText(
+    splitYouTubeSegments(track.title)[0] || track.title,
+  );
+  const primaryArtist = track.artist.replace(/\s*-\s*topic$/i, '').split(',')[0]?.trim() || '';
+  const query = `${cleanTitle || track.title} ${primaryArtist}`.trim();
+  if (!query) return null;
+
+  try {
+    const candidates = await searchSaavn(query, {
+      preferredQuality: '320k',
+      apiOverride: settings.saavnApiOverride,
+      limit: 10,
+    });
+
+    const sourceVariants = detectVariantTags(track.title);
+    const matching = candidates
+      .filter((candidate) => {
+        if (!candidate.streamUrl) return false;
+        if (sourceVariants.length > 0) {
+          const candVariants = new Set(detectVariantTags(candidate.title));
+          if (!sourceVariants.every((tag) => candVariants.has(tag))) return false;
+        }
+        if (!titlesMatch(candidate.title, track.title)) return false;
+        if (!artistsOverlap(candidate.artist, track.artist, track.title)) return false;
+        if (track.durationSec > 0 && candidate.durationSec > 0) {
+          if (Math.abs(track.durationSec - candidate.durationSec) > 25) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (!track.durationSec) return 0;
+        const da = a.durationSec ? Math.abs(a.durationSec - track.durationSec) : 9999;
+        const db = b.durationSec ? Math.abs(b.durationSec - track.durationSec) : 9999;
+        return da - db;
+      });
+
+    const picked = matching[0];
+    if (!picked) return null;
+
+    recordYouTubeDiagEvent(
+      `Auto-recovered via JioSaavn: "${track.title}" -> "${picked.title}" (${picked.artist})`,
+    );
+    return {
+      ...picked,
+      artworkUrl: picked.artworkUrl || track.artworkUrl,
+      originalArtworkUrl: picked.originalArtworkUrl || track.originalArtworkUrl,
+      sourceDetail: 'Auto-recovered via JioSaavn',
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

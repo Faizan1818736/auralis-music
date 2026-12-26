@@ -23,17 +23,23 @@ function ToastBanner() {
   const { toastPayload, clearToast } = useLibrary();
   if (!toastPayload) return null;
   const hasAction = Boolean(toastPayload.actionLabel && toastPayload.onAction);
+  const isError = toastPayload.variant === 'error';
   return (
     <div
       className="fixed inset-x-0 z-[150] flex justify-center px-4 pointer-events-none"
       style={{ top: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 0.75rem)' }}
     >
       <div
-        className={`ios-glass-strong rounded-full px-4 py-2 text-[13px] font-semibold text-white shadow-2xl animate-fade-in flex items-center gap-3 ${
-          hasAction ? 'pointer-events-auto pr-2' : ''
-        }`}
+        role={isError ? 'alert' : 'status'}
+        className={`w-auto max-w-[calc(100vw-32px)] rounded-2xl px-3.5 py-2.5 text-xs font-semibold leading-snug text-white shadow-2xl animate-fade-in flex items-center gap-2.5 border ${
+          isError
+            ? 'bg-[#2a0f14]/95 border-red-500/40 backdrop-blur-xl'
+            : 'ios-glass-strong border-white/15'
+        } ${hasAction ? 'pointer-events-auto pr-2.5' : ''}`}
       >
-        <span className="truncate">{toastPayload.message}</span>
+        <span className={`min-w-0 flex-1 break-words ${isError ? 'text-red-100' : 'text-white'}`}>
+          {toastPayload.message}
+        </span>
         {hasAction && (
           <button
             type="button"
@@ -42,7 +48,11 @@ function ToastBanner() {
               clearToast();
               fn?.();
             }}
-            className="shrink-0 rounded-full bg-[var(--accent-primary)] px-3 py-1 text-[12px] font-extrabold text-[#06090f] active:scale-95 transition-transform"
+            className={`shrink-0 rounded-xl px-3 py-1.5 text-[11.5px] font-extrabold active:scale-95 transition-transform ${
+              isError
+                ? 'bg-red-500 text-white hover:bg-red-400'
+                : 'bg-[var(--accent-primary)] text-[#06090f]'
+            }`}
           >
             {toastPayload.actionLabel}
           </button>

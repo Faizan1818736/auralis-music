@@ -42,8 +42,13 @@ const GOOGLEAPIS_VISITOR_ID_URL = 'https://youtubei.googleapis.com/youtubei/v1/v
 const GOOGLEAPIS_PLAYER_URL = 'https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false';
 
 const VISIONOS_VISITOR_TTL_MS = 12 * 60 * 60 * 1000;
-const DEGRADED_CLIENT_TTL_MS = 30 * 60 * 1000;
+const DEGRADED_CLIENT_TTL_MS = 5 * 60 * 1000;
+const STREAM_CACHE_MAX_AGE_MS = 3 * 60 * 60 * 1000;
+const STREAM_EXPIRY_BUFFER_MS = 10 * 60 * 1000;
+const IN_FLIGHT_STALE_MS = 12 * 1000;
+const CLIENT_REQUEST_TIMEOUT_MS = 8000;
 const DEEP_PROBE_RANGE = 'bytes=1572864-1573887';
+const MAX_DIAG_EVENTS = 15;
 
 type StreamClientId = 'VISIONOS' | 'IOS' | 'WEB_REMIX';
 
@@ -82,13 +87,50 @@ const WEB_CLIENTS = [
   },
 ] as const;
 
-// In-memory session caches (paired visitorData/poToken reset on 403 or Reset YouTube Session)
+// In-memory session caches (cleared by resetYouTubeSessionState on failure, wake, or network switch)
 let cachedVisitorData = '';
 let cachedVisionOsVisitor: { value: string; fetchedAt: number } | null = null;
 let cachedIosVisitor: { value: string; fetchedAt: number } | null = null;
 let workingStreamClient: StreamClientId | null = null;
 const degradedClients = new Map<string, number>();
 let sessionDeepProbePassed = false;
+const resolvedStreamCache = new Map<string, { stream: ResolvedYouTubeStream; cachedAt: number }>();
+const inFlightResolves = new Map<
+  string,
+  { promise: Promise<ResolvedYouTubeStream | null>; startedAt: number }
+>();
+const youtubeDiagLog: { ts: number; message: string }[] = [];
+
+export function recordYouTubeDiagEvent(message: string): void {
+  const clean = message.trim();
+  if (!clean) return;
+  youtubeDiagLog.unshift({ ts: Date.now(), message: clean });
+  if (youtubeDiagLog.length > MAX_DIAG_EVENTS) {
+    youtubeDiagLog.length = MAX_DIAG_EVENTS;
+  }
+}
+
+export function getYouTubeDiagLog(): { ts: number; message: string }[] {
+  return [...youtubeDiagLog];
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`));
+    }, ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
 
 export interface ResolvedYouTubeStream {
   url: string;
@@ -174,7 +216,7 @@ export function extractStreamExpireMs(streamUrl?: string): number | undefined {
 export function isStreamUrlExpired(
   streamUrl?: string,
   explicitExpireMs?: number,
-  bufferMs = 30_000,
+  bufferMs = STREAM_EXPIRY_BUFFER_MS,
 ): boolean {
   if (!streamUrl) return true;
   const expiresAt = explicitExpireMs || extractStreamExpireMs(streamUrl);
@@ -443,30 +485,34 @@ async function ensureVisitorData(forceRefresh = false): Promise<string> {
   if (cachedVisitorData && !forceRefresh) return cachedVisitorData;
 
   try {
-    const res = await CapacitorHttp.post({
-      url: VISITOR_ID_URL,
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': WEB_USER_AGENT,
-        'Accept-Language': 'en-IN,en;q=0.9',
-        Origin: 'https://music.youtube.com',
-        Referer: 'https://music.youtube.com/',
-        'X-YouTube-Client-Name': '67',
-        'X-YouTube-Client-Version': '1.20250210.01.00',
-      },
-      data: {
-        context: {
-          client: {
-            clientName: 'WEB_REMIX',
-            clientVersion: '1.20250210.01.00',
-            hl: 'en',
-            gl: 'IN',
+    const res = await withTimeout(
+      CapacitorHttp.post({
+        url: VISITOR_ID_URL,
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': WEB_USER_AGENT,
+          'Accept-Language': 'en-IN,en;q=0.9',
+          Origin: 'https://music.youtube.com',
+          Referer: 'https://music.youtube.com/',
+          'X-YouTube-Client-Name': '67',
+          'X-YouTube-Client-Version': '1.20250210.01.00',
+        },
+        data: {
+          context: {
+            client: {
+              clientName: 'WEB_REMIX',
+              clientVersion: '1.20250210.01.00',
+              hl: 'en',
+              gl: 'IN',
+            },
           },
         },
-      },
-      connectTimeout: 6000,
-      readTimeout: 6000,
-    });
+        connectTimeout: 6000,
+        readTimeout: 6000,
+      }),
+      CLIENT_REQUEST_TIMEOUT_MS,
+      'visitor_id (WEB_REMIX)',
+    );
     if (res.status >= 200 && res.status < 300) {
       const json = parseJsonSafe<{ responseContext?: { visitorData?: string } }>(res.data);
       const vd = json?.responseContext?.visitorData;
@@ -480,13 +526,17 @@ async function ensureVisitorData(forceRefresh = false): Promise<string> {
   }
 
   try {
-    const res = await CapacitorHttp.get({
-      url: 'https://www.youtube.com/sw.js_data',
-      headers: { 'User-Agent': WEB_USER_AGENT },
-      responseType: 'text',
-      connectTimeout: 6000,
-      readTimeout: 6000,
-    });
+    const res = await withTimeout(
+      CapacitorHttp.get({
+        url: 'https://www.youtube.com/sw.js_data',
+        headers: { 'User-Agent': WEB_USER_AGENT },
+        responseType: 'text',
+        connectTimeout: 6000,
+        readTimeout: 6000,
+      }),
+      CLIENT_REQUEST_TIMEOUT_MS,
+      'sw.js_data',
+    );
     if (res.status >= 200 && res.status < 300 && typeof res.data === 'string') {
       const match = res.data.match(/"(Cg[a-zA-Z0-9_%-]{20,})"/);
       if (match?.[1]) {
@@ -553,25 +603,70 @@ function stripStaleYouTubeStreamUrlsFromStorage(): void {
   }
 }
 
+function pruneStaleInFlight(targetVideoId?: string): void {
+  const now = Date.now();
+  for (const [key, entry] of inFlightResolves.entries()) {
+    const matchesVideo = targetVideoId ? key.startsWith(`${targetVideoId}::`) : false;
+    if (matchesVideo || now - entry.startedAt >= IN_FLIGHT_STALE_MS) {
+      inFlightResolves.delete(key);
+    }
+  }
+}
+
+function clearResolvedUrlCache(targetVideoId?: string, clearAllUrls = true): void {
+  if (clearAllUrls || !targetVideoId) {
+    resolvedStreamCache.clear();
+    return;
+  }
+  for (const key of resolvedStreamCache.keys()) {
+    if (key.startsWith(`${targetVideoId}::`)) {
+      resolvedStreamCache.delete(key);
+    }
+  }
+}
+
 /**
- * Purges cached YouTube visitorData, stale stream URLs, and refreshes the native cipher/session state.
- * Safe to invoke on OTA bundle changes or from Settings -> Diagnostics -> Reset YouTube Session.
+ * Fully resets in-memory YouTube resolver session state:
+ * - cached visitorData (WEB_REMIX/WEB, VISIONOS, IOS)
+ * - cached player script / STS / zemer-cipher decipher & PO token state
+ * - client cooldown / degradedClients timers & workingStreamClient
+ * - cached stream URLs (all or for a specific videoId)
+ * - stale inFlightResolves entries (> 12s) or entries matching videoId
  */
-export async function resetYouTubeSession(options: { refreshVisitor?: boolean } = {}): Promise<{
-  ok: boolean;
-  visitorDataRefreshed: boolean;
-}> {
+export async function resetYouTubeSessionState(
+  options: {
+    videoId?: string;
+    clearAllUrls?: boolean;
+    refreshVisitor?: boolean;
+    reason?: string;
+  } = {},
+): Promise<{ ok: boolean; visitorDataRefreshed: boolean }> {
+  const clearAll = options.clearAllUrls !== false;
   cachedVisitorData = '';
   cachedVisionOsVisitor = null;
   cachedIosVisitor = null;
   workingStreamClient = null;
   degradedClients.clear();
   sessionDeepProbePassed = false;
-  stripStaleYouTubeStreamUrlsFromStorage();
+  clearResolvedUrlCache(options.videoId, clearAll);
+  if (clearAll) {
+    inFlightResolves.clear();
+    stripStaleYouTubeStreamUrlsFromStorage();
+  } else {
+    pruneStaleInFlight(options.videoId);
+  }
+
+  recordYouTubeDiagEvent(
+    `Session reset${options.reason ? ` (${options.reason})` : ''}`,
+  );
 
   if (isPluginAvailable('YouTubeCipher')) {
     try {
-      await YouTubeCipher.onStreamRejected();
+      await withTimeout(
+        YouTubeCipher.onStreamRejected(),
+        4500,
+        'YouTubeCipher.onStreamRejected',
+      );
     } catch {
       // ignore
     }
@@ -593,6 +688,21 @@ export async function resetYouTubeSession(options: { refreshVisitor?: boolean } 
 }
 
 /**
+ * Purges cached YouTube visitorData, stale stream URLs, and refreshes the native cipher/session state.
+ * Safe to invoke on OTA bundle changes or from Settings -> Diagnostics -> Reset YouTube Session.
+ */
+export async function resetYouTubeSession(options: { refreshVisitor?: boolean } = {}): Promise<{
+  ok: boolean;
+  visitorDataRefreshed: boolean;
+}> {
+  return resetYouTubeSessionState({
+    clearAllUrls: true,
+    refreshVisitor: options.refreshVisitor,
+    reason: 'manual/OTA reset',
+  });
+}
+
+/**
  * Fetches/reuses a VISIONOS visitorData token from `youtubei.googleapis.com/youtubei/v1/visitor_id`
  * cached for 12 hours and discarded immediately on any HTTP 403.
  */
@@ -606,32 +716,36 @@ async function ensureVisionOsVisitorData(forceRefresh = false): Promise<string> 
   }
 
   try {
-    const res = await CapacitorHttp.post({
-      url: GOOGLEAPIS_VISITOR_ID_URL,
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': VISIONOS_USER_AGENT,
-        'Accept-Language': 'en-IN,en;q=0.9',
-        'X-YouTube-Client-Name': '101',
-        'X-YouTube-Client-Version': '1.02',
-      },
-      data: {
-        context: {
-          client: {
-            clientName: 'VISIONOS',
-            clientVersion: '1.02',
-            deviceMake: 'Apple',
-            deviceModel: 'RealityDevice14,1',
-            osName: 'visionOS',
-            osVersion: '1.3.21O771',
-            hl: 'en',
-            gl: 'IN',
+    const res = await withTimeout(
+      CapacitorHttp.post({
+        url: GOOGLEAPIS_VISITOR_ID_URL,
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': VISIONOS_USER_AGENT,
+          'Accept-Language': 'en-IN,en;q=0.9',
+          'X-YouTube-Client-Name': '101',
+          'X-YouTube-Client-Version': '1.02',
+        },
+        data: {
+          context: {
+            client: {
+              clientName: 'VISIONOS',
+              clientVersion: '1.02',
+              deviceMake: 'Apple',
+              deviceModel: 'RealityDevice14,1',
+              osName: 'visionOS',
+              osVersion: '1.3.21O771',
+              hl: 'en',
+              gl: 'IN',
+            },
           },
         },
-      },
-      connectTimeout: 7000,
-      readTimeout: 7000,
-    });
+        connectTimeout: 7000,
+        readTimeout: 7000,
+      }),
+      CLIENT_REQUEST_TIMEOUT_MS,
+      'visitor_id (VISIONOS)',
+    );
     if (res.status >= 200 && res.status < 300) {
       const json = parseJsonSafe<{ responseContext?: { visitorData?: string } }>(res.data);
       const vd = json?.responseContext?.visitorData;
@@ -656,32 +770,36 @@ async function ensureIosVisitorData(forceRefresh = false): Promise<string> {
   }
 
   try {
-    const res = await CapacitorHttp.post({
-      url: GOOGLEAPIS_VISITOR_ID_URL,
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': IOS_USER_AGENT,
-        'Accept-Language': 'en-IN,en;q=0.9',
-        'X-YouTube-Client-Name': '5',
-        'X-YouTube-Client-Version': '21.03.2',
-      },
-      data: {
-        context: {
-          client: {
-            clientName: 'IOS',
-            clientVersion: '21.03.2',
-            deviceMake: 'Apple',
-            deviceModel: 'iPhone16,2',
-            osName: 'iPhone',
-            osVersion: '18.7.2',
-            hl: 'en',
-            gl: 'IN',
+    const res = await withTimeout(
+      CapacitorHttp.post({
+        url: GOOGLEAPIS_VISITOR_ID_URL,
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': IOS_USER_AGENT,
+          'Accept-Language': 'en-IN,en;q=0.9',
+          'X-YouTube-Client-Name': '5',
+          'X-YouTube-Client-Version': '21.03.2',
+        },
+        data: {
+          context: {
+            client: {
+              clientName: 'IOS',
+              clientVersion: '21.03.2',
+              deviceMake: 'Apple',
+              deviceModel: 'iPhone16,2',
+              osName: 'iPhone',
+              osVersion: '18.7.2',
+              hl: 'en',
+              gl: 'IN',
+            },
           },
         },
-      },
-      connectTimeout: 7000,
-      readTimeout: 7000,
-    });
+        connectTimeout: 7000,
+        readTimeout: 7000,
+      }),
+      CLIENT_REQUEST_TIMEOUT_MS,
+      'visitor_id (IOS)',
+    );
     if (res.status >= 200 && res.status < 300) {
       const json = parseJsonSafe<{ responseContext?: { visitorData?: string } }>(res.data);
       const vd = json?.responseContext?.visitorData;
@@ -713,31 +831,35 @@ async function resolveViaVisionOS(
   if (visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
 
   try {
-    const res = await CapacitorHttp.post({
-      url: GOOGLEAPIS_PLAYER_URL,
-      headers,
-      data: {
-        context: {
-          client: {
-            clientName: 'VISIONOS',
-            clientVersion: '1.02',
-            deviceMake: 'Apple',
-            deviceModel: 'RealityDevice14,1',
-            osName: 'visionOS',
-            osVersion: '1.3.21O771',
-            hl: 'en',
-            gl: 'IN',
-            ...(visitorData ? { visitorData } : {}),
+    const res = await withTimeout(
+      CapacitorHttp.post({
+        url: GOOGLEAPIS_PLAYER_URL,
+        headers,
+        data: {
+          context: {
+            client: {
+              clientName: 'VISIONOS',
+              clientVersion: '1.02',
+              deviceMake: 'Apple',
+              deviceModel: 'RealityDevice14,1',
+              osName: 'visionOS',
+              osVersion: '1.3.21O771',
+              hl: 'en',
+              gl: 'IN',
+              ...(visitorData ? { visitorData } : {}),
+            },
           },
+          videoId,
+          contentCheckOk: true,
+          racyCheckOk: true,
+          cpn,
         },
-        videoId,
-        contentCheckOk: true,
-        racyCheckOk: true,
-        cpn,
-      },
-      connectTimeout: 8500,
-      readTimeout: 8500,
-    });
+        connectTimeout: 7500,
+        readTimeout: 7500,
+      }),
+      CLIENT_REQUEST_TIMEOUT_MS,
+      'VISIONOS player',
+    );
 
     if (res.status === 403 || res.status === 400) {
       cachedVisionOsVisitor = null;
@@ -766,7 +888,7 @@ async function resolveViaVisionOS(
       return { stream: null, error: 'VISIONOS: no direct audio URL returned' };
     }
     const finalUrl = appendCpn(picked.url, cpn);
-    if (isStreamUrlExpired(finalUrl)) {
+    if (isStreamUrlExpired(finalUrl, undefined, 60_000)) {
       return { stream: null, error: 'VISIONOS: stream URL expired' };
     }
     return {
@@ -808,31 +930,35 @@ async function resolveViaIOS(
   if (visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
 
   try {
-    const res = await CapacitorHttp.post({
-      url: GOOGLEAPIS_PLAYER_URL,
-      headers,
-      data: {
-        context: {
-          client: {
-            clientName: 'IOS',
-            clientVersion: '21.03.2',
-            deviceMake: 'Apple',
-            deviceModel: 'iPhone16,2',
-            osName: 'iPhone',
-            osVersion: '18.7.2',
-            hl: 'en',
-            gl: 'IN',
-            ...(visitorData ? { visitorData } : {}),
+    const res = await withTimeout(
+      CapacitorHttp.post({
+        url: GOOGLEAPIS_PLAYER_URL,
+        headers,
+        data: {
+          context: {
+            client: {
+              clientName: 'IOS',
+              clientVersion: '21.03.2',
+              deviceMake: 'Apple',
+              deviceModel: 'iPhone16,2',
+              osName: 'iPhone',
+              osVersion: '18.7.2',
+              hl: 'en',
+              gl: 'IN',
+              ...(visitorData ? { visitorData } : {}),
+            },
           },
+          videoId,
+          contentCheckOk: true,
+          racyCheckOk: true,
+          cpn,
         },
-        videoId,
-        contentCheckOk: true,
-        racyCheckOk: true,
-        cpn,
-      },
-      connectTimeout: 8500,
-      readTimeout: 8500,
-    });
+        connectTimeout: 7500,
+        readTimeout: 7500,
+      }),
+      CLIENT_REQUEST_TIMEOUT_MS,
+      'IOS player',
+    );
 
     if (res.status === 403 || res.status === 400) {
       cachedIosVisitor = null;
@@ -861,7 +987,7 @@ async function resolveViaIOS(
       return { stream: null, error: 'IOS: no direct audio URL returned' };
     }
     const finalUrl = appendCpn(picked.url, cpn);
-    if (isStreamUrlExpired(finalUrl)) {
+    if (isStreamUrlExpired(finalUrl, undefined, 60_000)) {
       return { stream: null, error: 'IOS: stream URL expired' };
     }
     return {
@@ -964,7 +1090,7 @@ async function nativeWebCipherStreams(
   const cipherAvailable = isPluginAvailable('YouTubeCipher');
 
   if (options.forceRefreshConfig && cipherAvailable) {
-    await YouTubeCipher.onStreamRejected().catch(() => {});
+    await withTimeout(YouTubeCipher.onStreamRejected(), 4500, 'onStreamRejected').catch(() => {});
   }
 
   let visitorData = await ensureVisitorData(Boolean(options.forceRefreshPoToken));
@@ -974,7 +1100,11 @@ async function nativeWebCipherStreams(
   let playerHash: string | undefined;
   if (cipherAvailable) {
     try {
-      const stsRes = await YouTubeCipher.getSignatureTimestamp();
+      const stsRes = await withTimeout(
+        YouTubeCipher.getSignatureTimestamp(),
+        CLIENT_REQUEST_TIMEOUT_MS,
+        'getSignatureTimestamp',
+      );
       if (stsRes.ok && typeof stsRes.sts === 'number') {
         sts = stsRes.sts;
       }
@@ -990,11 +1120,15 @@ async function nativeWebCipherStreams(
   let poTokenError: string | undefined;
   if (cipherAvailable && visitorData) {
     try {
-      const potRes = await YouTubeCipher.getPoToken({
-        visitorData,
-        videoId,
-        forceRefresh: Boolean(options.forceRefreshPoToken),
-      });
+      const potRes = await withTimeout(
+        YouTubeCipher.getPoToken({
+          visitorData,
+          videoId,
+          forceRefresh: Boolean(options.forceRefreshPoToken),
+        }),
+        CLIENT_REQUEST_TIMEOUT_MS,
+        'getPoToken',
+      );
       if (potRes.ok && potRes.playerRequestPoToken && potRes.streamingDataPoToken) {
         playerRequestPoToken = potRes.playerRequestPoToken;
         streamingDataPoToken = potRes.streamingDataPoToken;
@@ -1056,13 +1190,17 @@ async function nativeWebCipherStreams(
       };
       if (visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
 
-      const res = await CapacitorHttp.post({
-        url: cfg.playerUrl,
-        headers,
-        data: requestBody,
-        connectTimeout: 9000,
-        readTimeout: 9000,
-      });
+      const res = await withTimeout(
+        CapacitorHttp.post({
+          url: cfg.playerUrl,
+          headers,
+          data: requestBody,
+          connectTimeout: 7500,
+          readTimeout: 7500,
+        }),
+        CLIENT_REQUEST_TIMEOUT_MS,
+        `${cfg.name} player`,
+      );
 
       if (res.status < 200 || res.status >= 300) {
         errors.push(`${cfg.name}: HTTP ${res.status}`);
@@ -1070,7 +1208,9 @@ async function nativeWebCipherStreams(
           // Always invalidate BOTH visitorData and cached poToken together on 400/403
           cachedVisitorData = '';
           if (cipherAvailable) {
-            await YouTubeCipher.onStreamRejected().catch(() => {});
+            await withTimeout(YouTubeCipher.onStreamRejected(), 4500, 'onStreamRejected').catch(
+              () => {},
+            );
           }
         }
         continue;
@@ -1106,11 +1246,15 @@ async function nativeWebCipherStreams(
       let resolvedHash = playerHash;
 
       if (cipherAvailable) {
-        const deob = await YouTubeCipher.deobfuscateStream({
-          url: picked.url,
-          signatureCipher: picked.signatureCipher,
-          videoId,
-        });
+        const deob = await withTimeout(
+          YouTubeCipher.deobfuscateStream({
+            url: picked.url,
+            signatureCipher: picked.signatureCipher,
+            videoId,
+          }),
+          CLIENT_REQUEST_TIMEOUT_MS,
+          'deobfuscateStream',
+        );
         if (!deob.ok || !deob.url) {
           errors.push(`${cfg.name}: cipher failed (${deob.error || 'empty URL'})`);
           continue;
@@ -1125,7 +1269,7 @@ async function nativeWebCipherStreams(
         continue;
       }
 
-      if (isStreamUrlExpired(finalUrl)) {
+      if (isStreamUrlExpired(finalUrl, undefined, 60_000)) {
         errors.push(`${cfg.name}: resolved stream URL already expired`);
         continue;
       }
@@ -1193,19 +1337,23 @@ async function nativePipedStreamsFallback(
 
   for (const base of instances) {
     try {
-      const res = await CapacitorHttp.get({
-        url: `${base}/streams/${encodeURIComponent(videoId)}`,
-        headers: { 'User-Agent': WEB_USER_AGENT, Accept: 'application/json' },
-        connectTimeout: 5500,
-        readTimeout: 5500,
-      });
+      const res = await withTimeout(
+        CapacitorHttp.get({
+          url: `${base}/streams/${encodeURIComponent(videoId)}`,
+          headers: { 'User-Agent': WEB_USER_AGENT, Accept: 'application/json' },
+          connectTimeout: 5500,
+          readTimeout: 5500,
+        }),
+        6500,
+        `Piped (${base})`,
+      );
       if (res.status < 200 || res.status >= 300) continue;
       const data = parseJsonSafe<{ audioStreams?: AudioFormat[] }>(res.data);
       const picked = pickBestAudioFormat(
         (data?.audioStreams || []).filter((f) => Boolean(f.url)),
         preferContainer,
       );
-      if (picked?.url && !isStreamUrlExpired(picked.url)) {
+      if (picked?.url && !isStreamUrlExpired(picked.url, undefined, 60_000)) {
         const host = (() => {
           try {
             return new URL(base).hostname;
@@ -1611,51 +1759,130 @@ export async function resolveYouTubeStream(
     forceRefreshPoToken?: boolean;
     forceRefreshConfig?: boolean;
     preferContainer?: YouTubeContainerPreference;
+    bypassCache?: boolean;
   } = {},
 ): Promise<ResolvedYouTubeStream | null> {
   if (!videoId) return null;
 
   const prefer = options.preferContainer || 'auto';
+  const cacheKey = `${videoId}::${prefer}`;
+  const forceFresh =
+    Boolean(options.bypassCache) ||
+    Boolean(options.forceRefreshPoToken) ||
+    Boolean(options.forceRefreshConfig) ||
+    Boolean(options.skipResolvers?.length);
 
-  // 1) Native Android: multi-client cascade VISIONOS -> IOS -> WEB_REMIX (+ WEB)
-  if (Capacitor.isNativePlatform()) {
-    const { stream } = await resolveMultiClientNativeStream(videoId, {
-      ...options,
-      preferContainer: prefer,
+  // Evict any stuck in-flight promises older than 12s
+  pruneStaleInFlight();
+
+  // Reuse cached stream if fresh (< 3h old and > 10 min left before expire=)
+  if (!forceFresh) {
+    const cached = resolvedStreamCache.get(cacheKey);
+    if (cached) {
+      const ageMs = Date.now() - cached.cachedAt;
+      if (
+        cached.stream?.url &&
+        ageMs < STREAM_CACHE_MAX_AGE_MS &&
+        !isStreamUrlExpired(cached.stream.url, cached.stream.expiresAt, STREAM_EXPIRY_BUFFER_MS)
+      ) {
+        return cached.stream;
+      }
+      resolvedStreamCache.delete(cacheKey);
+    }
+
+    const existing = inFlightResolves.get(cacheKey);
+    if (existing && Date.now() - existing.startedAt < IN_FLIGHT_STALE_MS) {
+      return existing.promise;
+    }
+  }
+
+  const runResolve = async (): Promise<ResolvedYouTubeStream | null> => {
+    // 1) Native Android: multi-client cascade VISIONOS -> IOS -> WEB_REMIX (+ WEB)
+    if (Capacitor.isNativePlatform()) {
+      const firstAttempt = await resolveMultiClientNativeStream(videoId, {
+        ...options,
+        preferContainer: prefer,
+      });
+      if (firstAttempt.stream?.url) return firstAttempt.stream;
+
+      // All clients failed — automatically reset stale in-memory session state and run 1 clean retry
+      recordYouTubeDiagEvent(
+        `All YT clients failed for ${videoId} (${firstAttempt.errors.slice(0, 2).join('; ') || 'empty'}) — resetting session & retrying once`,
+      );
+      await resetYouTubeSessionState({
+        videoId,
+        clearAllUrls: false,
+        refreshVisitor: true,
+        reason: 'all clients failed',
+      });
+
+      const retryAttempt = await resolveMultiClientNativeStream(videoId, {
+        customInstances: options.customInstances,
+        preferContainer: prefer,
+        forceRefreshPoToken: true,
+        forceRefreshConfig: true,
+        skipResolvers: [],
+      });
+      if (retryAttempt.stream?.url) {
+        recordYouTubeDiagEvent(`Recovered ${videoId} on fresh-session retry (${retryAttempt.stream.resolver})`);
+        return retryAttempt.stream;
+      }
+
+      // Never fall back to Piped for mp4 downloads (they always 403 at 1 MiB)
+      if (prefer === 'mp4') return null;
+      return nativePipedStreamsFallback(videoId, options.customInstances, prefer);
+    }
+
+    // 2) Web preview: /api/yt proxy (untouched)
+    const instances = parsePipedInstances(options.customInstances);
+    try {
+      const customBase = instances[0] || '';
+      const data = (await fetchJsonTimeout(
+        `/api/yt?action=streams&id=${encodeURIComponent(videoId)}${
+          customBase ? `&base=${encodeURIComponent(customBase)}` : ''
+        }`,
+        9000,
+      )) as { audioStreams?: AudioFormat[]; userAgent?: string; provider?: string };
+      const picked = pickBestAudioFormat(
+        (data.audioStreams || []).filter((f) => Boolean(f.url)),
+        prefer,
+      );
+      if (!picked?.url) return null;
+      return {
+        url: picked.url,
+        userAgent: data.userAgent || WEB_USER_AGENT,
+        bitrateLabel: picked.bitrateLabel,
+        mimeType: picked.mimeType,
+        itag: picked.itag,
+        resolver: data.provider || 'Web Proxy · InnerTube',
+        expiresAt: extractStreamExpireMs(picked.url),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const promise = runResolve()
+    .then((result) => {
+      // NEVER cache failed, empty, or already-expiring stream resolutions
+      if (result?.url && !isStreamUrlExpired(result.url, result.expiresAt, 60_000)) {
+        resolvedStreamCache.set(cacheKey, { stream: result, cachedAt: Date.now() });
+      } else {
+        resolvedStreamCache.delete(cacheKey);
+      }
+      return result;
+    })
+    .finally(() => {
+      const cur = inFlightResolves.get(cacheKey);
+      if (cur?.promise === promise) {
+        inFlightResolves.delete(cacheKey);
+      }
     });
-    if (stream) return stream;
-    // Never fall back to Piped for mp4 downloads (they always 403 at 1 MiB)
-    if (prefer === 'mp4') return null;
-    return nativePipedStreamsFallback(videoId, options.customInstances, prefer);
-  }
 
-  // 2) Web preview: /api/yt proxy (untouched)
-  const instances = parsePipedInstances(options.customInstances);
-  try {
-    const customBase = instances[0] || '';
-    const data = (await fetchJsonTimeout(
-      `/api/yt?action=streams&id=${encodeURIComponent(videoId)}${
-        customBase ? `&base=${encodeURIComponent(customBase)}` : ''
-      }`,
-      9000,
-    )) as { audioStreams?: AudioFormat[]; userAgent?: string; provider?: string };
-    const picked = pickBestAudioFormat(
-      (data.audioStreams || []).filter((f) => Boolean(f.url)),
-      prefer,
-    );
-    if (!picked?.url) return null;
-    return {
-      url: picked.url,
-      userAgent: data.userAgent || WEB_USER_AGENT,
-      bitrateLabel: picked.bitrateLabel,
-      mimeType: picked.mimeType,
-      itag: picked.itag,
-      resolver: data.provider || 'Web Proxy · InnerTube',
-      expiresAt: extractStreamExpireMs(picked.url),
-    };
-  } catch {
-    return null;
+  if (!forceFresh) {
+    inFlightResolves.set(cacheKey, { promise, startedAt: Date.now() });
   }
+  return promise;
 }
 
 export interface YouTubeDiagnosticResult {
@@ -1692,17 +1919,21 @@ async function probeRange(
 ): Promise<{ status?: number; label: string }> {
   if (Capacitor.isNativePlatform()) {
     try {
-      const probe = await CapacitorHttp.get({
-        url,
-        headers: {
-          'User-Agent': userAgent,
-          ...(extraHeaders || {}),
-          Range: rangeHeader,
-        },
-        responseType: 'text',
-        connectTimeout: 8000,
-        readTimeout: 8000,
-      });
+      const probe = await withTimeout(
+        CapacitorHttp.get({
+          url,
+          headers: {
+            'User-Agent': userAgent,
+            ...(extraHeaders || {}),
+            Range: rangeHeader,
+          },
+          responseType: 'text',
+          connectTimeout: 7000,
+          readTimeout: 7000,
+        }),
+        7500,
+        `Range probe (${rangeHeader})`,
+      );
       const ct =
         probe.headers?.['content-type'] || probe.headers?.['Content-Type'] || fallbackMime;
       return {
