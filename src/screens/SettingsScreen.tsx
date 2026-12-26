@@ -105,6 +105,7 @@ import {
   GEMINI_MODEL_PRESETS,
   getGeminiApiKey,
   getGeminiModel,
+  listGeminiModels,
   setGeminiApiKey,
   setGeminiModel,
   testGeminiConnection,
@@ -302,6 +303,9 @@ export function SettingsScreen() {
   const [geminiModel, setGeminiModelInput] = useState(() => getGeminiModel());
   const [testingGemini, setTestingGemini] = useState(false);
   const [geminiTestRes, setGeminiTestRes] = useState<GeminiTestResult | null>(null);
+  const [loadingGeminiModels, setLoadingGeminiModels] = useState(false);
+  const [liveGeminiModels, setLiveGeminiModels] = useState<string[]>([]);
+  const [geminiModelsError, setGeminiModelsError] = useState<string | null>(null);
 
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -498,6 +502,23 @@ export function SettingsScreen() {
       setGeminiTestRes(res);
     } finally {
       setTestingGemini(false);
+    }
+  };
+
+  const handleRefreshGeminiModels = async () => {
+    setLoadingGeminiModels(true);
+    setGeminiModelsError(null);
+    try {
+      const res = await listGeminiModels(geminiKey);
+      if (res.ok) {
+        setLiveGeminiModels(res.models);
+        showToast(`Loaded ${res.models.length} available Gemini models`);
+      } else {
+        setLiveGeminiModels([]);
+        setGeminiModelsError(res.error || 'Failed to fetch model list');
+      }
+    } finally {
+      setLoadingGeminiModels(false);
     }
   };
 
@@ -1350,7 +1371,8 @@ export function SettingsScreen() {
               value={geminiKey}
               onChange={(e) => handleSaveGeminiKey(e.target.value)}
               placeholder="Paste Gemini API key (Google AI Studio)"
-              autoComplete="off"
+              autoComplete="new-password"
+              spellCheck={false}
               className="w-full rounded-2xl bg-white/[0.06] border border-white/12 pl-3.5 pr-12 py-2.5 text-[13px] text-white placeholder:text-white/40 focus:outline-none focus:border-[var(--accent-primary)]"
             />
             <button
@@ -1364,7 +1386,22 @@ export function SettingsScreen() {
           </div>
 
           <div className="space-y-2">
-            <p className="text-[12px] font-semibold text-white/80">Model</p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[12px] font-semibold text-white/80">Model</p>
+              <button
+                type="button"
+                disabled={loadingGeminiModels || !geminiKey.trim()}
+                onClick={handleRefreshGeminiModels}
+                className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold ios-glass-tile text-white/90 disabled:opacity-45"
+              >
+                {loadingGeminiModels ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3 h-3" />
+                )}
+                {loadingGeminiModels ? 'Refreshing…' : 'Refresh Models'}
+              </button>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               {GEMINI_MODEL_PRESETS.map((preset) => {
                 const active = geminiModel === preset.id;
@@ -1387,6 +1424,37 @@ export function SettingsScreen() {
                 );
               })}
             </div>
+            {geminiModelsError && (
+              <p className="text-[11px] text-rose-300 bg-rose-500/12 border border-rose-400/25 rounded-xl px-3 py-2">
+                {geminiModelsError}
+              </p>
+            )}
+            {liveGeminiModels.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[10.5px] text-white/65">
+                  Live models available on your key ({liveGeminiModels.length}):
+                </p>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto no-scrollbar">
+                  {liveGeminiModels.map((modelId) => {
+                    const active = geminiModel === modelId;
+                    return (
+                      <button
+                        key={modelId}
+                        type="button"
+                        onClick={() => handleSaveGeminiModel(modelId)}
+                        className={`rounded-full px-2.5 py-1 text-[10.5px] font-mono font-semibold border transition-colors ${
+                          active
+                            ? 'bg-accent border-transparent'
+                            : 'bg-white/[0.06] border-white/12 text-white/85 hover:bg-white/12'
+                        }`}
+                      >
+                        {modelId}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <input
               type="text"
               value={geminiModel}

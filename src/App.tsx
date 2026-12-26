@@ -61,8 +61,15 @@ function AuralisShell() {
     closeSleepTimer,
     isAccountModalOpen,
     closeAccountModal,
+    pendingPlaylistId,
     showToast,
   } = useLibrary();
+
+  useEffect(() => {
+    if (pendingPlaylistId) {
+      setActiveTab('library');
+    }
+  }, [pendingPlaylistId]);
 
   // Immediate OTA boot handshake (marks bundle ready immediately + purges stale YT session on bundle switch)
   useEffect(() => {

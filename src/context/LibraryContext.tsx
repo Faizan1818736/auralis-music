@@ -100,6 +100,10 @@ interface LibraryContextValue {
   pendingSearchQuery: string | null;
   triggerSearchQuery: (query: string) => void;
   clearPendingSearchQuery: () => void;
+  // Quick playlist jump to Library
+  pendingPlaylistId: string | null;
+  triggerOpenPlaylist: (playlistId: string) => void;
+  clearPendingPlaylistId: () => void;
   // Offline downloads
   downloads: StoredDownload[];
   downloadingIds: Set<string>;
@@ -181,6 +185,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [localTracks, setLocalTracks] = useState<StoredLocalTrack[]>([]);
   const [statsRevision, setStatsRevision] = useState(0);
   const [pendingSearchQuery, setPendingSearchQuery] = useState<string | null>(null);
+  const [pendingPlaylistId, setPendingPlaylistId] = useState<string | null>(null);
 
   const [toastPayload, setToastPayload] = useState<ToastPayload | null>(null);
   const [actionSheetTrack, setActionSheetTrack] = useState<Track | null>(null);
@@ -316,6 +321,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const notifyStatsChanged = useCallback(() => setStatsRevision((n) => n + 1), []);
   const triggerSearchQuery = useCallback((query: string) => setPendingSearchQuery(query), []);
   const clearPendingSearchQuery = useCallback(() => setPendingSearchQuery(null), []);
+  const triggerOpenPlaylist = useCallback((playlistId: string) => setPendingPlaylistId(playlistId), []);
+  const clearPendingPlaylistId = useCallback(() => setPendingPlaylistId(null), []);
 
   const likedIds = useMemo(() => new Set(likedSongs.map((t) => t.id)), [likedSongs]);
   const pinnedIds = useMemo(() => new Set(pinnedTracks.map((t) => t.id)), [pinnedTracks]);
@@ -728,6 +735,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       pendingSearchQuery,
       triggerSearchQuery,
       clearPendingSearchQuery,
+      pendingPlaylistId,
+      triggerOpenPlaylist,
+      clearPendingPlaylistId,
       downloads,
       downloadingIds,
       isDownloaded,
@@ -787,6 +797,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       pendingSearchQuery,
       triggerSearchQuery,
       clearPendingSearchQuery,
+      pendingPlaylistId,
+      triggerOpenPlaylist,
+      clearPendingPlaylistId,
       downloads,
       downloadingIds,
       isDownloaded,

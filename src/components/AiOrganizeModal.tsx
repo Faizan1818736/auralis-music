@@ -47,7 +47,7 @@ export function AiOrganizeModal({ isOpen, onClose, onGoToSettings }: AiOrganizeM
     setErrorMsg(null);
     setDrafts([]);
     try {
-      const result = await organizeTracksWithAi(pool);
+      const result = await organizeTracksWithAi(pool, () => showToast('Switched to fast model'));
       if (result.length === 0) throw new Error('No mood playlists returned.');
       setDrafts(result);
       setSelected(new Set(result.map((_, i) => i)));

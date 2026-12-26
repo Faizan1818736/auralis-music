@@ -63,6 +63,8 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
     statsRevision,
     settings,
     triggerSearchQuery,
+    pendingPlaylistId,
+    clearPendingPlaylistId,
     openActionSheet,
   } = useLibrary();
   const { playTrack, currentTrack, isPlaying } = usePlayer();
@@ -76,6 +78,13 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [aiOrganizeOpen, setAiOrganizeOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!pendingPlaylistId) return;
+    setTab('collections');
+    setView({ type: 'playlist', id: pendingPlaylistId });
+    clearPendingPlaylistId();
+  }, [pendingPlaylistId, clearPendingPlaylistId]);
 
   // Priority 100 — Create / Rename modals
   useBackHandler(showCreateModal, 100, () => {
