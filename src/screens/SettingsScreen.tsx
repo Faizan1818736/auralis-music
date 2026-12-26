@@ -121,8 +121,8 @@ const SOURCE_MODE_OPTIONS: { id: SourceMode; label: string; desc: string }[] = [
 
 const ALGO_MODE_OPTIONS: { id: AlgoMode; label: string; desc: string }[] = [
   { id: 'youtube', label: 'YT Radio', desc: 'RDAMVM autoplay' },
-  { id: 'spotify', label: 'Spotify-Style', desc: 'ReccoBeats vibe' },
-  { id: 'hybrid', label: 'Hybrid', desc: '50/50 blended' },
+  { id: 'spotify', label: 'Spotify-Style', desc: 'Taste & reco' },
+  { id: 'hybrid', label: 'Hybrid', desc: '65/35 blended' },
 ];
 
 const GLASS_OPTIONS: { id: GlassMode; label: string; desc: string }[] = [
@@ -1068,8 +1068,8 @@ export function SettingsScreen() {
                       opt.id === 'youtube'
                         ? 'Autoplay: YouTube Radio'
                         : opt.id === 'spotify'
-                          ? 'Autoplay: Spotify-Style (ReccoBeats)'
-                          : 'Autoplay: Hybrid (YT + Spotify)',
+                          ? 'Autoplay: Spotify-Style Taste Engine'
+                          : 'Autoplay: Hybrid (YT + Taste)',
                     );
                   }}
                   className={`rounded-2xl py-2.5 px-2 min-h-[54px] text-center transition-colors transition-transform active:scale-95 border ${
@@ -1092,10 +1092,10 @@ export function SettingsScreen() {
           </div>
           <p className="text-[11.5px] text-white/65 leading-snug">
             {algoMode === 'hybrid'
-              ? 'Blends YouTube RDAMVM and ReccoBeats vibe matches 50/50 with Not Interested filtering.'
+              ? 'Blends YouTube RDAMVM (65%) with language-safe taste discovery (35%) using history seeds and strict foreign-track guards.'
               : algoMode === 'spotify'
-                ? 'Uses keyless ReccoBeats audio-feature recommendations with negative seeds and artist spacing.'
-                : 'Uses YouTube RDAMVM radio directly with Not Interested filtering and penalized-artist avoidance.'}
+                ? 'Uses JioSaavn native reco, multi-seed YouTube history, and ISRC/script-guarded ReccoBeats vibe reranking.'
+                : 'Uses YouTube RDAMVM radio directly with language safety, Not Interested filtering, and artist spacing.'}
           </p>
         </div>
 

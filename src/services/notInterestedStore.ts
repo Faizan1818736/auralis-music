@@ -221,17 +221,85 @@ export function clearNotInterested(): void {
   persistAndEmit();
 }
 
+const EARLY_SKIP_STORAGE_KEY = 'auralis_early_skips_v1';
+
+interface EarlySkipMap {
+  [normalizedKey: string]: number;
+}
+
+function readEarlySkips(): EarlySkipMap {
+  try {
+    const raw = localStorage.getItem(EARLY_SKIP_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as EarlySkipMap;
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+let earlySkips: EarlySkipMap = readEarlySkips();
+
+function persistEarlySkips(): void {
+  try {
+    localStorage.setItem(EARLY_SKIP_STORAGE_KEY, JSON.stringify(earlySkips));
+  } catch {
+    // ignore
+  }
+}
+
+export function recordEarlySkip(
+  track: Pick<Track, 'title' | 'artist'> | null | undefined,
+): number {
+  if (!track) return 0;
+  const key = getTrackNormalizedKey(track);
+  if (!key || key === '::') return 0;
+  const nextCount = (earlySkips[key] || 0) + 1;
+  earlySkips = { ...earlySkips, [key]: nextCount };
+  persistEarlySkips();
+  return nextCount;
+}
+
+export function clearEarlySkip(
+  track: Pick<Track, 'title' | 'artist'> | null | undefined,
+): void {
+  if (!track) return;
+  const key = getTrackNormalizedKey(track);
+  if (!key || !earlySkips[key]) return;
+  const next = { ...earlySkips };
+  delete next[key];
+  earlySkips = next;
+  persistEarlySkips();
+}
+
+export function isTrackEarlySkippedTwice(
+  track: Pick<Track, 'title' | 'artist'> | null | undefined,
+): boolean {
+  if (!track) return false;
+  const key = getTrackNormalizedKey(track);
+  if (!key || key === '::') return false;
+  return (earlySkips[key] || 0) >= 2;
+}
+
 /**
- * Removes all dismissed tracks and smoothly downranks artists with dismissal penalties > 0
+ * Removes all dismissed tracks and tracks skipped within 15s twice in a row,
+ * and smoothly downranks artists with dismissal penalties > 0
  * (preserving relative order within the same penalty tier).
  */
 export function filterAndRankTracks(tracks: Track[]): Track[] {
   if (tracks.length === 0) return tracks;
   const hasDismissed = state.dismissedTracks.length > 0;
+  const hasEarlySkips = Object.keys(earlySkips).length > 0;
   const hasPenalties = Object.keys(state.artistPenalties).length > 0;
-  if (!hasDismissed && !hasPenalties) return tracks;
+  if (!hasDismissed && !hasEarlySkips && !hasPenalties) return tracks;
 
-  const kept = hasDismissed ? tracks.filter((t) => !isTrackDismissed(t)) : [...tracks];
+  const kept = tracks.filter((t) => {
+    if (hasDismissed && isTrackDismissed(t)) return false;
+    if (hasEarlySkips && isTrackEarlySkippedTwice(t)) return false;
+    return true;
+  });
   if (!hasPenalties || kept.length <= 1) return kept;
 
   return kept

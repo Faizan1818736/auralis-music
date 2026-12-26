@@ -9,7 +9,9 @@ import {
   isTrackDismissed,
 } from './notInterestedStore';
 import {
+  applyLanguageSafetyGate,
   buildRecommendations,
+  detectTrackContext,
   enforceArtistSpacing,
   getAlgoMode,
 } from './recommendationEngine';
@@ -620,15 +622,26 @@ export async function buildMadeForYouMix(
       : Promise.resolve([] as Track[]),
   ]);
 
-  const recs: Track[] = [...filterAndRankTracks(engineRecs)];
+  const listenContext = detectTrackContext(topTracks[0] || null, topTracks);
+  const recs: Track[] = [
+    ...applyLanguageSafetyGate(filterAndRankTracks(engineRecs), listenContext, topTracks),
+  ];
   for (const res of settled) {
     if (res.status === 'fulfilled') {
-      recs.push(...filterAndRankTracks(res.value));
+      recs.push(
+        ...applyLanguageSafetyGate(filterAndRankTracks(res.value), listenContext, topTracks),
+      );
     }
   }
 
   if (recs.length === 0 && options.fallbackTracks?.length) {
-    recs.push(...filterAndRankTracks(options.fallbackTracks));
+    recs.push(
+      ...applyLanguageSafetyGate(
+        filterAndRankTracks(options.fallbackTracks),
+        listenContext,
+        topTracks,
+      ),
+    );
   }
 
   const blendedRaw: Track[] = [];
@@ -640,8 +653,14 @@ export async function buildMadeForYouMix(
     if (ri < recs.length) blendedRaw.push(recs[ri++]);
   }
 
+  const safeBlended = applyLanguageSafetyGate(
+    filterAndRankTracks(dedupeTracks(blendedRaw)),
+    listenContext,
+    topTracks,
+  );
+
   const mix: MadeForYouMix = {
-    tracks: enforceArtistSpacing(filterAndRankTracks(dedupeTracks(blendedRaw))).slice(0, 20),
+    tracks: enforceArtistSpacing(safeBlended).slice(0, 20),
     updatedAt: Date.now(),
     seedArtists: queries,
   };

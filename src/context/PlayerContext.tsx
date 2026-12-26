@@ -31,9 +31,11 @@ import {
 import { addListenSeconds, recordValidPlay } from '../services/statsStore';
 import { isStreamUrlExpired } from '../services/youtubeApi';
 import {
+  clearEarlySkip,
   dismissTrack,
   filterAndRankTracks,
   isTrackDismissed,
+  recordEarlySkip,
   undoDismissTrack,
 } from '../services/notInterestedStore';
 import { dedupeTracks, filterOutExistingTracks } from '../utils/dedupe';
@@ -169,12 +171,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     accumulatedSec: number;
     flushedExtraSec: number;
     recordedPlay: boolean;
+    clearedEarlySkip: boolean;
   }>({
     trackId: '',
     lastTime: 0,
     accumulatedSec: 0,
     flushedExtraSec: 0,
     recordedPlay: false,
+    clearedEarlySkip: false,
   });
   const playRequestIdRef = useRef(0);
   const fetchingRelatedForRef = useRef('');
@@ -447,7 +451,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         tracker.accumulatedSec = 0;
         tracker.flushedExtraSec = 0;
         tracker.recordedPlay = false;
+        tracker.clearedEarlySkip = false;
         return;
+      }
+
+      if (!tracker.clearedEarlySkip && t > 15) {
+        tracker.clearedEarlySkip = true;
+        clearEarlySkip(active);
       }
 
       const delta = t - tracker.lastTime;
@@ -674,6 +684,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           accumulatedSec: 0,
           flushedExtraSec: 0,
           recordedPlay: false,
+          clearedEarlySkip: false,
         };
       }
 
@@ -916,6 +927,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const rep = repeatModeRef.current;
     if (q.length === 0) return;
 
+    const elapsed = getActiveTime();
+    if (idx >= 0 && q[idx] && elapsed > 0.5 && elapsed <= 15) {
+      recordEarlySkip(q[idx]);
+    }
+
     // Because upcoming tracks after currentIndex are already Fisher-Yates shuffled when Shuffle is ON,
     // advancing to idx + 1 always plays the exact next track shown at the top of UP NEXT.
     if (idx + 1 < q.length) {
@@ -952,7 +968,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       }
       setIsPlaying(false);
     }
-  }, [playIndex]);
+  }, [getActiveTime, playIndex]);
 
   const handleTrackEnded = useCallback(() => {
     // End of Current Track Sleep Timer pauses cleanly right when the active song finishes
@@ -1334,6 +1350,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             accumulatedSec: 0,
             flushedExtraSec: 0,
             recordedPlay: false,
+            clearedEarlySkip: false,
           };
 
           if (typeof payload.position === 'number' && Number.isFinite(payload.position)) {

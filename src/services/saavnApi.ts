@@ -424,6 +424,48 @@ export async function fetchSaavnSongDetails(
   return rawSong ? normalizeSaavnSong(rawSong, preferred) : null;
 }
 
+/**
+ * Fetches JioSaavn's native language-aware song station / recommendations (`reco.getreco`).
+ * Falls back to wrapper `/api/songs/:id/suggestions` when a custom wrapper override is active.
+ */
+export async function fetchSaavnReco(
+  songId: string,
+  options: { preferredQuality?: AudioQuality; apiOverride?: string; limit?: number } = {},
+): Promise<Track[]> {
+  const cleanId = songId.replace(/^saavn_/, '').trim();
+  if (!cleanId) return [];
+  const preferred = options.preferredQuality || '320k';
+  const limit = options.limit ?? 20;
+  const base = resolveSaavnEndpointBase(options.apiOverride);
+
+  const url = isWrapperOverride(base)
+    ? `${base.replace(/\/api$/i, '')}/api/songs/${encodeURIComponent(cleanId)}/suggestions?limit=${limit}`
+    : `${base}?__call=reco.getreco&pid=${encodeURIComponent(cleanId)}&_format=json&_marker=0&api_version=4&ctx=web6dot0`;
+
+  try {
+    const { data } = await saavnGetJson<unknown>(url, 8000);
+    let rawList: RawSaavnSong[] = [];
+    if (Array.isArray(data)) {
+      rawList = data as RawSaavnSong[];
+    } else if (data && typeof data === 'object') {
+      const obj = data as { results?: RawSaavnSong[]; data?: RawSaavnSong[] | { results?: RawSaavnSong[] } };
+      if (Array.isArray(obj.results)) rawList = obj.results;
+      else if (Array.isArray(obj.data)) rawList = obj.data;
+      else if (obj.data && typeof obj.data === 'object' && Array.isArray(obj.data.results)) {
+        rawList = obj.data.results;
+      }
+    }
+
+    const tracks = rawList
+      .map((item) => normalizeSaavnSong(item, preferred))
+      .filter((t): t is Track => Boolean(t));
+
+    return dedupeTracksByTitleAndArtist(tracks).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
 export interface DiagnosticResult {
   ok: boolean;
   mode: string;

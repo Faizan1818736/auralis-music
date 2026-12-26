@@ -3,9 +3,21 @@ import type { Track } from '../types/music';
 import { decodeHtmlEntities } from '../utils/format';
 
 const RECCO_BASE = 'https://api.reccobeats.com/v1';
-const SEED_CACHE_KEY = 'auralis_recco_seed_cache_v1';
+const LEGACY_SEED_CACHE_KEY = 'auralis_recco_seed_cache_v1';
+const SEED_CACHE_KEY = 'auralis_recco_seed_cache_v2';
 const MAX_CACHE_ENTRIES = 250;
 const REQUEST_TIMEOUT_MS = 7000;
+const MIN_SEED_CONFIDENCE = 0.85;
+
+export type ListeningContext = 'indian' | 'english' | 'mixed';
+
+export const BLOCKED_FOREIGN_ISRC_COUNTRIES = new Set([
+  'BR', 'PL', 'RU', 'DE', 'FR', 'ES', 'TR', 'IT', 'KR', 'JP',
+  'MX', 'AR', 'CO', 'PT', 'NL', 'SE', 'NO', 'FI', 'UA', 'RO',
+  'HU', 'CZ', 'SK', 'GR', 'TH', 'VN', 'ID', 'MY', 'PH', 'CL',
+  'PE', 'BE', 'AT', 'CH', 'DK', 'HR', 'RS', 'BG', 'IL', 'TW',
+  'HK', 'CN', 'EG', 'NG', 'ZA', 'VE', 'EC', 'UY', 'KZ', 'BY',
+]);
 
 export interface ReccoAudioFeatures {
   valence?: number;
@@ -18,6 +30,8 @@ export interface ReccoAudioFeatures {
 export interface ReccoSeedEntry {
   reccoId: string;
   spotifyId?: string;
+  isrc?: string;
+  confidence?: number;
   durationMs?: number;
   audioFeatures?: ReccoAudioFeatures;
   cachedAt: number;
@@ -26,6 +40,7 @@ export interface ReccoSeedEntry {
 export interface ReccoTrackCandidate {
   reccoId: string;
   spotifyId?: string;
+  isrc?: string;
   title: string;
   artist: string;
   durationMs?: number;
@@ -39,6 +54,7 @@ export interface ReccoRecsResponse {
   reason?: string;
   seedIds: string[];
   negativeSeedIds: string[];
+  anchorFeatures?: ReccoAudioFeatures;
   candidates: ReccoTrackCandidate[];
 }
 
@@ -50,6 +66,15 @@ const TRAILING_NOISE_RE =
 
 let seedCache: Record<string, ReccoSeedEntry> | null = null;
 let rateLimitedUntilMs = 0;
+
+// Immediately wipe poisoned v1 seed cache on module load
+try {
+  if (typeof localStorage !== 'undefined' && localStorage.getItem(LEGACY_SEED_CACHE_KEY)) {
+    localStorage.removeItem(LEGACY_SEED_CACHE_KEY);
+  }
+} catch {
+  // ignore storage errors
+}
 
 export function cleanReccoTitle(raw: string): string {
   const cleaned = decodeHtmlEntities(raw || '')
@@ -64,16 +89,26 @@ export function cleanReccoTitle(raw: string): string {
 function normalizeToken(raw: string): string {
   return cleanReccoTitle(raw)
     .toLowerCase()
-    .replace(/[^a-z0-9\u0900-\u097f\u0600-\u06ff\s]/g, ' ')
+    .replace(/[^a-z0-9\u0900-\u097f\u0a00-\u0a7f\u0600-\u06ff\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 export function getPrimaryArtist(raw: string): string {
-  return decodeHtmlEntities(raw || '')
-    .replace(/\s*-\s*topic$/i, '')
-    .split(/[,&/]/)[0]
-    ?.trim() || '';
+  return (
+    decodeHtmlEntities(raw || '')
+      .replace(/\s*-\s*topic$/i, '')
+      .split(/[,&/]/)[0]
+      ?.trim() || ''
+  );
+}
+
+export function extractIsrcCountry(isrc?: string): string {
+  if (!isrc || typeof isrc !== 'string') return '';
+  const cleaned = isrc.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (cleaned.length < 2) return '';
+  const prefix = cleaned.slice(0, 2);
+  return /^[A-Z]{2}$/.test(prefix) ? prefix : '';
 }
 
 function buildCacheKey(title: string, artist: string): string {
@@ -83,6 +118,7 @@ function buildCacheKey(title: string, artist: string): string {
 function ensureCache(): Record<string, ReccoSeedEntry> {
   if (seedCache) return seedCache;
   try {
+    localStorage.removeItem(LEGACY_SEED_CACHE_KEY);
     const raw = localStorage.getItem(SEED_CACHE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Record<string, ReccoSeedEntry>;
@@ -178,6 +214,7 @@ interface RawReccoTrack {
   trackTitle?: string;
   title?: string;
   name?: string;
+  isrc?: string;
   artists?: Array<{ id?: string; name?: string }>;
   durationMs?: number;
   duration_ms?: number;
@@ -205,50 +242,98 @@ function extractSpotifyIdFromHref(href?: string): string | undefined {
   return match?.[1];
 }
 
-function scoreReccoCandidate(
+/**
+ * Strict seed confidence scorer (0..1).
+ * NEVER accepts loose title-only matches — requires BOTH cleaned title AND primary artist overlap.
+ */
+function scoreReccoSeedConfidence(
   item: RawReccoTrack,
   cleanTitleNorm: string,
   artistNorm: string,
   durationSec?: number,
 ): number {
   const itemTitle = normalizeToken(item.trackTitle || item.title || item.name || '');
-  if (!itemTitle) return -1;
+  if (!itemTitle || !cleanTitleNorm) return 0;
 
-  let score = 0;
-  if (itemTitle === cleanTitleNorm) score += 6;
-  else if (itemTitle.includes(cleanTitleNorm) || cleanTitleNorm.includes(itemTitle)) score += 3.2;
-  else {
-    const qTokens = new Set(cleanTitleNorm.split(' ').filter((w) => w.length >= 2));
+  // 1) Title similarity (0..0.50)
+  let titleScore = 0;
+  if (itemTitle === cleanTitleNorm) {
+    titleScore = 0.50;
+  } else {
+    const qTokens = cleanTitleNorm.split(' ').filter((w) => w.length >= 2);
     const iTokens = itemTitle.split(' ').filter((w) => w.length >= 2);
-    const shared = iTokens.filter((t) => qTokens.has(t)).length;
-    if (shared === 0) return -1;
-    score += (shared / Math.max(1, qTokens.size)) * 3;
+    if (qTokens.length === 0 || iTokens.length === 0) return 0;
+    const iSet = new Set(iTokens);
+    const shared = qTokens.filter((t) => iSet.has(t)).length;
+    const coverage = shared / Math.max(qTokens.length, iTokens.length);
+    if (coverage < 0.7) return 0;
+    titleScore = coverage * 0.46;
   }
 
-  const artistsText = (item.artists || []).map((a) => normalizeToken(a.name || '')).join(' ');
-  if (artistNorm && artistsText) {
-    if (artistsText.includes(artistNorm)) score += 4.2;
-    else {
-      const aTokens = artistNorm.split(' ').filter((w) => w.length >= 2);
-      const hit = aTokens.some((t) => artistsText.includes(t));
-      if (hit) score += 2.2;
-    }
+  // 2) Artist overlap is MANDATORY (0..0.40)
+  const itemArtists = (item.artists || []).map((a) => normalizeToken(a.name || '')).filter(Boolean);
+  if (!artistNorm || itemArtists.length === 0) return 0;
+
+  let artistScore = 0;
+  if (itemArtists.some((a) => a === artistNorm)) {
+    artistScore = 0.40;
+  } else if (itemArtists.some((a) => a.includes(artistNorm) || artistNorm.includes(a))) {
+    artistScore = 0.36;
+  } else {
+    const aTokens = artistNorm.split(' ').filter((w) => w.length >= 3);
+    const allItemArtistWords = new Set(itemArtists.flatMap((a) => a.split(' ')));
+    const sharedArtist = aTokens.filter((t) => allItemArtistWords.has(t)).length;
+    if (aTokens.length === 0 || sharedArtist < aTokens.length) return 0;
+    artistScore = 0.35;
   }
 
+  // 3) Duration alignment bonus / mismatch penalty (-0.25..+0.10)
+  let durDelta = 0;
   const itemDurMs = item.durationMs ?? item.duration_ms ?? 0;
   if (durationSec && durationSec > 0 && itemDurMs > 0) {
     const diffSec = Math.abs(itemDurMs / 1000 - durationSec);
-    if (diffSec <= 6) score += 2.4;
-    else if (diffSec <= 12) score += 1.2;
-    else if (diffSec > 40) score -= 1.5;
+    if (diffSec <= 6) durDelta = 0.10;
+    else if (diffSec <= 15) durDelta = 0.04;
+    else if (diffSec > 25) durDelta = -0.25;
+  } else {
+    // Without duration verification, require exact title + strong artist match to clear 0.85
+    durDelta = 0;
   }
 
-  return score;
+  return Math.max(0, Math.min(1, titleScore + artistScore + durDelta));
+}
+
+/**
+ * Scores audio-feature vibe closeness (0..1, higher = closer energy/valence/tempo).
+ */
+export function scoreAudioFeatureCloseness(
+  anchor: ReccoAudioFeatures | undefined,
+  candidate: ReccoAudioFeatures | undefined,
+): number {
+  if (!anchor || !candidate) return 0.5;
+  let scoreSum = 0;
+  let weights = 0;
+
+  if (anchor.energy !== undefined && candidate.energy !== undefined) {
+    scoreSum += (1 - Math.min(1, Math.abs(anchor.energy - candidate.energy))) * 0.4;
+    weights += 0.4;
+  }
+  if (anchor.valence !== undefined && candidate.valence !== undefined) {
+    scoreSum += (1 - Math.min(1, Math.abs(anchor.valence - candidate.valence))) * 0.35;
+    weights += 0.35;
+  }
+  if (anchor.tempo !== undefined && candidate.tempo !== undefined) {
+    const tempoDiff = Math.abs(anchor.tempo - candidate.tempo);
+    scoreSum += (1 - Math.min(1, tempoDiff / 80)) * 0.25;
+    weights += 0.25;
+  }
+
+  return weights > 0 ? scoreSum / weights : 0.5;
 }
 
 /**
  * Non-blocking synchronous lookup for cached ReccoBeats mood/audio features.
- * Used by `moodLighting.ts` to refine `hype` / `sad` / `romantic` colors without stalling playback.
+ * Used by `moodLighting.ts` and vibe reranking without stalling playback.
  */
 export function getCachedTrackMoodFeatures(
   track: Pick<Track, 'title' | 'artist'> | null | undefined,
@@ -286,9 +371,7 @@ async function fetchAudioFeaturesForSeed(reccoId: string): Promise<ReccoAudioFea
 }
 
 /**
- * Resolves a track to a ReccoBeats seed entry (with LRU cache in `localStorage`).
- * Primary: `GET /track/search?searchText=<cleanTitle>&size=10`.
- * Fallback: `GET /artist/search?searchText=<primaryArtist>&size=5` -> `GET /artist/:id/track`.
+ * Resolves a track to a verified ReccoBeats seed entry (confidence >= 0.85 required!).
  */
 export async function resolveReccoSeed(
   track: Pick<Track, 'title' | 'artist' | 'durationSec'>,
@@ -299,9 +382,14 @@ export async function resolveReccoSeed(
 
   const cache = ensureCache();
   const existing = cache[key];
-  if (existing?.reccoId) {
+  if (existing?.reccoId && (existing.confidence ?? 0) >= MIN_SEED_CONFIDENCE) {
     existing.cachedAt = Date.now();
-    if (options.fetchFeatures && !existing.audioFeatures && options.allowNetwork !== false && !isRateLimited()) {
+    if (
+      options.fetchFeatures &&
+      !existing.audioFeatures &&
+      options.allowNetwork !== false &&
+      !isRateLimited()
+    ) {
       fetchAudioFeaturesForSeed(existing.reccoId)
         .then((feat) => {
           if (feat) {
@@ -322,11 +410,11 @@ export async function resolveReccoSeed(
   const cleanTitleNorm = normalizeToken(cleanTitle);
   const artistNorm = normalizeToken(primaryArtist);
 
-  if (!cleanTitleNorm) return null;
+  if (!cleanTitleNorm || !artistNorm) return null;
 
   // 1) Primary track search
   let bestItem: RawReccoTrack | null = null;
-  let bestScore = 0;
+  let bestConf = 0;
 
   const searchRes = await reccoGet<unknown>('/track/search', {
     searchText: cleanTitle,
@@ -334,37 +422,38 @@ export async function resolveReccoSeed(
   });
 
   if (searchRes.ok) {
-    const items = extractArray(searchRes.data);
-    for (const item of items) {
+    for (const item of extractArray(searchRes.data)) {
       if (!item.id) continue;
-      const sc = scoreReccoCandidate(item, cleanTitleNorm, artistNorm, track.durationSec);
-      if (sc > bestScore) {
-        bestScore = sc;
+      const conf = scoreReccoSeedConfidence(item, cleanTitleNorm, artistNorm, track.durationSec);
+      if (conf > bestConf) {
+        bestConf = conf;
         bestItem = item;
       }
     }
   }
 
-  // 2) Fallback artist search -> artist tracks if primary missed or 404
-  if ((!bestItem || bestScore < 4.5) && primaryArtist && !isRateLimited()) {
+  // 2) Strict artist search fallback (ONLY if artist name actually matches!)
+  if (bestConf < MIN_SEED_CONFIDENCE && primaryArtist && !isRateLimited()) {
     const artRes = await reccoGet<unknown>('/artist/search', {
       searchText: primaryArtist,
       size: 5,
     });
     if (artRes.ok) {
-      const artists = extractArray(artRes.data);
-      const firstArtistId = artists[0]?.id;
-      if (firstArtistId) {
+      const matchedArtist = extractArray(artRes.data).find((a) => {
+        const nameNorm = normalizeToken(a.name || '');
+        return Boolean(nameNorm && (nameNorm === artistNorm || nameNorm.includes(artistNorm)));
+      });
+      if (matchedArtist?.id) {
         const trkRes = await reccoGet<unknown>(
-          `/artist/${encodeURIComponent(firstArtistId)}/track`,
+          `/artist/${encodeURIComponent(matchedArtist.id)}/track`,
           { size: 20 },
         );
         if (trkRes.ok) {
           for (const item of extractArray(trkRes.data)) {
             if (!item.id) continue;
-            const sc = scoreReccoCandidate(item, cleanTitleNorm, artistNorm, track.durationSec);
-            if (sc > bestScore) {
-              bestScore = sc;
+            const conf = scoreReccoSeedConfidence(item, cleanTitleNorm, artistNorm, track.durationSec);
+            if (conf > bestConf) {
+              bestConf = conf;
               bestItem = item;
             }
           }
@@ -373,11 +462,14 @@ export async function resolveReccoSeed(
     }
   }
 
-  if (!bestItem?.id || bestScore < 2.2) return null;
+  // Hard reject any loose / uncertain seed match below 0.85 confidence
+  if (!bestItem?.id || bestConf < MIN_SEED_CONFIDENCE) return null;
 
   const entry: ReccoSeedEntry = {
     reccoId: bestItem.id,
     spotifyId: bestItem.spotifyId || extractSpotifyIdFromHref(bestItem.href),
+    isrc: bestItem.isrc,
+    confidence: bestConf,
     durationMs: bestItem.durationMs ?? bestItem.duration_ms,
     cachedAt: Date.now(),
   };
@@ -393,13 +485,20 @@ export async function resolveReccoSeed(
 }
 
 /**
- * Fetches Spotify-style recommendations from ReccoBeats using positive seeds + negativeSeeds
- * resolved from `notInterestedStore`, plus gentle acoustic anchoring when cached features exist.
+ * Fetches strictly guarded recommendations from ReccoBeats:
+ * - Seeds MUST pass >= 0.85 exact title+artist match confidence.
+ * - ISRC Country Guard: when context === 'indian', ONLY allows `IN` ISRCs or artists
+ *   present in the user's listening history / known Indian artist pool.
  */
 export async function fetchReccoRecommendations(
   positiveTracks: Array<Pick<Track, 'title' | 'artist' | 'durationSec'>>,
   negativeTracks: Array<Pick<Track, 'title' | 'artist'>> = [],
   size = 20,
+  options: {
+    context?: ListeningContext;
+    allowedArtistKeys?: Set<string>;
+    isKnownIndianArtist?: (artist: string) => boolean;
+  } = {},
 ): Promise<ReccoRecsResponse> {
   if (isRateLimited()) {
     return {
@@ -411,7 +510,6 @@ export async function fetchReccoRecommendations(
     };
   }
 
-  // Resolve up to 5 positive seeds (prefer cache hits + current track)
   const positiveSlice = positiveTracks.slice(0, 5);
   const posResolved = await Promise.all(
     positiveSlice.map((t, idx) =>
@@ -424,14 +522,13 @@ export async function fetchReccoRecommendations(
   if (seedIds.length === 0) {
     return {
       status: 'no_seed',
-      reason: 'No ReccoBeats seed match for active track',
+      reason: 'No high-confidence (>=0.85) ReccoBeats seed match',
       seedIds: [],
       negativeSeedIds: [],
       candidates: [],
     };
   }
 
-  // Resolve up to 5 negative seeds from recent Not Interested dismissals (cache-first + up to 2 lookups)
   const negSlice = negativeTracks.slice(0, 5);
   const negResolved = await Promise.all(
     negSlice.map((t, idx) =>
@@ -447,10 +544,9 @@ export async function fetchReccoRecommendations(
     ),
   ).slice(0, 5);
 
-  // Gentle acoustic anchoring from primary track features if available
   const anchorFeat = seedEntries[0]?.audioFeatures;
   const params: Record<string, string | number | undefined> = {
-    size,
+    size: Math.min(40, Math.max(size, 25)),
     seeds: seedIds.join(','),
     ...(negativeSeedIds.length > 0 ? { negativeSeeds: negativeSeedIds.join(',') } : {}),
     ...(anchorFeat?.energy !== undefined ? { energy: anchorFeat.energy.toFixed(2) } : {}),
@@ -458,11 +554,9 @@ export async function fetchReccoRecommendations(
   };
 
   let res = await reccoGet<unknown>('/track/recommendation', params);
-
-  // Retry once without negativeSeeds/feature anchors if server rejected strict filters
   if (!res.ok && res.status !== 429 && (negativeSeedIds.length > 0 || anchorFeat)) {
     res = await reccoGet<unknown>('/track/recommendation', {
-      size,
+      size: Math.min(40, Math.max(size, 25)),
       seeds: seedIds.join(','),
     });
   }
@@ -473,6 +567,7 @@ export async function fetchReccoRecommendations(
       reason: res.reason || `ReccoBeats HTTP ${res.status}`,
       seedIds,
       negativeSeedIds,
+      anchorFeatures: anchorFeat,
       candidates: [],
     };
   }
@@ -484,12 +579,14 @@ export async function fetchReccoRecommendations(
       reason: 'ReccoBeats returned 0 tracks',
       seedIds,
       negativeSeedIds,
+      anchorFeatures: anchorFeat,
       candidates: [],
     };
   }
 
-  // Classify into Spotify-style variance buckets (~30% anchors, ~40% adjacent, ~30% discovery)
+  const context = options.context || 'mixed';
   const seedArtistKeys = new Set(positiveSlice.map((t) => normalizeToken(getPrimaryArtist(t.artist))));
+  const allowedHistoryArtists = options.allowedArtistKeys || new Set<string>();
   const candidates: ReccoTrackCandidate[] = [];
 
   for (const item of rawItems) {
@@ -501,19 +598,35 @@ export async function fetchReccoRecommendations(
     if (!title || !artist || !item.id) continue;
 
     const primaryNorm = normalizeToken(getPrimaryArtist(artist));
+    const isrcCountry = extractIsrcCountry(item.isrc);
+    const inUserHistory = allowedHistoryArtists.has(primaryNorm) || seedArtistKeys.has(primaryNorm);
+    const isIndianArtist = Boolean(options.isKnownIndianArtist?.(artist));
+
+    // Strict ISRC Country / Language Guard when listening to Indian music
+    if (context === 'indian') {
+      if (isrcCountry && BLOCKED_FOREIGN_ISRC_COUNTRIES.has(isrcCountry)) {
+        continue;
+      }
+      const allowedByIndia = isrcCountry === 'IN' || inUserHistory || isIndianArtist;
+      if (!allowedByIndia) {
+        continue;
+      }
+    }
+
     const pop = typeof item.popularity === 'number' ? item.popularity : 55;
     let bucket: ReccoTrackCandidate['bucket'];
     if (seedArtistKeys.has(primaryNorm) || pop >= 72) {
       bucket = 'anchor';
-    } else if (pop <= 48) {
-      bucket = 'discovery';
-    } else {
+    } else if (allowedHistoryArtists.has(primaryNorm) || pop >= 48) {
       bucket = 'adjacent';
+    } else {
+      bucket = 'discovery';
     }
 
     candidates.push({
       reccoId: item.id,
       spotifyId: item.spotifyId || extractSpotifyIdFromHref(item.href),
+      isrc: item.isrc,
       title,
       artist,
       durationMs: item.durationMs ?? item.duration_ms,
@@ -526,6 +639,7 @@ export async function fetchReccoRecommendations(
     status: 'ok',
     seedIds,
     negativeSeedIds,
+    anchorFeatures: anchorFeat,
     candidates,
   };
 }
