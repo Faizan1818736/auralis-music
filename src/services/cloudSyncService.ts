@@ -15,12 +15,17 @@ const LAST_SYNCED_KEY = 'auralis_cloud_last_synced_at';
 const LOCAL_PREFS_MODIFIED_KEY = 'auralis_cloud_prefs_modified_at';
 const MAX_PAYLOAD_CHARS = 200_000;
 const DEBOUNCE_MS = 5_000;
+const FIRESTORE_TIMEOUT_MS = 15_000;
+
+export type CloudSyncPhase = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
 
 export interface CloudSyncStatus {
   user: User | null;
+  status: CloudSyncPhase;
   syncing: boolean;
   lastSyncedAt: number | null;
   lastError: string | null;
+  errorMessage: string | null;
   payloadBytes: number;
 }
 
@@ -79,11 +84,14 @@ const SYNC_DATA_KEYS = [
   'auralis_eq_state',
 ] as const;
 
+const initialLastSynced = readNumber(LAST_SYNCED_KEY);
 let currentStatus: CloudSyncStatus = {
   user: null,
+  status: initialLastSynced ? 'synced' : 'idle',
   syncing: false,
-  lastSyncedAt: readNumber(LAST_SYNCED_KEY),
+  lastSyncedAt: initialLastSynced,
   lastError: null,
+  errorMessage: null,
   payloadBytes: 0,
 };
 
@@ -91,6 +99,41 @@ const listeners = new Set<(status: CloudSyncStatus) => void>();
 let debounceTimer: number | null = null;
 let activeSyncPromise: Promise<void> | null = null;
 let suppressPushUntil = 0;
+let isApplyingRemoteData = false;
+
+function withTimeout<T>(promise: Promise<T>, ms = FIRESTORE_TIMEOUT_MS, label = 'Cloud sync timed out'): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(label));
+    }, ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
 
 function readNumber(key: string): number | null {
   try {
@@ -123,7 +166,29 @@ function readString(key: string): string | undefined {
 }
 
 function emitStatus(patch: Partial<CloudSyncStatus>): void {
-  currentStatus = { ...currentStatus, ...patch };
+  const next = { ...currentStatus, ...patch };
+  // Keep legacy syncing / lastError and unified status / errorMessage strictly aligned
+  if (patch.status !== undefined) {
+    next.syncing = patch.status === 'syncing';
+    if (patch.status === 'synced' || patch.status === 'idle') {
+      next.lastError = null;
+      next.errorMessage = null;
+    }
+  } else if (patch.syncing !== undefined) {
+    next.status = patch.syncing
+      ? 'syncing'
+      : next.lastError
+        ? 'error'
+        : next.lastSyncedAt
+          ? 'synced'
+          : 'idle';
+  }
+  if (patch.errorMessage !== undefined) {
+    next.lastError = patch.errorMessage;
+  } else if (patch.lastError !== undefined) {
+    next.errorMessage = patch.lastError;
+  }
+  currentStatus = next;
   for (const cb of listeners) {
     try {
       cb(currentStatus);
@@ -146,24 +211,22 @@ export function subscribeCloudSync(listener: (status: CloudSyncStatus) => void):
 }
 
 /**
- * Strip heavy or transient fields from tracks before storing in cloud JSON.
+ * Strip heavy or transient fields from tracks before storing in cloud JSON
+ * while preserving compatibility with existing auralis-db schema.
  */
 function compactTrack(t: Track): Track {
-  const { id, title, artist, album, durationSec, artworkUrl, originalArtworkUrl, source, videoId, qualityLabel } = t;
+  const { id, title, artist, durationSec, artworkUrl, source, videoId } = t;
   const out: Track = {
     id,
     title: (title || '').slice(0, 140),
     artist: (artist || '').slice(0, 140),
-    album: album ? album.slice(0, 80) : '',
+    album: '',
     durationSec: Number.isFinite(durationSec) ? Math.round(durationSec) : 0,
     artworkUrl: (artworkUrl || '').slice(0, 320),
     streamUrl: '',
-    qualityLabel: qualityLabel ? qualityLabel.slice(0, 24) : '',
+    qualityLabel: '',
     source,
   };
-  if (originalArtworkUrl && originalArtworkUrl !== artworkUrl) {
-    out.originalArtworkUrl = originalArtworkUrl.slice(0, 320);
-  }
   if (videoId) out.videoId = videoId;
   return out;
 }
@@ -383,42 +446,51 @@ function mergeSnapshots(local: SyncPayload, cloud: SyncPayload): SyncPayload {
 }
 
 function applySnapshotToLocalStorage(snap: SyncPayload): void {
+  isApplyingRemoteData = true;
   suppressPushUntil = Date.now() + 2_500;
   try {
-    localStorage.setItem('auralis_liked_songs', JSON.stringify(snap.likedSongs || []));
-    localStorage.setItem('auralis_pinned_tracks', JSON.stringify(snap.pinnedTracks || []));
-    localStorage.setItem('auralis_playlists', JSON.stringify(snap.playlists || []));
-    localStorage.setItem('auralis_recently_played', JSON.stringify(snap.recentlyPlayed || []));
-    localStorage.setItem('auralis_recent_searches', JSON.stringify(snap.recentSearches || []));
-    localStorage.setItem('auralis_not_interested_v1', JSON.stringify(snap.notInterested || { dismissedTracks: [], artistPenalties: {} }));
-    localStorage.setItem('auralis_play_stats', JSON.stringify(snap.playStats || {}));
-    localStorage.setItem('auralis_play_history', JSON.stringify(snap.playHistory || []));
+    try {
+      localStorage.setItem('auralis_liked_songs', JSON.stringify(snap.likedSongs || []));
+      localStorage.setItem('auralis_pinned_tracks', JSON.stringify(snap.pinnedTracks || []));
+      localStorage.setItem('auralis_playlists', JSON.stringify(snap.playlists || []));
+      localStorage.setItem('auralis_recently_played', JSON.stringify(snap.recentlyPlayed || []));
+      localStorage.setItem('auralis_recent_searches', JSON.stringify(snap.recentSearches || []));
+      localStorage.setItem(
+        'auralis_not_interested_v1',
+        JSON.stringify(snap.notInterested || { dismissedTracks: [], artistPenalties: {} }),
+      );
+      localStorage.setItem('auralis_play_stats', JSON.stringify(snap.playStats || {}));
+      localStorage.setItem('auralis_play_history', JSON.stringify(snap.playHistory || []));
 
-    const p = snap.prefs || {};
-    if (p.algoMode) localStorage.setItem('auralis_algo_mode', p.algoMode);
-    if (p.sourceMode) localStorage.setItem('auralis_source_mode', p.sourceMode);
-    if (p.theme) localStorage.setItem('auralis_theme', p.theme);
-    if (p.appStyle) localStorage.setItem('auralis_app_style', p.appStyle);
-    if (p.glass) localStorage.setItem('auralis_glass', p.glass);
-    if (p.glassBlur !== undefined) localStorage.setItem('auralis_glass_blur', p.glassBlur);
-    if (p.reactiveLights) localStorage.setItem('auralis_reactive_lights', p.reactiveLights);
-    if (p.lightsIntensity !== undefined) localStorage.setItem('auralis_lights_intensity', p.lightsIntensity);
-    if (p.lightsStyle) localStorage.setItem('auralis_lights_style', p.lightsStyle);
-    if (p.eqState) localStorage.setItem('auralis_eq_state', p.eqState);
+      const p = snap.prefs || {};
+      if (p.algoMode) localStorage.setItem('auralis_algo_mode', p.algoMode);
+      if (p.sourceMode) localStorage.setItem('auralis_source_mode', p.sourceMode);
+      if (p.theme) localStorage.setItem('auralis_theme', p.theme);
+      if (p.appStyle) localStorage.setItem('auralis_app_style', p.appStyle);
+      if (p.glass) localStorage.setItem('auralis_glass', p.glass);
+      if (p.glassBlur !== undefined) localStorage.setItem('auralis_glass_blur', p.glassBlur);
+      if (p.reactiveLights) localStorage.setItem('auralis_reactive_lights', p.reactiveLights);
+      if (p.lightsIntensity !== undefined)
+        localStorage.setItem('auralis_lights_intensity', p.lightsIntensity);
+      if (p.lightsStyle) localStorage.setItem('auralis_lights_style', p.lightsStyle);
+      if (p.eqState) localStorage.setItem('auralis_eq_state', p.eqState);
 
-    if (p.settings && typeof p.settings === 'object') {
-      const existing = readJson<Record<string, unknown>>('auralis_settings', {});
-      localStorage.setItem('auralis_settings', JSON.stringify({ ...existing, ...p.settings }));
+      if (p.settings && typeof p.settings === 'object') {
+        const existing = readJson<Record<string, unknown>>('auralis_settings', {});
+        localStorage.setItem('auralis_settings', JSON.stringify({ ...existing, ...p.settings }));
+      }
+      if (snap.prefsUpdatedAt) {
+        localStorage.setItem(LOCAL_PREFS_MODIFIED_KEY, String(snap.prefsUpdatedAt));
+      }
+    } catch {
+      // ignore storage errors
     }
-    if (snap.prefsUpdatedAt) {
-      localStorage.setItem(LOCAL_PREFS_MODIFIED_KEY, String(snap.prefsUpdatedAt));
-    }
-  } catch {
-    // ignore storage errors
-  }
 
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(CLOUD_SYNC_EVENT));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(CLOUD_SYNC_EVENT));
+    }
+  } finally {
+    isApplyingRemoteData = false;
   }
 }
 
@@ -435,7 +507,11 @@ async function writeUserAccountDoc(user: User, nowMs: number): Promise<void> {
     payload.photoURL = user.photoURL.slice(0, 2048);
   }
   try {
-    await setDoc(ref, payload, { merge: true });
+    await withTimeout(
+      setDoc(ref, stripUndefinedDeep(payload), { merge: true }),
+      FIRESTORE_TIMEOUT_MS,
+      'Cloud sync timed out',
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -446,9 +522,19 @@ export async function syncWithCloud(options: { mergeCloud?: boolean } = {}): Pro
   if (!user) return;
   if (activeSyncPromise) return activeSyncPromise;
 
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    emitStatus({
+      status: 'offline',
+      errorMessage: 'Offline · Tap Sync Now when back online',
+      user,
+    });
+    return;
+  }
+
   activeSyncPromise = (async () => {
-    emitStatus({ syncing: true, lastError: null, user });
+    emitStatus({ status: 'syncing', errorMessage: null, user });
     const profilePath = `users/${user.uid}/profile/main`;
+    let succeeded = false;
     try {
       const nowMs = Date.now();
       const profileRef = doc(db, 'users', user.uid, 'profile', 'main');
@@ -457,7 +543,11 @@ export async function syncWithCloud(options: { mergeCloud?: boolean } = {}): Pro
       if (options.mergeCloud) {
         let cloudRaw: string | null = null;
         try {
-          const snapDoc = await getDoc(profileRef);
+          const snapDoc = await withTimeout(
+            getDoc(profileRef),
+            FIRESTORE_TIMEOUT_MS,
+            'Cloud sync timed out',
+          );
           if (snapDoc.exists()) {
             const data = snapDoc.data() as { payloadJson?: unknown };
             if (typeof data.payloadJson === 'string') {
@@ -481,15 +571,22 @@ export async function syncWithCloud(options: { mergeCloud?: boolean } = {}): Pro
         }
       }
 
-      const payloadJson = serializeCompactSnapshot(finalSnap);
+      const payloadJson = serializeCompactSnapshot(stripUndefinedDeep(finalSnap));
       await writeUserAccountDoc(user, nowMs);
       try {
-        await setDoc(profileRef, {
-          uid: user.uid,
-          schemaVersion: 1,
-          updatedAtMs: nowMs,
-          payloadJson,
-        });
+        await withTimeout(
+          setDoc(
+            profileRef,
+            stripUndefinedDeep({
+              uid: user.uid,
+              schemaVersion: 1,
+              updatedAtMs: nowMs,
+              payloadJson,
+            }),
+          ),
+          FIRESTORE_TIMEOUT_MS,
+          'Cloud sync timed out',
+        );
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, profilePath);
       }
@@ -499,10 +596,11 @@ export async function syncWithCloud(options: { mergeCloud?: boolean } = {}): Pro
       } catch {
         // ignore
       }
+      succeeded = true;
       emitStatus({
-        syncing: false,
+        status: 'synced',
         lastSyncedAt: nowMs,
-        lastError: null,
+        errorMessage: null,
         payloadBytes: payloadJson.length,
         user,
       });
@@ -515,13 +613,28 @@ export async function syncWithCloud(options: { mergeCloud?: boolean } = {}): Pro
       } catch {
         // not JSON
       }
+      const isOffline =
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        /offline|network/i.test(shortErr);
       emitStatus({
-        syncing: false,
-        lastError: shortErr.slice(0, 140),
+        status: isOffline ? 'offline' : 'error',
+        errorMessage: isOffline
+          ? 'Offline · Tap Sync Now when back online'
+          : /timed out/i.test(shortErr)
+            ? 'Timed out • Tap Sync Now to retry'
+            : shortErr.slice(0, 120),
         user,
       });
     } finally {
       activeSyncPromise = null;
+      // Guarantee spinner never remains stuck under any unexpected branch
+      if (!succeeded && currentStatus.status === 'syncing') {
+        emitStatus({
+          status: 'error',
+          errorMessage: 'Sync interrupted • Tap Sync Now to retry',
+          user,
+        });
+      }
     }
   })();
 
@@ -530,7 +643,7 @@ export async function syncWithCloud(options: { mergeCloud?: boolean } = {}): Pro
 
 export function scheduleCloudPush(opts?: { prefsChanged?: boolean }): void {
   if (!auth.currentUser) return;
-  if (Date.now() < suppressPushUntil) return;
+  if (isApplyingRemoteData || Date.now() < suppressPushUntil) return;
   if (opts?.prefsChanged) {
     try {
       localStorage.setItem(LOCAL_PREFS_MODIFIED_KEY, String(Date.now()));
@@ -551,7 +664,7 @@ export function flushPendingCloudPush(): void {
   if (debounceTimer !== null) {
     window.clearTimeout(debounceTimer);
     debounceTimer = null;
-    if (auth.currentUser) {
+    if (auth.currentUser && !isApplyingRemoteData) {
       void syncWithCloud({ mergeCloud: false });
     }
   }
@@ -560,7 +673,11 @@ export function flushPendingCloudPush(): void {
 export function setCloudSyncUser(user: User | null): void {
   const prevUid = currentStatus.user?.uid ?? null;
   const nextUid = user?.uid ?? null;
-  emitStatus({ user, lastError: null });
+  emitStatus({
+    user,
+    status: user ? (currentStatus.lastSyncedAt ? 'synced' : 'idle') : 'idle',
+    errorMessage: null,
+  });
   if (user && prevUid !== nextUid) {
     void syncWithCloud({ mergeCloud: true });
   }
@@ -571,24 +688,29 @@ export function setCloudSyncUser(user: User | null): void {
 }
 
 export function clearLocalUserData(): void {
+  isApplyingRemoteData = true;
   suppressPushUntil = Date.now() + 3_000;
-  for (const key of SYNC_DATA_KEYS) {
+  try {
+    for (const key of SYNC_DATA_KEYS) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
+    }
     try {
-      localStorage.removeItem(key);
+      localStorage.removeItem(LAST_SYNCED_KEY);
+      localStorage.removeItem(LOCAL_PREFS_MODIFIED_KEY);
+      localStorage.removeItem('auralis_made_for_you');
     } catch {
       // ignore
     }
-  }
-  try {
-    localStorage.removeItem(LAST_SYNCED_KEY);
-    localStorage.removeItem(LOCAL_PREFS_MODIFIED_KEY);
-    localStorage.removeItem('auralis_made_for_you');
-  } catch {
-    // ignore
-  }
-  emitStatus({ lastSyncedAt: null, payloadBytes: 0, lastError: null });
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(CLOUD_SYNC_EVENT));
+    emitStatus({ status: 'idle', lastSyncedAt: null, payloadBytes: 0, errorMessage: null });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(CLOUD_SYNC_EVENT));
+    }
+  } finally {
+    isApplyingRemoteData = false;
   }
 }
 

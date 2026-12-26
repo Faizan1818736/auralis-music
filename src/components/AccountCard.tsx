@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Cloud, CloudOff, Loader2, LogOut, RefreshCw } from 'lucide-react';
+import { AlertCircle, Cloud, CloudOff, Loader2, LogOut, RefreshCw } from 'lucide-react';
 import { useLibrary } from '../context/LibraryContext';
 import { signOutAccount } from '../services/authService';
 import {
@@ -27,10 +27,14 @@ export function AccountCard() {
   const [signingOut, setSigningOut] = useState(false);
 
   const handleSyncNow = async () => {
+    if (cloudSync.status === 'syncing') return;
     triggerHaptic('light');
     await syncWithCloud({ mergeCloud: true });
-    if (!getCloudSyncStatus().lastError) {
+    const latest = getCloudSyncStatus();
+    if (latest.status === 'synced') {
       showToast('Cloud sync complete');
+    } else if (latest.errorMessage) {
+      showToast(latest.errorMessage, { variant: 'error', durationMs: 5000 });
     }
   };
 
@@ -83,7 +87,22 @@ export function AccountCard() {
     );
   }
 
-  const sizeKb = cloudSync.payloadBytes > 0 ? Math.max(1, Math.round(cloudSync.payloadBytes / 1024)) : null;
+  const sizeKb =
+    cloudSync.payloadBytes > 0 ? Math.max(1, Math.round(cloudSync.payloadBytes / 1024)) : null;
+  const phase = cloudSync.status;
+  const isSyncing = phase === 'syncing';
+  const isError = phase === 'error';
+  const isOffline = phase === 'offline';
+
+  const statusLine = isSyncing
+    ? 'Syncing with cloud…'
+    : isOffline
+      ? 'Offline · Tap Sync Now when back online'
+      : isError
+        ? cloudSync.errorMessage || 'Sync failed · Tap Sync Now to retry'
+        : cloudSync.lastSyncedAt
+          ? `Last synced ${formatLastSynced(cloudSync.lastSyncedAt)}${sizeKb ? ` · ${sizeKb} KB` : ''}`
+          : 'Ready to sync';
 
   return (
     <section className="ios-surface rounded-[26px] p-4 space-y-3">
@@ -97,26 +116,52 @@ export function AccountCard() {
             {currentUser.email || 'Cloud account connected'}
           </p>
         </div>
-        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/25 px-2.5 py-1 text-[10.5px] font-bold text-emerald-200 shrink-0">
-          <Cloud className="w-3 h-3" />
-          Synced
-        </span>
+
+        {isSyncing ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-[rgba(var(--accent-primary-rgb),0.16)] border border-[rgba(var(--accent-primary-rgb),0.35)] px-2.5 py-1 text-[10.5px] font-bold text-[var(--accent-primary)] shrink-0">
+            <Loader2 className="w-3 h-3 animate-spin" />
+            Syncing...
+          </span>
+        ) : isOffline ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-400/30 px-2.5 py-1 text-[10.5px] font-bold text-amber-200 shrink-0">
+            <CloudOff className="w-3 h-3" />
+            Offline
+          </span>
+        ) : isError ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 border border-rose-400/30 px-2.5 py-1 text-[10.5px] font-bold text-rose-200 shrink-0">
+            <AlertCircle className="w-3 h-3" />
+            Sync failed
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/25 px-2.5 py-1 text-[10.5px] font-bold text-emerald-200 shrink-0">
+            <Cloud className="w-3 h-3" />
+            Synced
+          </span>
+        )}
       </div>
 
-      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11.5px] text-white/65">
-        <span className="truncate">
-          {cloudSync.syncing
-            ? 'Syncing with cloud…'
-            : `Last synced: ${formatLastSynced(cloudSync.lastSyncedAt)}${sizeKb ? ` · ${sizeKb} KB` : ''}`}
-        </span>
-        <div className="flex items-center gap-1.5 shrink-0">
+      {/* Dedicated full-width status line above buttons so text never clips mid-word */}
+      <div className="pt-2 border-t border-white/10 space-y-2.5">
+        <p
+          className={`text-[11.5px] leading-snug break-words ${
+            isError
+              ? 'text-rose-200'
+              : isOffline
+                ? 'text-amber-200'
+                : 'text-white/70'
+          }`}
+        >
+          {statusLine}
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={cloudSync.syncing}
+            disabled={isSyncing}
             onClick={() => void handleSyncNow()}
-            className="inline-flex items-center gap-1 rounded-full bg-white/[0.08] hover:bg-white/15 px-3 py-1.5 text-[11.5px] font-semibold text-white active:scale-95 transition-transform disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] hover:bg-white/15 px-3.5 py-1.5 text-[11.5px] font-semibold text-white active:scale-95 transition-transform disabled:opacity-50"
           >
-            {cloudSync.syncing ? (
+            {isSyncing ? (
               <Loader2 className="w-3 h-3 animate-spin" />
             ) : (
               <RefreshCw className="w-3 h-3" />
@@ -126,19 +171,13 @@ export function AccountCard() {
           <button
             type="button"
             onClick={() => setConfirmSignOut((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-full bg-white/[0.06] hover:bg-rose-500/20 px-3 py-1.5 text-[11.5px] font-semibold text-white/80 hover:text-rose-200 active:scale-95 transition-transform"
+            className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] hover:bg-rose-500/20 px-3.5 py-1.5 text-[11.5px] font-semibold text-white/80 hover:text-rose-200 active:scale-95 transition-transform"
           >
             <LogOut className="w-3 h-3" />
             Sign Out
           </button>
         </div>
       </div>
-
-      {cloudSync.lastError && (
-        <p className="rounded-xl bg-rose-500/12 border border-rose-400/25 px-3 py-2 text-[11px] text-rose-100 break-words">
-          Sync error: {cloudSync.lastError}
-        </p>
-      )}
 
       {confirmSignOut && (
         <div className="rounded-2xl bg-black/35 border border-white/10 p-3 space-y-2">

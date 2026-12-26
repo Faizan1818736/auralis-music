@@ -257,7 +257,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         );
         setFeedError(null);
       } else {
-        setSections([]);
+        setSections((prev) => (isRefresh && prev.length > 0 ? prev : []));
         setFeedError(result.error || 'Could not load songs right now');
       }
     } catch (err) {

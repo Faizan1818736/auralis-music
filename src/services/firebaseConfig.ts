@@ -7,7 +7,7 @@ import {
   setPersistence,
   type Auth,
 } from 'firebase/auth';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore';
 import firebaseConfigJson from '../../firebase-applet-config.json';
 
 // Auto-provisioned from Google Cloud / Firebase project `plated-vault-c3zd3`
@@ -35,8 +35,23 @@ function createPersistentAuth(firebaseApp: FirebaseApp): Auth {
   }
 }
 
+function createWebViewSafeFirestore(firebaseApp: FirebaseApp): Firestore {
+  try {
+    return initializeFirestore(
+      firebaseApp,
+      {
+        experimentalAutoDetectLongPolling: true,
+      },
+      FIRESTORE_DATABASE_ID,
+    );
+  } catch {
+    // Already initialized (HMR / OTA reload)
+    return getFirestore(firebaseApp, FIRESTORE_DATABASE_ID);
+  }
+}
+
 export const auth: Auth = createPersistentAuth(app);
-export const db: Firestore = getFirestore(app, FIRESTORE_DATABASE_ID);
+export const db: Firestore = createWebViewSafeFirestore(app);
 
 export enum OperationType {
   CREATE = 'create',

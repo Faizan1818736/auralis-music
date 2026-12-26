@@ -21,10 +21,12 @@ export interface ResilientArtworkProps {
 }
 
 const MAX_RESCUED_CACHE = 80;
+const MAX_LOADED_CACHE = 500;
 const rescuedDataUriCache = new Map<string, string>();
+const loadedArtworkUrls = new Set<string>();
 const YT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 
-// Global retry bus so Home pull-to-refresh immediately retries any failed covers
+// Global retry bus so Home pull-to-refresh retries ONLY failed/unloaded covers
 let globalRetryTick = 0;
 const retryListeners = new Set<(tick: number) => void>();
 
@@ -37,6 +39,20 @@ export function triggerGlobalArtworkRetry(): void {
       // ignore listener errors
     }
   }
+}
+
+function markUrlLoaded(url: string): void {
+  if (!url || url.startsWith('data:')) return;
+  if (loadedArtworkUrls.has(url)) {
+    loadedArtworkUrls.delete(url);
+    loadedArtworkUrls.add(url);
+    return;
+  }
+  if (loadedArtworkUrls.size >= MAX_LOADED_CACHE) {
+    const oldest = loadedArtworkUrls.values().next().value;
+    if (oldest) loadedArtworkUrls.delete(oldest);
+  }
+  loadedArtworkUrls.add(url);
 }
 
 function getRescuedCached(url: string): string | undefined {
@@ -83,7 +99,9 @@ function extractYouTubeVideoId(
   }
   for (const u of [src, fallbackSrc]) {
     if (!u) continue;
-    const match = u.match(/(?:ytimg\.com\/vi(?:_webp)?\/|youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+    const match = u.match(
+      /(?:ytimg\.com\/vi(?:_webp)?\/|youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/,
+    );
     if (match?.[1] && YT_ID_RE.test(match[1])) {
       return match[1];
     }
@@ -136,8 +154,7 @@ function buildArtworkCandidates(
     if (!base) continue;
     const norm = normalizeHttps(base);
     if (norm.includes('saavncdn.com')) {
-      const hasSize = /\d+x\d+/.test(norm);
-      if (hasSize) {
+      if (/\d+x\d+/.test(norm)) {
         push(norm.replace(/\d+x\d+/g, '500x500'));
         push(norm.replace(/\d+x\d+/g, '150x150'));
         push(norm.replace(/\d+x\d+/g, '50x50'));
@@ -150,6 +167,11 @@ function buildArtworkCandidates(
 
 function isLetterboxed4x3YtThumb(url: string): boolean {
   return /ytimg\.com\/vi\/[a-zA-Z0-9_-]{11}\/(hqdefault|sddefault)\.jpg/i.test(url);
+}
+
+function isUrlInstantlyReady(url: string): boolean {
+  if (!url) return false;
+  return url.startsWith('data:') || loadedArtworkUrls.has(url);
 }
 
 async function rescueArtworkViaNativeHttp(url: string): Promise<string | null> {
@@ -200,17 +222,30 @@ export const ResilientArtwork = memo(function ResilientArtwork({
   retryKey = 0,
   onResolvedSrc,
 }: ResilientArtworkProps) {
+  const normalizedSrc = useMemo(() => normalizeHttps(src || ''), [src]);
   const candidates = useMemo(
     () => buildArtworkCandidates(src, fallbackSrc, trackId, source),
     [src, fallbackSrc, trackId, source],
   );
   const candidatesKey = candidates.join('|');
+  const firstCandidate = candidates[0] || '';
+  const initialLoaded = isUrlInstantlyReady(firstCandidate);
 
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [idx, setIdx] = useState(0);
   const [rescuedUri, setRescuedUri] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
-  const [failedAll, setFailedAll] = useState(false);
-  const [globalTick, setGlobalTick] = useState(globalRetryTick);
+  const [isLoaded, setIsLoaded] = useState(initialLoaded);
+  const [hasFailed, setHasFailed] = useState(candidates.length === 0);
+
+  // Refs for strict failed-only retry guard without stale closures
+  const statusRef = useRef({
+    isLoaded: initialLoaded,
+    hasFailed: candidates.length === 0,
+    prevKey: `${trackId || ''}::${normalizedSrc}`,
+    prevRetryKey: retryKey,
+  });
+  statusRef.current.isLoaded = isLoaded;
+  statusRef.current.hasFailed = hasFailed;
 
   const retriedOnceRef = useRef(false);
   const rescueTriedRef = useRef(false);
@@ -218,9 +253,39 @@ export const ResilientArtwork = memo(function ResilientArtwork({
   const mountedRef = useRef(true);
   const reportedSrcRef = useRef('');
 
+  const retryIfFailed = useRef<() => void>(() => {});
+  retryIfFailed.current = () => {
+    // STRICT GUARD: never wipe, flash, or re-fetch already-loaded healthy artwork
+    if (statusRef.current.isLoaded && !statusRef.current.hasFailed) return;
+    const domImg = imgRef.current;
+    if (domImg?.complete && domImg.naturalWidth > 120) {
+      if (domImg.currentSrc) markUrlLoaded(domImg.currentSrc);
+      setHasFailed(false);
+      setIsLoaded(true);
+      return;
+    }
+    if (candidates.length === 0) return;
+
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    retriedOnceRef.current = false;
+    rescueTriedRef.current = false;
+    reportedSrcRef.current = '';
+    setRescuedUri(null);
+    setIdx(0);
+    setHasFailed(false);
+    setIsLoaded(isUrlInstantlyReady(candidates[0] || ''));
+  };
+
+  // Subscribe to global retry bus (ignores healthy loaded images completely!)
   useEffect(() => {
     mountedRef.current = true;
-    const onGlobalRetry = (t: number) => setGlobalTick(t);
+    const onGlobalRetry = () => {
+      if (!mountedRef.current) return;
+      retryIfFailed.current();
+    };
     retryListeners.add(onGlobalRetry);
     return () => {
       mountedRef.current = false;
@@ -232,8 +297,21 @@ export const ResilientArtwork = memo(function ResilientArtwork({
     };
   }, []);
 
-  // Reset candidate index cleanly whenever src, trackId, or retry ticks change
+  // Reset ONLY when normalized artwork URL or trackId genuinely changes to a different image
   useEffect(() => {
+    const identityKey = `${trackId || ''}::${normalizedSrc}`;
+    if (statusRef.current.prevKey === identityKey) {
+      // Same track & URL — if explicit retryKey changed, retry ONLY if currently failed
+      if (statusRef.current.prevRetryKey !== retryKey) {
+        statusRef.current.prevRetryKey = retryKey;
+        retryIfFailed.current();
+      }
+      return;
+    }
+
+    statusRef.current.prevKey = identityKey;
+    statusRef.current.prevRetryKey = retryKey;
+
     if (retryTimerRef.current !== null) {
       window.clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
@@ -242,34 +320,54 @@ export const ResilientArtwork = memo(function ResilientArtwork({
     rescueTriedRef.current = false;
     reportedSrcRef.current = '';
     setRescuedUri(null);
-    setIdx(0);
-    setFailedAll(candidates.length === 0);
-    const first = candidates[0] || '';
-    setLoaded(first.startsWith('data:'));
-  }, [candidatesKey, trackId, retryKey, globalTick]);
 
-  // Automatically retry failed artwork when connectivity returns
+    // If a known-good fallback or primary URL is already cached as loaded, jump straight to it with zero flash
+    const cachedLoadedIdx = candidates.findIndex((u) => isUrlInstantlyReady(u));
+    if (cachedLoadedIdx >= 0) {
+      setIdx(cachedLoadedIdx);
+      setHasFailed(false);
+      setIsLoaded(true);
+      return;
+    }
+
+    setIdx(0);
+    setHasFailed(candidates.length === 0);
+    setIsLoaded(false);
+  }, [normalizedSrc, trackId, candidatesKey, retryKey, candidates]);
+
+  // Synchronously flip isLoaded=true if DOM <img> already completed from browser cache
   useEffect(() => {
-    if (!failedAll) return;
+    const img = imgRef.current;
+    if (
+      !isLoaded &&
+      !hasFailed &&
+      img?.complete &&
+      img.naturalWidth > 120
+    ) {
+      const url = rescuedUri || candidates[idx] || '';
+      if (url) markUrlLoaded(url);
+      setIsLoaded(true);
+      setHasFailed(false);
+    }
+  }, [isLoaded, hasFailed, rescuedUri, candidates, idx]);
+
+  // Automatically retry genuinely failed artwork when connectivity returns
+  useEffect(() => {
+    if (!hasFailed) return;
     const onOnline = () => {
       if (!mountedRef.current) return;
-      retriedOnceRef.current = false;
-      rescueTriedRef.current = false;
-      setRescuedUri(null);
-      setIdx(0);
-      setFailedAll(candidates.length === 0);
-      setLoaded(false);
+      retryIfFailed.current();
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
-  }, [failedAll, candidates.length]);
+  }, [hasFailed]);
 
   const currentUrl = rescuedUri || candidates[idx] || '';
   const shouldCrop4x3 = Boolean(!rescuedUri && currentUrl && isLetterboxed4x3YtThumb(currentUrl));
 
   const advanceOrRescue = () => {
     if (idx + 1 < candidates.length) {
-      setLoaded(false);
+      setIsLoaded(isUrlInstantlyReady(candidates[idx + 1] || ''));
       setIdx((prev) => prev + 1);
       return;
     }
@@ -279,7 +377,7 @@ export const ResilientArtwork = memo(function ResilientArtwork({
       retriedOnceRef.current = true;
       retryTimerRef.current = window.setTimeout(() => {
         if (!mountedRef.current) return;
-        setLoaded(false);
+        setIsLoaded(false);
         setIdx(0);
       }, 1500);
       return;
@@ -295,18 +393,18 @@ export const ResilientArtwork = memo(function ResilientArtwork({
         if (!mountedRef.current) return;
         if (dataUri) {
           setRescuedUri(dataUri);
-          setLoaded(false);
-          setFailedAll(false);
+          setIsLoaded(true);
+          setHasFailed(false);
         } else {
-          setFailedAll(true);
-          setLoaded(true);
+          setHasFailed(true);
+          setIsLoaded(false);
         }
       });
       return;
     }
 
-    setFailedAll(true);
-    setLoaded(true);
+    setHasFailed(true);
+    setIsLoaded(false);
   };
 
   const handleLoad = (e: SyntheticEvent<HTMLImageElement>) => {
@@ -322,15 +420,15 @@ export const ResilientArtwork = memo(function ResilientArtwork({
       return;
     }
 
-    setLoaded(true);
-    setFailedAll(false);
+    const healedUrl = rescuedUri || currentUrl;
+    if (healedUrl) markUrlLoaded(healedUrl);
+    setIsLoaded(true);
+    setHasFailed(false);
 
     // Self-heal when a fallback URL succeeded after primary failed
-    const primaryNorm = normalizeHttps(src || '');
-    const healedUrl = rescuedUri || currentUrl;
     if (
       healedUrl &&
-      healedUrl !== primaryNorm &&
+      healedUrl !== normalizedSrc &&
       reportedSrcRef.current !== healedUrl
     ) {
       reportedSrcRef.current = healedUrl;
@@ -343,14 +441,14 @@ export const ResilientArtwork = memo(function ResilientArtwork({
 
   return (
     <div className={`relative overflow-hidden bg-white/[0.05] shrink-0 ${className}`}>
-      {!loaded && !failedAll && (
+      {!isLoaded && !hasFailed && (
         <div
           aria-hidden="true"
           className="absolute inset-0 artwork-shimmer pointer-events-none"
         />
       )}
 
-      {failedAll || !currentUrl ? (
+      {hasFailed || !currentUrl ? (
         <div
           aria-label={alt}
           className="h-full w-full flex items-center justify-center"
@@ -363,6 +461,7 @@ export const ResilientArtwork = memo(function ResilientArtwork({
         </div>
       ) : (
         <img
+          ref={imgRef}
           src={currentUrl}
           alt={alt}
           loading="lazy"
@@ -370,8 +469,8 @@ export const ResilientArtwork = memo(function ResilientArtwork({
           referrerPolicy="no-referrer"
           onLoad={handleLoad}
           onError={advanceOrRescue}
-          className={`h-full w-full object-cover transition-opacity duration-300 ${
-            loaded ? 'opacity-100' : 'opacity-0'
+          className={`h-full w-full object-cover transition-opacity duration-200 ${
+            isLoaded ? 'opacity-100' : 'opacity-0'
           } ${shouldCrop4x3 ? 'scale-[1.35]' : ''} ${imgClassName}`}
         />
       )}
