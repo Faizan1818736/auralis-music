@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   AppStyleId,
   ExtractedPalette,
@@ -338,12 +338,15 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     applyAdaptiveVars(adaptivePalette);
   }, [adaptivePalette]);
 
+  const paletteSeqRef = useRef(0);
   const updateAdaptiveFromArtwork = useCallback((artworkUrl: string, seed = '') => {
+    const seq = ++paletteSeqRef.current;
     if (!artworkUrl) {
       setAdaptivePalette(DEFAULT_ADAPTIVE_PALETTE);
       return;
     }
     extractPaletteFromImage(artworkUrl, seed).then((extracted) => {
+      if (seq !== paletteSeqRef.current) return;
       setAdaptivePalette(extracted || deterministicPalette(seed));
     });
   }, []);

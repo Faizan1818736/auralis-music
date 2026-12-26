@@ -800,7 +800,7 @@ export function NowPlayingSheet() {
                             : 'rounded-2xl'
                       }`}
                       style={{
-                        background: `radial-gradient(circle, rgba(${adaptivePalette.primaryRgb}, 0.42) 0%, rgba(${adaptivePalette.primaryRgb}, 0.12) 48%, transparent 74%)`,
+                        background: `radial-gradient(circle, rgba(${adaptivePalette.primaryRgb}, 0.44) 0%, rgba(${adaptivePalette.secondaryRgb}, 0.16) 48%, transparent 74%)`,
                       }}
                     />
                     <div

@@ -6,14 +6,11 @@ import {
   RIPPLE_RING_SIZE,
   visualizerBridge,
 } from '../services/visualizerBridge';
+import { extractAdaptivePalette } from '../utils/colorExtractor';
 import {
-  buildWavePalette,
   classifyLiveMood,
   detectMetadataMood,
-  extractArtworkMoodColors,
-  mixRgb,
-  rgbToCss,
-  type ArtworkColors,
+  parseRgbString,
   type LightingMood,
   type RgbTuple,
 } from '../utils/moodLighting';
@@ -36,48 +33,68 @@ interface SpectrumWaveLayerProps {
   adaptivePalette: ExtractedPalette;
 }
 
-function paintUpperSprite(ctx: CanvasRenderingContext2D, primary: RgbTuple, core: RgbTuple): void {
+function paintUpperSprite(
+  ctx: CanvasRenderingContext2D,
+  pr: number,
+  pg: number,
+  pb: number,
+  hr: number,
+  hg: number,
+  hb: number,
+): void {
   ctx.clearRect(0, 0, SPRITE_W, SPRITE_H);
   const g = ctx.createLinearGradient(0, 0, 0, SPRITE_H);
-  g.addColorStop(0.0, `rgba(${rgbToCss(primary)}, 0)`);
-  g.addColorStop(0.28, `rgba(${rgbToCss(primary)}, 0.52)`);
-  g.addColorStop(0.68, `rgba(${rgbToCss(primary)}, 0.94)`);
-  g.addColorStop(0.92, `rgba(${rgbToCss(core)}, 0.96)`);
-  g.addColorStop(1.0, `rgba(${rgbToCss(core)}, 0.85)`);
+  g.addColorStop(0.0, `rgba(${pr}, ${pg}, ${pb}, 0)`);
+  g.addColorStop(0.24, `rgba(${pr}, ${pg}, ${pb}, 0.62)`);
+  g.addColorStop(0.68, `rgba(${pr}, ${pg}, ${pb}, 0.96)`);
+  g.addColorStop(0.92, `rgba(${hr}, ${hg}, ${hb}, 0.96)`);
+  g.addColorStop(1.0, `rgba(${hr}, ${hg}, ${hb}, 0.88)`);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, SPRITE_W, SPRITE_H);
 }
 
-function paintLowerSprite(ctx: CanvasRenderingContext2D, secondary: RgbTuple, core: RgbTuple): void {
+function paintLowerSprite(
+  ctx: CanvasRenderingContext2D,
+  sr: number,
+  sg: number,
+  sb: number,
+  hr: number,
+  hg: number,
+  hb: number,
+): void {
   ctx.clearRect(0, 0, SPRITE_W, SPRITE_H);
   const g = ctx.createLinearGradient(0, 0, 0, SPRITE_H);
-  g.addColorStop(0.0, `rgba(${rgbToCss(core)}, 0.78)`);
-  g.addColorStop(0.18, `rgba(${rgbToCss(secondary)}, 0.82)`);
-  g.addColorStop(0.62, `rgba(${rgbToCss(secondary)}, 0.34)`);
-  g.addColorStop(1.0, `rgba(${rgbToCss(secondary)}, 0)`);
+  g.addColorStop(0.0, `rgba(${hr}, ${hg}, ${hb}, 0.72)`);
+  g.addColorStop(0.20, `rgba(${sr}, ${sg}, ${sb}, 0.76)`);
+  g.addColorStop(0.62, `rgba(${sr}, ${sg}, ${sb}, 0.30)`);
+  g.addColorStop(1.0, `rgba(${sr}, ${sg}, ${sb}, 0)`);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, SPRITE_W, SPRITE_H);
 }
 
-function paintParticleSprite(ctx: CanvasRenderingContext2D, primary: RgbTuple, core: RgbTuple): void {
+function paintParticleSprite(
+  ctx: CanvasRenderingContext2D,
+  pr: number,
+  pg: number,
+  pb: number,
+  hr: number,
+  hg: number,
+  hb: number,
+): void {
   const half = PARTICLE_SPRITE_SIZE * 0.5;
   ctx.clearRect(0, 0, PARTICLE_SPRITE_SIZE, PARTICLE_SPRITE_SIZE);
   const g = ctx.createRadialGradient(half, half, 0, half, half, half);
-  g.addColorStop(0.0, `rgba(${rgbToCss(core)}, 1)`);
-  g.addColorStop(0.35, `rgba(${rgbToCss(primary)}, 0.82)`);
-  g.addColorStop(1.0, `rgba(${rgbToCss(primary)}, 0)`);
+  g.addColorStop(0.0, `rgba(${hr}, ${hg}, ${hb}, 1)`);
+  g.addColorStop(0.35, `rgba(${pr}, ${pg}, ${pb}, 0.84)`);
+  g.addColorStop(1.0, `rgba(${pr}, ${pg}, ${pb}, 0)`);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, PARTICLE_SPRITE_SIZE, PARTICLE_SPRITE_SIZE);
-}
-
-function rgbDiff(a: RgbTuple, b: RgbTuple): number {
-  return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
 }
 
 /**
  * Ultra-smooth 60 FPS adaptive vertical-ray spectrum wave (bounded compact strip).
  * - Uses two pre-rendered 4×128 offscreen ray sprites blitted with `ctx.drawImage(...)` (< 1ms/frame).
- * - Rebuilds sprites ONLY when extracted/crossfaded RGB colors shift noticeably.
+ * - Zero-allocation Float32Array color lerp (~6%/frame, ~500ms settle) synced to real cover colors.
  * - ZERO `ctx.shadowBlur`, ZERO `ctx.filter`, ZERO `mix-blend-screen`, ZERO React setState in rAF.
  * - Smoothly collapses to a calm horizontal line and halts rAF completely when paused/silent/hidden/off.
  */
@@ -91,9 +108,17 @@ export function SpectrumWaveLayer({
   adaptivePalette,
 }: SpectrumWaveLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const artColorsRef = useRef<ArtworkColors | null>(null);
   const metaMoodRef = useRef<LightingMood>('romantic');
   const wakeRef = useRef<(() => void) | null>(null);
+
+  // Zero-allocation color lerp buffers: [pR, pG, pB, sR, sG, sB, hR, hG, hB]
+  const currentRgbRef = useRef<Float32Array>(
+    new Float32Array([94, 181, 255, 130, 165, 255, 215, 235, 255]),
+  );
+  const targetRgbRef = useRef<Float32Array>(
+    new Float32Array([94, 181, 255, 130, 165, 255, 215, 235, 255]),
+  );
+  const colorsSeededRef = useRef(false);
 
   // Pre-allocated math buffers & 60-particle pool (zero GC churn inside rAF)
   const upperHeightsRef = useRef<Float32Array>(new Float32Array(RAY_COUNT));
@@ -130,27 +155,66 @@ export function SpectrumWaveLayer({
     wakeRef.current?.();
   }, [isPlaying, intensityPct, mode]);
 
-  // Extract 24x24 artwork colors & metadata mood bias per track
+  // Extract genuine 2-color vibrant palette per track (also refreshes when reopening Now Playing)
   useEffect(() => {
     if (mode === 'off') return;
     let cancelled = false;
     metaMoodRef.current = detectMetadataMood(track, lyricsHint);
 
-    extractArtworkMoodColors(
-      track.id,
-      track.artworkUrl || track.originalArtworkUrl,
-      adaptivePalette,
-    ).then((colors) => {
-      if (!cancelled) {
-        artColorsRef.current = colors;
-        wakeRef.current?.();
+    const writeTarget = (p: RgbTuple, s: RgbTuple, h: RgbTuple) => {
+      const tgt = targetRgbRef.current;
+      tgt[0] = p[0];
+      tgt[1] = p[1];
+      tgt[2] = p[2];
+      tgt[3] = s[0];
+      tgt[4] = s[1];
+      tgt[5] = s[2];
+      tgt[6] = h[0];
+      tgt[7] = h[1];
+      tgt[8] = h[2];
+      if (!colorsSeededRef.current) {
+        currentRgbRef.current.set(tgt);
+        colorsSeededRef.current = true;
       }
+      wakeRef.current?.();
+    };
+
+    // Immediately seed from active adaptivePalette so there is zero flash on mount
+    const seedP = parseRgbString(adaptivePalette.primaryRgb, [94, 181, 255]);
+    const seedS = parseRgbString(adaptivePalette.secondaryRgb, seedP);
+    const seedH: RgbTuple = [
+      Math.round(seedP[0] + (255 - seedP[0]) * 0.58),
+      Math.round(seedP[1] + (255 - seedP[1]) * 0.58),
+      Math.round(seedP[2] + (255 - seedP[2]) * 0.58),
+    ];
+    if (!colorsSeededRef.current) {
+      writeTarget(seedP, seedS, seedH);
+    }
+
+    extractAdaptivePalette(
+      track.artworkUrl || track.originalArtworkUrl,
+      track.title || track.id,
+    ).then((pal) => {
+      if (cancelled) return;
+      const p = parseRgbString(pal.primaryRgb, seedP);
+      const s = parseRgbString(pal.secondaryRgb, seedS);
+      const h = parseRgbString(pal.highlightRgb, seedH);
+      writeTarget(p, s, h);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [mode, track.id, track.artworkUrl, track.originalArtworkUrl, lyricsHint, adaptivePalette]);
+  }, [
+    mode,
+    isVisible,
+    track.id,
+    track.artworkUrl,
+    track.originalArtworkUrl,
+    lyricsHint,
+    adaptivePalette.primaryRgb,
+    adaptivePalette.secondaryRgb,
+  ]);
 
   // Single stable rAF loop + singleton visualizerBridge lease
   useEffect(() => {
@@ -191,16 +255,16 @@ export function SpectrumWaveLayer({
     let beatArmed = true;
     let pCursor = 0;
 
-    // Crossfaded wave colors (~1.2s smooth transition)
-    let curPrimary: RgbTuple = [94, 181, 255];
-    let curSecondary: RgbTuple = [46, 214, 161];
-    let curCore: RgbTuple = [215, 240, 255];
-    let bakedPrimary: RgbTuple = [-1, -1, -1];
-    let bakedSecondary: RgbTuple = [-1, -1, -1];
-    let initializedColors = false;
+    // Baked rounded integer RGB values for dirty-checking offscreen sprite repaints
+    let bakedPR = -1;
+    let bakedPG = -1;
+    let bakedPB = -1;
+    let bakedSR = -1;
+    let bakedSG = -1;
+    let bakedSB = -1;
     let lastSpriteBakeAt = 0;
-    let spineGlowCss = `rgba(${rgbToCss(curCore)}, 0.24)`;
-    let spineCoreCss = `rgba(${rgbToCss(curCore)}, 0.90)`;
+    let spineGlowCss = 'rgba(94, 181, 255, 0.28)';
+    let spineCoreCss = 'rgba(215, 235, 255, 0.92)';
 
     const upperH = upperHeightsRef.current;
     const lowerH = lowerHeightsRef.current;
@@ -216,22 +280,41 @@ export function SpectrumWaveLayer({
 
     const updateSpritesIfNeeded = (now: number, force = false) => {
       if (!upperCtx || !lowerCtx) return;
-      const changed =
-        force ||
-        rgbDiff(curPrimary, bakedPrimary) >= 3 ||
-        rgbDiff(curSecondary, bakedSecondary) >= 3;
-      if (!changed) return;
-      if (!force && now - lastSpriteBakeAt < 70) return;
+      const cur = currentRgbRef.current;
+      const pr = Math.round(cur[0]);
+      const pg = Math.round(cur[1]);
+      const pb = Math.round(cur[2]);
+      const sr = Math.round(cur[3]);
+      const sg = Math.round(cur[4]);
+      const sb = Math.round(cur[5]);
+      const hr = Math.round(cur[6]);
+      const hg = Math.round(cur[7]);
+      const hb = Math.round(cur[8]);
+
+      const diff =
+        Math.abs(pr - bakedPR) +
+        Math.abs(pg - bakedPG) +
+        Math.abs(pb - bakedPB) +
+        Math.abs(sr - bakedSR) +
+        Math.abs(sg - bakedSG) +
+        Math.abs(sb - bakedSB);
+      if (!force && diff < 3) return;
+      if (!force && now - lastSpriteBakeAt < 45) return;
 
       lastSpriteBakeAt = now;
-      bakedPrimary = [curPrimary[0], curPrimary[1], curPrimary[2]];
-      bakedSecondary = [curSecondary[0], curSecondary[1], curSecondary[2]];
-      paintUpperSprite(upperCtx, curPrimary, curCore);
-      paintLowerSprite(lowerCtx, curSecondary, curCore);
-      if (particleCtx) paintParticleSprite(particleCtx, curPrimary, curCore);
-      spineGlowCss = `rgba(${rgbToCss(curPrimary)}, 0.28)`;
-      spineCoreCss = `rgba(${rgbToCss(curCore)}, 0.92)`;
+      bakedPR = pr;
+      bakedPG = pg;
+      bakedPB = pb;
+      bakedSR = sr;
+      bakedSG = sg;
+      bakedSB = sb;
+      paintUpperSprite(upperCtx, pr, pg, pb, hr, hg, hb);
+      paintLowerSprite(lowerCtx, sr, sg, sb, hr, hg, hb);
+      if (particleCtx) paintParticleSprite(particleCtx, pr, pg, pb, hr, hg, hb);
+      spineGlowCss = `rgba(${pr}, ${pg}, ${pb}, 0.28)`;
+      spineCoreCss = `rgba(${hr}, ${hg}, ${hb}, 0.92)`;
     };
+    updateSpritesIfNeeded(performance.now(), true);
 
     const spawnBurst = (cssW: number) => {
       const burstCount = 12;
@@ -315,8 +398,7 @@ export function SpectrumWaveLayer({
       if (disposed || document.hidden) return;
 
       const canvas = canvasRef.current;
-      const { mode: curMode, intensityPct: curPct, isPlaying: playing, adaptivePalette: pal } =
-        propsRef.current;
+      const { mode: curMode, intensityPct: curPct, isPlaying: playing } = propsRef.current;
       if (!canvas || curMode === 'off') return;
 
       const ctx = measure(canvas);
@@ -345,27 +427,15 @@ export function SpectrumWaveLayer({
         beatArmed = true;
       }
 
-      const art = artColorsRef.current || {
-        primary: pal.primaryRgb.split(',').map(Number) as RgbTuple,
-        secondary: pal.secondaryRgb.split(',').map(Number) as RgbTuple,
-        shadow: pal.tertiaryRgb.split(',').map(Number) as RgbTuple,
-      };
-      const targetWave = buildWavePalette(activeMood, art);
-
-      if (!initializedColors) {
-        curPrimary = targetWave.primary;
-        curSecondary = targetWave.secondary;
-        curCore = targetWave.core;
-        initializedColors = true;
-        updateSpritesIfNeeded(now, true);
-      } else {
-        // ~1.2s smooth crossfade on track/mood change
-        const colorAlpha = 1 - Math.exp(-dt / 0.42);
-        curPrimary = mixRgb(curPrimary, targetWave.primary, colorAlpha);
-        curSecondary = mixRgb(curSecondary, targetWave.secondary, colorAlpha);
-        curCore = mixRgb(curCore, targetWave.core, colorAlpha);
-        updateSpritesIfNeeded(now, false);
+      // Zero-allocation smooth color lerp (~6% per frame at 60 FPS -> ~500ms settle)
+      const curRgb = currentRgbRef.current;
+      const tgtRgb = targetRgbRef.current;
+      const lerpAlpha = Math.min(1, 0.06 * (dtMs / 16.667));
+      for (let c = 0; c < 9; c += 1) {
+        const diff = tgtRgb[c] - curRgb[c];
+        curRgb[c] = Math.abs(diff) < 0.25 ? tgtRgb[c] : curRgb[c] + diff * lerpAlpha;
       }
+      updateSpritesIfNeeded(now, false);
 
       const userGain = Math.max(0.5, Math.min(1.6, curPct / 140));
       const modeScale = curMode === 'subtle' ? 0.62 : 1.0;

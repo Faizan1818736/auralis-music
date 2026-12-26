@@ -1,5 +1,6 @@
 import type { ExtractedPalette, Track } from '../types/music';
 import { getCachedTrackMoodFeatures } from '../services/reccoBeatsApi';
+import { extractAdaptivePalette } from './colorExtractor';
 
 export type LightingMood = 'sad' | 'romantic' | 'hype';
 
@@ -52,13 +53,6 @@ export function rgbToCss(c: RgbTuple): string {
   return `${c[0]}, ${c[1]}, ${c[2]}`;
 }
 
-function rgbSaturation(c: RgbTuple): number {
-  const max = Math.max(c[0], c[1], c[2]) / 255;
-  const min = Math.min(c[0], c[1], c[2]) / 255;
-  if (max <= 0) return 0;
-  return (max - min) / max;
-}
-
 function boostSaturation(c: RgbTuple, amount = 0.25): RgbTuple {
   const lum = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
   return [
@@ -70,140 +64,45 @@ function boostSaturation(c: RgbTuple, amount = 0.25): RgbTuple {
 
 function fallbackColorsFromPalette(palette: ExtractedPalette): ArtworkColors {
   const primary = parseRgbString(palette.primaryRgb, [94, 181, 255]);
-  const secondary = parseRgbString(palette.secondaryRgb, [46, 214, 161]);
+  const secondary = parseRgbString(palette.secondaryRgb, primary);
   const shadow = mixRgb(parseRgbString(palette.tertiaryRgb, [24, 34, 68]), [12, 16, 30], 0.55);
   return { primary, secondary, shadow };
 }
 
 /**
- * Extracts 3 colors (primary, secondary, shadow tone) from artwork via a tiny 24x24 canvas.
- * Cached per track ID; cleanly falls back to the active Auralis theme palette on CORS errors.
+ * Extracts authentic 3 colors (primary, secondary, ambient shadow) via the CORS-proof
+ * 36-bucket HSL extractor (uses CapacitorHttp fallback on native Android).
  */
 export async function extractArtworkMoodColors(
   trackId: string,
   artworkUrl: string | undefined,
   fallbackPalette: ExtractedPalette,
 ): Promise<ArtworkColors> {
-  if (trackId && artworkColorCache.has(trackId)) {
-    return artworkColorCache.get(trackId)!;
+  const cacheKey = artworkUrl || trackId;
+  if (cacheKey && artworkColorCache.has(cacheKey)) {
+    return artworkColorCache.get(cacheKey)!;
   }
   const fallback = fallbackColorsFromPalette(fallbackPalette);
   if (!artworkUrl) return fallback;
 
-  return new Promise<ArtworkColors>((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.decoding = 'async';
-
-    let done = false;
-    const finish = (colors: ArtworkColors) => {
-      if (done) return;
-      done = true;
-      if (trackId) {
-        if (artworkColorCache.size > 80) {
-          const oldest = artworkColorCache.keys().next().value;
-          if (oldest) artworkColorCache.delete(oldest);
-        }
-        artworkColorCache.set(trackId, colors);
+  try {
+    const pal = await extractAdaptivePalette(artworkUrl, trackId);
+    const colors: ArtworkColors = {
+      primary: parseRgbString(pal.primaryRgb, fallback.primary),
+      secondary: parseRgbString(pal.secondaryRgb, fallback.secondary),
+      shadow: parseRgbString(pal.ambientGlowRgb, fallback.shadow),
+    };
+    if (cacheKey) {
+      if (artworkColorCache.size >= 100) {
+        const oldest = artworkColorCache.keys().next().value;
+        if (oldest) artworkColorCache.delete(oldest);
       }
-      resolve(colors);
-    };
-
-    const timer = window.setTimeout(() => finish(fallback), 2500);
-
-    img.onload = () => {
-      window.clearTimeout(timer);
-      try {
-        const size = 24;
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) {
-          finish(fallback);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, size, size);
-        const { data } = ctx.getImageData(0, 0, size, size);
-
-        // Simple 6-bucket hue/lum selection for dominant vibrant + secondary + shadow tone
-        const buckets = new Map<number, { r: number; g: number; b: number; w: number; n: number }>();
-        let darkR = 0;
-        let darkG = 0;
-        let darkB = 0;
-        let darkN = 0;
-
-        for (let i = 0; i < data.length; i += 4) {
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-          const a = data[i + 3];
-          if (a < 180) continue;
-          const lum = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
-
-          if (lum < 0.28) {
-            darkR += r;
-            darkG += g;
-            darkB += b;
-            darkN += 1;
-            continue;
-          }
-          if (lum > 0.92) continue;
-
-          const sat = rgbSaturation([r, g, b]);
-          const qKey = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
-          const weight = 0.35 + sat * 1.65;
-          const cur = buckets.get(qKey);
-          if (cur) {
-            cur.r += r * weight;
-            cur.g += g * weight;
-            cur.b += b * weight;
-            cur.w += weight;
-            cur.n += 1;
-          } else {
-            buckets.set(qKey, { r: r * weight, g: g * weight, b: b * weight, w: weight, n: 1 });
-          }
-        }
-
-        const ranked = Array.from(buckets.values())
-          .sort((a, b) => b.w - a.w)
-          .map((e) => [
-            Math.round(e.r / e.w),
-            Math.round(e.g / e.w),
-            Math.round(e.b / e.w),
-          ] as RgbTuple);
-
-        const primary = ranked[0] ? boostSaturation(ranked[0], 0.18) : fallback.primary;
-        let secondary = ranked[1] ? boostSaturation(ranked[1], 0.15) : fallback.secondary;
-        // Ensure secondary is visibly distinct from primary
-        if (
-          Math.abs(secondary[0] - primary[0]) +
-            Math.abs(secondary[1] - primary[1]) +
-            Math.abs(secondary[2] - primary[2]) <
-          65
-        ) {
-          secondary = ranked[2] || mixRgb(primary, fallback.secondary, 0.55);
-        }
-
-        const shadow: RgbTuple =
-          darkN > 0
-            ? [Math.round(darkR / darkN), Math.round(darkG / darkN), Math.round(darkB / darkN)]
-            : mixRgb(primary, [10, 14, 28], 0.72);
-
-        finish({ primary, secondary, shadow });
-      } catch {
-        // CORS taint or decode error -> clean fallback
-        finish(fallback);
-      }
-    };
-
-    img.onerror = () => {
-      window.clearTimeout(timer);
-      finish(fallback);
-    };
-
-    img.src = artworkUrl;
-  });
+      artworkColorCache.set(cacheKey, colors);
+    }
+    return colors;
+  } catch {
+    return fallback;
+  }
 }
 
 function liftVividGlowRgb(c: RgbTuple): RgbTuple {
@@ -225,95 +124,26 @@ export async function extractVibrantGlowColor(
   artworkUrl: string | undefined,
   fallbackAccentRgb: RgbTuple,
 ): Promise<RgbTuple> {
-  if (trackId && glowColorCache.has(trackId)) {
-    return glowColorCache.get(trackId)!;
+  const cacheKey = artworkUrl || trackId;
+  if (cacheKey && glowColorCache.has(cacheKey)) {
+    return glowColorCache.get(cacheKey)!;
   }
   if (!artworkUrl) return liftVividGlowRgb(fallbackAccentRgb);
 
-  return new Promise<RgbTuple>((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.decoding = 'async';
-
-    let settled = false;
-    const finish = (rgb: RgbTuple, cacheIt: boolean) => {
-      if (settled) return;
-      settled = true;
-      if (cacheIt && trackId) {
-        if (glowColorCache.size > 100) {
-          const oldest = glowColorCache.keys().next().value;
-          if (oldest) glowColorCache.delete(oldest);
-        }
-        glowColorCache.set(trackId, rgb);
+  try {
+    const pal = await extractAdaptivePalette(artworkUrl, trackId);
+    const rgb = parseRgbString(pal.primaryRgb, liftVividGlowRgb(fallbackAccentRgb));
+    if (cacheKey) {
+      if (glowColorCache.size >= 100) {
+        const oldest = glowColorCache.keys().next().value;
+        if (oldest) glowColorCache.delete(oldest);
       }
-      resolve(rgb);
-    };
-
-    const timer = window.setTimeout(() => finish(liftVividGlowRgb(fallbackAccentRgb), false), 2500);
-
-    img.onload = () => {
-      window.clearTimeout(timer);
-      try {
-        const size = 32;
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) {
-          finish(liftVividGlowRgb(fallbackAccentRgb), false);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, size, size);
-        const { data } = ctx.getImageData(0, 0, size, size);
-
-        let rSum = 0;
-        let gSum = 0;
-        let bSum = 0;
-        let wSum = 0;
-        let vividPixels = 0;
-
-        for (let i = 0; i < data.length; i += 4) {
-          const a = data[i + 3];
-          if (a < 180) continue;
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-          const [, s, l] = rgbToHsl([r, g, b]);
-          if (l < 0.14 || l > 0.92) continue;
-          if (s >= 0.18) {
-            vividPixels += 1;
-            const w = s * s * (1 - Math.abs(l - 0.5) * 1.4) + 0.05;
-            rSum += r * w;
-            gSum += g * w;
-            bSum += b * w;
-            wSum += w;
-          }
-        }
-
-        // Near-grayscale artwork -> fall back cleanly to active theme accent
-        if (vividPixels < 12 || wSum <= 0.1) {
-          finish(liftVividGlowRgb(fallbackAccentRgb), true);
-          return;
-        }
-
-        const avg: RgbTuple = [
-          Math.round(rSum / wSum),
-          Math.round(gSum / wSum),
-          Math.round(bSum / wSum),
-        ];
-        finish(liftVividGlowRgb(avg), true);
-      } catch {
-        finish(liftVividGlowRgb(fallbackAccentRgb), false);
-      }
-    };
-
-    img.onerror = () => {
-      window.clearTimeout(timer);
-      finish(liftVividGlowRgb(fallbackAccentRgb), false);
-    };
-
-    img.src = artworkUrl;
-  });
+      glowColorCache.set(cacheKey, rgb);
+    }
+    return rgb;
+  } catch {
+    return liftVividGlowRgb(fallbackAccentRgb);
+  }
 }
 
 /**
@@ -401,37 +231,34 @@ export function classifyLiveMood(
  */
 export function buildMoodPalette(mood: LightingMood, art: ArtworkColors): MoodPalette {
   if (mood === 'sad') {
-    // Rich, unmistakably visible deep indigo / ocean-blue / cool violet mist
     return {
       mood: 'sad',
-      c1: mixRgb([58, 108, 255], boostSaturation(art.primary, 0.25), 0.28),
-      c2: mixRgb([36, 152, 232], boostSaturation(art.secondary, 0.2), 0.24),
-      c3: mixRgb([118, 78, 238], art.shadow, 0.18),
-      baseBrightness: 0.68, // clearly visible 0.55–0.80 mist presence
+      c1: boostSaturation(art.primary, 0.22),
+      c2: boostSaturation(art.secondary, 0.20),
+      c3: mixRgb(art.shadow, art.primary, 0.35),
+      baseBrightness: 0.68,
       breathPeriodSec: 6.4,
-      beatGain: 0.28, // gentle surge, zero harsh strobing
+      beatGain: 0.28,
     };
   }
 
   if (mood === 'hype') {
-    // Boosted-saturation vibrant album-art colors with punchy beat response
     return {
       mood: 'hype',
-      c1: boostSaturation(art.primary, 0.52),
-      c2: boostSaturation(art.secondary, 0.48),
-      c3: boostSaturation(mixRgb(art.primary, art.secondary, 0.5), 0.45),
+      c1: boostSaturation(art.primary, 0.45),
+      c2: boostSaturation(art.secondary, 0.40),
+      c3: boostSaturation(mixRgb(art.primary, art.secondary, 0.5), 0.38),
       baseBrightness: 0.96,
       breathPeriodSec: 3.1,
       beatGain: 1.0,
     };
   }
 
-  // Romantic / Acoustic / Lo-Fi: luminous warm amber, rose, and copper aurora waves
   return {
     mood: 'romantic',
-    c1: mixRgb([255, 148, 86], boostSaturation(art.primary, 0.3), 0.34), // warm copper / amber
-    c2: mixRgb([246, 98, 146], boostSaturation(art.secondary, 0.28), 0.30), // luminous rose
-    c3: mixRgb([196, 86, 186], art.primary, 0.26), // velvet dusk glow
+    c1: boostSaturation(art.primary, 0.28),
+    c2: boostSaturation(art.secondary, 0.25),
+    c3: mixRgb(art.primary, art.secondary, 0.5),
     baseBrightness: 0.80,
     breathPeriodSec: 4.8,
     beatGain: 0.58,
@@ -482,38 +309,26 @@ export interface WaveColorPair {
 }
 
 /**
- * Ensures two vivid, harmonious yet contrasting RGB colors derived from the active song's artwork
- * so even dark or muted album covers produce crisp, luminous vertical light rays.
+ * Preserves the cover's authentic primary and secondary colors with zero artificial
+ * large hue rotations (monochrome covers shift only ±20° analogous, never into neon green).
  */
-export function buildWavePalette(mood: LightingMood, art: ArtworkColors): WaveColorPair {
+export function buildWavePalette(_mood: LightingMood, art: ArtworkColors): WaveColorPair {
   const [h1, s1, l1] = rgbToHsl(art.primary);
   const [h2, s2, l2] = rgbToHsl(art.secondary);
 
-  const satFloor = mood === 'hype' ? 0.78 : mood === 'sad' ? 0.62 : 0.70;
-  const lumMin = mood === 'sad' ? 0.50 : 0.56;
-  const lumMax = mood === 'hype' ? 0.68 : 0.64;
+  const pS = Math.max(0.65, Math.min(0.94, s1));
+  const pL = Math.max(0.52, Math.min(0.68, l1));
 
-  const pH = mood === 'sad' ? h1 * 0.35 + 0.60 * 0.65 : h1;
-  const pS = Math.max(satFloor, Math.min(0.96, s1 + 0.22));
-  const pL = Math.max(lumMin, Math.min(lumMax, l1 + 0.14));
-
-  // If artwork secondary hue is too close to primary, shift ~0.16..0.38 around the wheel for crisp contrast
-  let hueDiff = Math.abs(h2 - pH);
+  let hueDiff = Math.abs(h2 - h1);
   if (hueDiff > 0.5) hueDiff = 1 - hueDiff;
-  const secHue =
-    hueDiff < 0.08
-      ? mood === 'sad'
-        ? pH - 0.12
-        : pH + 0.28
-      : mood === 'sad'
-        ? h2 * 0.35 + 0.52 * 0.65
-        : h2;
-  const secS = Math.max(satFloor * 0.92, Math.min(0.95, s2 + 0.20));
-  const secL = Math.max(lumMin - 0.02, Math.min(lumMax - 0.02, l2 + 0.12));
+  // Only shift tight ±20° (0.055) analogous if secondary is effectively identical to primary
+  const secHue = hueDiff < 0.04 ? (h1 + 20 / 360) % 1 : h2;
+  const secS = Math.max(0.62, Math.min(0.92, s2));
+  const secL = Math.max(0.50, Math.min(0.66, l2));
 
-  const primary = hslToRgb(pH, pS, pL);
+  const primary = hslToRgb(h1, pS, pL);
   const secondary = hslToRgb(secHue, secS, secL);
-  const core = mixRgb(mixRgb(primary, secondary, 0.45), [255, 255, 255], 0.62);
+  const core = hslToRgb(h1, Math.min(0.62, Math.max(0.48, pS * 0.65)), 0.84);
 
   return { primary, secondary, core };
 }
