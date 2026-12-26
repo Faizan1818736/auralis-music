@@ -2572,7 +2572,85 @@ export async function searchYouTubeMusic(
   }
 }
 
-function extractContinuationToken(data: Record<string, unknown>): string | null {
+function extractContinuationToken(
+  data: Record<string, unknown>,
+  seenTokens?: Set<string>,
+): string | null {
+  const accept = (tok: unknown): string | null => {
+    if (typeof tok !== 'string') return null;
+    const trimmed = tok.trim();
+    if (!trimmed) return null;
+    if (seenTokens?.has(trimmed)) return null;
+    return trimmed;
+  };
+
+  // Priority 1: Check explicit YouTube Music & YouTube playlist shelf continuation shapes first
+  const checkPriority = (node: unknown): string | null => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = checkPriority(child);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    const obj = node as Record<string, unknown>;
+
+    // WEB_REMIX: musicPlaylistShelfRenderer.continuations[0].nextContinuationData.continuation
+    if (obj.musicPlaylistShelfRenderer && typeof obj.musicPlaylistShelfRenderer === 'object') {
+      const shelf = obj.musicPlaylistShelfRenderer as {
+        continuations?: Array<{ nextContinuationData?: { continuation?: string } }>;
+        contents?: unknown[];
+      };
+      const firstCont = accept(shelf.continuations?.[0]?.nextContinuationData?.continuation);
+      if (firstCont) return firstCont;
+      if (Array.isArray(shelf.contents)) {
+        for (let i = shelf.contents.length - 1; i >= 0; i -= 1) {
+          const item = shelf.contents[i] as {
+            continuationItemRenderer?: {
+              continuationEndpoint?: { continuationCommand?: { token?: string } };
+            };
+          };
+          const tok = accept(item?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token);
+          if (tok) return tok;
+        }
+      }
+    }
+
+    // WEB: playlistVideoListRenderer continuations / trailing continuationItemRenderer
+    if (obj.playlistVideoListRenderer && typeof obj.playlistVideoListRenderer === 'object') {
+      const list = obj.playlistVideoListRenderer as {
+        continuations?: Array<{ nextContinuationData?: { continuation?: string } }>;
+        contents?: unknown[];
+      };
+      const firstCont = accept(list.continuations?.[0]?.nextContinuationData?.continuation);
+      if (firstCont) return firstCont;
+      if (Array.isArray(list.contents)) {
+        for (let i = list.contents.length - 1; i >= 0; i -= 1) {
+          const item = list.contents[i] as {
+            continuationItemRenderer?: {
+              continuationEndpoint?: { continuationCommand?: { token?: string } };
+            };
+          };
+          const tok = accept(item?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token);
+          if (tok) return tok;
+        }
+      }
+    }
+
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') {
+        const hit = checkPriority(val);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+
+  const priorityHit = checkPriority(data);
+  if (priorityHit) return priorityHit;
+
+  // Priority 2: General continuationItemRenderer / nextContinuationData fallback (handles appendContinuationItemsAction responses)
   let found: string | null = null;
   const walk = (node: unknown) => {
     if (!node || typeof node !== 'object' || found) return;
@@ -2581,21 +2659,23 @@ function extractContinuationToken(data: Record<string, unknown>): string | null 
       return;
     }
     const obj = node as Record<string, unknown>;
-    if (obj.nextContinuationData && typeof obj.nextContinuationData === 'object') {
-      const tok = (obj.nextContinuationData as { continuation?: string }).continuation;
-      if (tok) {
-        found = tok;
+    if (obj.continuationItemRenderer && typeof obj.continuationItemRenderer === 'object') {
+      const cmd = accept(
+        (
+          obj.continuationItemRenderer as {
+            continuationEndpoint?: { continuationCommand?: { token?: string } };
+          }
+        )?.continuationEndpoint?.continuationCommand?.token,
+      );
+      if (cmd) {
+        found = cmd;
         return;
       }
     }
-    if (obj.continuationItemRenderer && typeof obj.continuationItemRenderer === 'object') {
-      const cmd = (
-        obj.continuationItemRenderer as {
-          continuationEndpoint?: { continuationCommand?: { token?: string } };
-        }
-      )?.continuationEndpoint?.continuationCommand?.token;
-      if (cmd) {
-        found = cmd;
+    if (obj.nextContinuationData && typeof obj.nextContinuationData === 'object') {
+      const tok = accept((obj.nextContinuationData as { continuation?: string }).continuation);
+      if (tok) {
+        found = tok;
         return;
       }
     }
@@ -2674,6 +2754,12 @@ function extractCollectionHeader(
   return { title, subtitle, artworkUrl, year };
 }
 
+interface BrowseTrackCounters {
+  rawCount: number;
+  duplicateCount: number;
+  unavailableCount: number;
+}
+
 function extractTracksFromBrowseNode(
   data: Record<string, unknown>,
   seen: Set<string>,
@@ -2681,6 +2767,7 @@ function extractTracksFromBrowseNode(
   maxTracks: number,
   fallbackAlbum: string,
   fallbackArtwork: string,
+  counters?: BrowseTrackCounters,
 ) {
   const walk = (node: unknown) => {
     if (!node || typeof node !== 'object' || out.length >= maxTracks) return;
@@ -2693,9 +2780,14 @@ function extractTracksFromBrowseNode(
       const r = obj.musicResponsiveListItemRenderer as Record<string, unknown>;
       const parsed = parseResponsiveListItem(r, 'song', out.length);
       if (parsed && (parsed.kind === 'song' || parsed.kind === 'video')) {
+        if (counters) counters.rawCount += 1;
         const t = parsed.track;
         const vid = t.videoId || t.id;
-        if (vid && !seen.has(vid)) {
+        if (!vid) {
+          if (counters) counters.unavailableCount += 1;
+        } else if (seen.has(vid)) {
+          if (counters) counters.duplicateCount += 1;
+        } else {
           seen.add(vid);
           out.push({
             ...t,
@@ -2703,34 +2795,41 @@ function extractTracksFromBrowseNode(
             artworkUrl: t.artworkUrl || fallbackArtwork || makeFallbackArtwork(t.title, out.length),
           });
         }
+      } else if (counters && r.flexColumns) {
+        // Deleted/private/unplayable playlist row missing a valid videoId
+        counters.rawCount += 1;
+        counters.unavailableCount += 1;
       }
       return;
     }
     if (obj.playlistVideoRenderer && typeof obj.playlistVideoRenderer === 'object') {
       const vr = obj.playlistVideoRenderer as Record<string, unknown>;
-      const vid = typeof vr.videoId === 'string' ? vr.videoId : '';
-      if (vid && !seen.has(vid)) {
-        const title = ytmRunsText(vr.title);
-        if (title) {
-          seen.add(vid);
-          const artist = (ytmRunsText(vr.shortBylineText) || 'YouTube').replace(/\s*-\s*Topic$/i, '');
-          const dur = Number(vr.lengthSeconds || 0) || parseDurationText(ytmRunsText(vr.lengthText));
-          const thumb = pickBestThumb(vr.thumbnail) || fallbackArtwork || makeFallbackArtwork(title, out.length);
-          out.push({
-            id: `yt_${vid}`,
-            source: 'youtube',
-            videoId: vid,
-            title,
-            artist,
-            album: fallbackAlbum,
-            durationSec: dur,
-            artworkUrl: thumb,
-            originalArtworkUrl: thumb,
-            streamUrl: '',
-            qualityLabel: 'YT',
-            sourceDetail: 'YouTube · Audio',
-          });
-        }
+      const vid = typeof vr.videoId === 'string' ? vr.videoId.trim() : '';
+      const title = ytmRunsText(vr.title);
+      if (counters) counters.rawCount += 1;
+      if (!vid || !title) {
+        if (counters) counters.unavailableCount += 1;
+      } else if (seen.has(vid)) {
+        if (counters) counters.duplicateCount += 1;
+      } else {
+        seen.add(vid);
+        const artist = (ytmRunsText(vr.shortBylineText) || 'YouTube').replace(/\s*-\s*Topic$/i, '');
+        const dur = Number(vr.lengthSeconds || 0) || parseDurationText(ytmRunsText(vr.lengthText));
+        const thumb = pickBestThumb(vr.thumbnail) || fallbackArtwork || makeFallbackArtwork(title, out.length);
+        out.push({
+          id: `yt_${vid}`,
+          source: 'youtube',
+          videoId: vid,
+          title,
+          artist,
+          album: fallbackAlbum,
+          durationSec: dur,
+          artworkUrl: thumb,
+          originalArtworkUrl: thumb,
+          streamUrl: '',
+          qualityLabel: 'YT',
+          sourceDetail: 'YouTube · Audio',
+        });
       }
       return;
     }
@@ -2743,12 +2842,16 @@ function extractTracksFromBrowseNode(
 
 /**
  * Fetches a YouTube Music Album (`MPRE...`) or Playlist (`VL...` / raw `PL...`) via `WEB_REMIX` `browse`.
- * Follows `continuation` tokens up to `maxTracks` (default 300).
+ * Follows `continuation` tokens up to `maxTracks` (default 2000, max 25 pages).
  * Falls back to `www.youtube.com/youtubei/v1/browse` (`WEB`) if needed for standard YT playlists.
  */
 export async function browseYouTubeMusicCollection(
   rawBrowseId: string,
-  maxTracks = 300,
+  maxTracks = 2000,
+  options?: {
+    onProgress?: (info: { loaded: number; page: number; title: string }) => void;
+    signal?: AbortSignal;
+  },
 ): Promise<CollectionDetail | null> {
   const trimmed = rawBrowseId.trim();
   if (!trimmed) return null;
@@ -2762,40 +2865,58 @@ export async function browseYouTubeMusicCollection(
 
   const seen = new Set<string>();
   const tracks: Track[] = [];
+  const counters: BrowseTrackCounters = {
+    rawCount: 0,
+    duplicateCount: 0,
+    unavailableCount: 0,
+  };
   let title = isAlbum ? 'Album' : 'Playlist';
   let subtitle = isAlbum ? 'YouTube Music Album' : 'YouTube Music Playlist';
   let artworkUrl = '';
   let year: string | undefined;
+
+  const MAX_PAGES = 25;
+  const PACE_MS = 150;
 
   const runBrowseLoop = async (
     url: string,
     headers: Record<string, string>,
     clientCtx: Record<string, unknown>,
   ) => {
-    const first = await ytmPostJson(url, { context: clientCtx, browseId }, headers, 10_000);
+    const first = await ytmPostJson(url, { context: clientCtx, browseId }, headers, 12_000);
     const hdr = extractCollectionHeader(first, title);
     title = hdr.title || title;
     subtitle = hdr.subtitle || subtitle;
     artworkUrl = hdr.artworkUrl || artworkUrl;
     year = hdr.year || year;
 
-    extractTracksFromBrowseNode(first, seen, tracks, maxTracks, title, artworkUrl);
+    extractTracksFromBrowseNode(first, seen, tracks, maxTracks, title, artworkUrl, counters);
+    options?.onProgress?.({ loaded: tracks.length, page: 1, title });
 
-    let cont = extractContinuationToken(first);
+    const seenTokens = new Set<string>();
+    let cont = extractContinuationToken(first, seenTokens);
     let pages = 0;
-    while (cont && tracks.length < maxTracks && pages < 10) {
+    while (cont && tracks.length < maxTracks && pages < MAX_PAGES) {
+      if (options?.signal?.aborted) break;
+      if (seenTokens.has(cont)) break;
+      seenTokens.add(cont);
       pages += 1;
+
+      await new Promise((resolve) => window.setTimeout(resolve, PACE_MS));
+      if (options?.signal?.aborted) break;
+
       try {
         const next = await ytmPostJson(
           url,
           { context: clientCtx, continuation: cont },
           headers,
-          10_000,
+          12_000,
         );
-        const before = tracks.length;
-        extractTracksFromBrowseNode(next, seen, tracks, maxTracks, title, artworkUrl);
-        if (tracks.length === before) break;
-        cont = extractContinuationToken(next);
+        const beforeRaw = counters.rawCount;
+        extractTracksFromBrowseNode(next, seen, tracks, maxTracks, title, artworkUrl, counters);
+        options?.onProgress?.({ loaded: tracks.length, page: pages + 1, title });
+        if (counters.rawCount === beforeRaw) break;
+        cont = extractContinuationToken(next, seenTokens);
       } catch {
         break;
       }
@@ -2810,6 +2931,9 @@ export async function browseYouTubeMusicCollection(
 
   // Fallback for regular YouTube playlists that WEB_REMIX hides/omits
   if (tracks.length === 0 && !isAlbum) {
+    counters.rawCount = 0;
+    counters.duplicateCount = 0;
+    counters.unavailableCount = 0;
     try {
       await runBrowseLoop(
         YT_WEB_BROWSE_URL,
@@ -2819,6 +2943,8 @@ export async function browseYouTubeMusicCollection(
           'Accept-Language': 'en-IN,en;q=0.9',
           Origin: 'https://www.youtube.com',
           Referer: 'https://www.youtube.com/',
+          'X-YouTube-Client-Name': '1',
+          'X-YouTube-Client-Version': '2.20250210.01.00',
         },
         {
           client: {
@@ -2826,6 +2952,7 @@ export async function browseYouTubeMusicCollection(
             clientVersion: '2.20250210.01.00',
             hl: 'en',
             gl: 'IN',
+            ...(cachedVisitorData ? { visitorData: cachedVisitorData } : {}),
           },
         },
       );
@@ -2846,6 +2973,9 @@ export async function browseYouTubeMusicCollection(
     year,
     trackCount: tracks.length,
     tracks,
+    rawCount: counters.rawCount || tracks.length,
+    duplicateCount: counters.duplicateCount,
+    unavailableCount: counters.unavailableCount,
   };
 }
 

@@ -23,6 +23,9 @@ export interface ImportResult {
   tracks: Track[];
   totalFound: number;
   matchedCount: number;
+  savedCount: number;
+  duplicateCount: number;
+  unavailableCount: number;
   unmatched: string[];
 }
 
@@ -283,6 +286,27 @@ async function batchMatchSongs(
 /**
  * Parses pasted plain-text lines (e.g. `Song Name - Artist` or `1. Song — Artist`).
  */
+function stripImportedTrack(t: Track): Track {
+  const out: Track = {
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    album: t.album || '',
+    durationSec: Number.isFinite(t.durationSec) ? Math.round(t.durationSec) : 0,
+    artworkUrl: t.artworkUrl || '',
+    streamUrl: '',
+    qualityLabel: t.qualityLabel || '',
+    source: t.source,
+  };
+  if (t.videoId) out.videoId = t.videoId;
+  if (t.originalArtworkUrl && t.originalArtworkUrl !== t.artworkUrl) {
+    out.originalArtworkUrl = t.originalArtworkUrl;
+  }
+  return out;
+}
+
+const MAX_IMPORT_TRACKS = 2000;
+
 export function parseSongTextList(rawText: string): PendingSong[] {
   const lines = rawText
     .split(/\r?\n/)
@@ -305,7 +329,7 @@ export function parseSongTextList(rawText: string): PendingSong[] {
       songs.push({ title: cleaned, artist: '', rawLabel: cleaned });
     }
   }
-  return songs.slice(0, 300);
+  return songs.slice(0, MAX_IMPORT_TRACKS);
 }
 
 /**
@@ -335,7 +359,7 @@ export async function importPlaylistFromUrl(
 
   const { onProgress, signal } = options;
 
-  // 1) YouTube / YouTube Music (`WEB_REMIX` browse + continuations up to 300 tracks)
+  // 1) YouTube / YouTube Music (`WEB_REMIX` browse + continuations up to 2000 tracks)
   if (source === 'youtube') {
     const listId = extractYouTubeListId(trimmed);
     if (!listId) {
@@ -344,13 +368,27 @@ export async function importPlaylistFromUrl(
 
     onProgress?.({
       phase: 'fetching',
-      message: 'Fetching YouTube playlist…',
+      message: 'Fetching playlist…',
       current: 0,
-      total: 1,
+      total: 0,
     });
 
     const browseId = listId.startsWith('VL') ? listId : `VL${listId}`;
-    const detail = await browseYouTubeMusicCollection(browseId, 300);
+    const detail = await browseYouTubeMusicCollection(browseId, MAX_IMPORT_TRACKS, {
+      signal,
+      onProgress: ({ loaded, title: detected }) => {
+        onProgress?.({
+          phase: 'fetching',
+          message:
+            loaded > 0
+              ? `Fetching playlist… ${loaded}+ songs loaded`
+              : 'Fetching playlist…',
+          current: loaded,
+          total: 0,
+          detectedTitle: detected && detected !== 'Playlist' ? detected : undefined,
+        });
+      },
+    });
     if (!detail || detail.tracks.length === 0) {
       throw new Error(
         'Could not load tracks from this YouTube playlist. Make sure it is Public or Unlisted (not Private).',
@@ -358,13 +396,20 @@ export async function importPlaylistFromUrl(
     }
 
     const title = options.customName?.trim() || detail.title || 'YouTube Playlist';
-    const deduped = dedupeTracks(detail.tracks);
+    const deduped = dedupeTracks(detail.tracks).map(stripImportedTrack);
+    const dedupeDropped = Math.max(0, detail.tracks.length - deduped.length);
+    const duplicateCount = (detail.duplicateCount || 0) + dedupeDropped;
+    const unavailableCount = detail.unavailableCount || 0;
+    const totalFound =
+      detail.rawCount && detail.rawCount >= deduped.length
+        ? detail.rawCount
+        : deduped.length + duplicateCount + unavailableCount;
 
     onProgress?.({
       phase: 'done',
-      message: `Saved ${deduped.length}/${detail.tracks.length} songs`,
+      message: `Saved ${deduped.length}/${totalFound} songs`,
       current: deduped.length,
-      total: detail.tracks.length,
+      total: totalFound,
       detectedTitle: detail.title,
     });
 
@@ -373,8 +418,11 @@ export async function importPlaylistFromUrl(
       title,
       artworkUrl: detail.artworkUrl,
       tracks: deduped,
-      totalFound: detail.tracks.length,
+      totalFound,
       matchedCount: deduped.length,
+      savedCount: deduped.length,
+      duplicateCount,
+      unavailableCount,
       unmatched: [],
     };
   }
@@ -426,9 +474,12 @@ export async function importPlaylistFromUrl(
       throw new Error('Could not match any songs from that Spotify link in your active source mode.');
     }
 
+    const leanTracks = tracks.map(stripImportedTrack);
+    const duplicateCount = Math.max(0, parsed.songs.length - unmatched.length - leanTracks.length);
+
     onProgress?.({
       phase: 'done',
-      message: `Saved ${tracks.length}/${parsed.songs.length} songs`,
+      message: `Saved ${leanTracks.length}/${parsed.songs.length} songs`,
       current: parsed.songs.length,
       total: parsed.songs.length,
       detectedTitle: parsed.title,
@@ -437,10 +488,13 @@ export async function importPlaylistFromUrl(
     return {
       source: 'spotify',
       title: finalTitle,
-      artworkUrl: parsed.artworkUrl || tracks[0]?.artworkUrl,
-      tracks,
+      artworkUrl: parsed.artworkUrl || leanTracks[0]?.artworkUrl,
+      tracks: leanTracks,
       totalFound: parsed.songs.length,
-      matchedCount: tracks.length,
+      matchedCount: leanTracks.length,
+      savedCount: leanTracks.length,
+      duplicateCount,
+      unavailableCount: unmatched.length,
       unmatched,
     };
   }
@@ -461,7 +515,8 @@ export async function importPlaylistFromUrl(
     throw new Error('Could not load songs from that JioSaavn link. Check that the URL is a valid album or playlist.');
   }
 
-  const dedupedSaavn = dedupeTracks(saavnDetail.tracks);
+  const dedupedSaavn = dedupeTracks(saavnDetail.tracks).map(stripImportedTrack);
+  const duplicateCount = Math.max(0, saavnDetail.tracks.length - dedupedSaavn.length);
   const finalSaavnTitle = options.customName?.trim() || saavnDetail.title || 'JioSaavn Playlist';
 
   onProgress?.({
@@ -479,6 +534,9 @@ export async function importPlaylistFromUrl(
     tracks: dedupedSaavn,
     totalFound: saavnDetail.tracks.length,
     matchedCount: dedupedSaavn.length,
+    savedCount: dedupedSaavn.length,
+    duplicateCount,
+    unavailableCount: 0,
     unmatched: [],
   };
 }
@@ -513,9 +571,12 @@ export async function importPlaylistFromText(
     throw new Error('Could not match any of the pasted songs. Try including artist names.');
   }
 
+  const leanTracks = tracks.map(stripImportedTrack);
+  const duplicateCount = Math.max(0, songs.length - unmatched.length - leanTracks.length);
+
   options.onProgress?.({
     phase: 'done',
-    message: `Saved ${tracks.length}/${songs.length} songs`,
+    message: `Saved ${leanTracks.length}/${songs.length} songs`,
     current: songs.length,
     total: songs.length,
     detectedTitle: title,
@@ -524,10 +585,13 @@ export async function importPlaylistFromText(
   return {
     source: 'text',
     title,
-    artworkUrl: tracks[0]?.artworkUrl,
-    tracks,
+    artworkUrl: leanTracks[0]?.artworkUrl,
+    tracks: leanTracks,
     totalFound: songs.length,
-    matchedCount: tracks.length,
+    matchedCount: leanTracks.length,
+    savedCount: leanTracks.length,
+    duplicateCount,
+    unavailableCount: unmatched.length,
     unmatched,
   };
 }

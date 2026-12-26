@@ -197,6 +197,9 @@ export interface CollectionDetail {
   year?: string;
   trackCount: number;
   tracks: Track[];
+  rawCount?: number;
+  duplicateCount?: number;
+  unavailableCount?: number;
 }
 
 export interface ArtistDetail {

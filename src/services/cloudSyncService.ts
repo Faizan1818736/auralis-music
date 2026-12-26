@@ -152,17 +152,17 @@ function compactTrack(t: Track): Track {
   const { id, title, artist, album, durationSec, artworkUrl, originalArtworkUrl, source, videoId, qualityLabel } = t;
   const out: Track = {
     id,
-    title: (title || '').slice(0, 180),
-    artist: (artist || '').slice(0, 180),
-    album: (album || '').slice(0, 120),
-    durationSec: Number.isFinite(durationSec) ? durationSec : 0,
-    artworkUrl: (artworkUrl || '').slice(0, 400),
+    title: (title || '').slice(0, 140),
+    artist: (artist || '').slice(0, 140),
+    album: album ? album.slice(0, 80) : '',
+    durationSec: Number.isFinite(durationSec) ? Math.round(durationSec) : 0,
+    artworkUrl: (artworkUrl || '').slice(0, 320),
     streamUrl: '',
-    qualityLabel: (qualityLabel || '').slice(0, 40),
+    qualityLabel: qualityLabel ? qualityLabel.slice(0, 24) : '',
     source,
   };
   if (originalArtworkUrl && originalArtworkUrl !== artworkUrl) {
-    out.originalArtworkUrl = originalArtworkUrl.slice(0, 400);
+    out.originalArtworkUrl = originalArtworkUrl.slice(0, 320);
   }
   if (videoId) out.videoId = videoId;
   return out;

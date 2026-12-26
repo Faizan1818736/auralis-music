@@ -14,6 +14,7 @@ import {
   type ImportProgress,
   type ImportResult,
 } from '../services/playlistImporter';
+import { dedupeTracks } from '../utils/dedupe';
 import { useLibrary } from '../context/LibraryContext';
 import { useBackHandler } from '../utils/backNavigation';
 
@@ -25,12 +26,19 @@ interface ImportPlaylistModalProps {
   onImported?: (playlistId: string) => void;
 }
 
+interface MergedImportMeta {
+  mergedIntoExisting: boolean;
+  addedCount: number;
+  alreadyPresentCount: number;
+  totalInPlaylist: number;
+}
+
 export function ImportPlaylistModal({
   isOpen,
   onClose,
   onImported,
 }: ImportPlaylistModalProps) {
-  const { settings, saveTracksAsPlaylist } = useLibrary();
+  const { settings, playlists, saveTracksAsPlaylist, deletePlaylist } = useLibrary();
 
   const [tab, setTab] = useState<ImportTab>('link');
   const [urlInput, setUrlInput] = useState('');
@@ -40,6 +48,7 @@ export function ImportPlaylistModal({
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
+  const [mergeMeta, setMergeMeta] = useState<MergedImportMeta | null>(null);
   const [savedPlaylistId, setSavedPlaylistId] = useState<string | null>(null);
   const [showUnmatched, setShowUnmatched] = useState(false);
 
@@ -67,6 +76,7 @@ export function ImportPlaylistModal({
       setError(null);
       setProgress(null);
       setResult(null);
+      setMergeMeta(null);
       setSavedPlaylistId(null);
       setShowUnmatched(false);
       customNameTouchedRef.current = false;
@@ -89,13 +99,14 @@ export function ImportPlaylistModal({
     progress && progress.total > 0
       ? Math.max(4, Math.min(100, Math.round((progress.current / progress.total) * 100)))
       : progress?.phase === 'fetching'
-        ? 18
+        ? Math.min(92, 18 + Math.floor((progress.current || 0) / 10))
         : 0;
 
   const handleStartImport = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setResult(null);
+    setMergeMeta(null);
     setSavedPlaylistId(null);
     setShowUnmatched(false);
 
@@ -106,7 +117,7 @@ export function ImportPlaylistModal({
       phase: 'fetching',
       message: tab === 'link' ? 'Fetching playlist…' : 'Preparing track list…',
       current: 0,
-      total: 1,
+      total: 0,
     });
 
     try {
@@ -131,9 +142,36 @@ export function ImportPlaylistModal({
             });
 
       const finalName = customName.trim() || imported.title;
-      const saved = saveTracksAsPlaylist(finalName, imported.tracks);
-      setResult({ ...imported, title: finalName });
-      setSavedPlaylistId(saved.id);
+      const existing = playlists.find(
+        (p) => p.name.trim().toLowerCase() === finalName.trim().toLowerCase(),
+      );
+
+      if (existing) {
+        const merged = dedupeTracks([...existing.tracks, ...imported.tracks]);
+        const addedCount = Math.max(0, merged.length - existing.tracks.length);
+        const alreadyPresentCount = Math.max(0, imported.tracks.length - addedCount);
+        const saved = saveTracksAsPlaylist(existing.name, merged);
+        deletePlaylist(existing.id);
+        setMergeMeta({
+          mergedIntoExisting: true,
+          addedCount,
+          alreadyPresentCount,
+          totalInPlaylist: merged.length,
+        });
+        setResult({ ...imported, title: existing.name });
+        setSavedPlaylistId(saved.id);
+      } else {
+        const saved = saveTracksAsPlaylist(finalName, imported.tracks);
+        setMergeMeta({
+          mergedIntoExisting: false,
+          addedCount: imported.tracks.length,
+          alreadyPresentCount: 0,
+          totalInPlaylist: imported.tracks.length,
+        });
+        setResult({ ...imported, title: finalName });
+        setSavedPlaylistId(saved.id);
+      }
+
       if (!customNameTouchedRef.current) {
         setCustomName(finalName);
       }
@@ -293,13 +331,17 @@ export function ImportPlaylistModal({
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-primary)] shrink-0" />
                   {progress.message}
                 </span>
-                <span className="text-[11.5px] text-white/60 tabular-nums shrink-0">
-                  {pct}%
-                </span>
+                {progress.total > 0 && (
+                  <span className="text-[11.5px] text-white/60 tabular-nums shrink-0">
+                    {pct}%
+                  </span>
+                )}
               </div>
               <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
                 <div
-                  className="h-full rounded-full transition-all duration-300"
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    progress.total === 0 ? 'animate-pulse' : ''
+                  }`}
                   style={{
                     width: `${pct}%`,
                     background:
@@ -319,19 +361,46 @@ export function ImportPlaylistModal({
           )}
 
           {/* Success Summary */}
-          {result && !importing && (
-            <div className="rounded-2xl bg-emerald-500/12 border border-emerald-400/25 p-3.5 space-y-2.5">
-              <div className="flex items-start gap-2.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
-                <div className="min-w-0 flex-1">
-                  <p className="text-[13.5px] font-bold text-white">
-                    Saved {result.matchedCount}/{result.totalFound} songs
-                  </p>
-                  <p className="text-[12px] text-emerald-100/80 truncate">
-                    Added to "{result.title}"
-                  </p>
+          {result && !importing && (() => {
+            const skipParts: string[] = [];
+            if (mergeMeta?.mergedIntoExisting && mergeMeta.alreadyPresentCount > 0) {
+              skipParts.push(`${mergeMeta.alreadyPresentCount} already in playlist`);
+            }
+            if (result.duplicateCount > 0) {
+              skipParts.push(
+                `${result.duplicateCount} ${result.duplicateCount === 1 ? 'duplicate' : 'duplicates'}`,
+              );
+            }
+            if (result.unavailableCount > 0) {
+              skipParts.push(
+                result.source === 'youtube'
+                  ? `${result.unavailableCount} unavailable on YouTube`
+                  : `${result.unavailableCount} unavailable`,
+              );
+            }
+
+            return (
+              <div className="rounded-2xl bg-emerald-500/12 border border-emerald-400/25 p-3.5 space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[13.5px] font-bold text-white">
+                      {mergeMeta?.mergedIntoExisting
+                        ? `Added ${mergeMeta.addedCount} new ${mergeMeta.addedCount === 1 ? 'song' : 'songs'} to "${result.title}" (${mergeMeta.totalInPlaylist} total)`
+                        : `Saved ${result.savedCount}/${result.totalFound} songs`}
+                    </p>
+                    {!mergeMeta?.mergedIntoExisting && (
+                      <p className="text-[12px] text-emerald-100/80 truncate">
+                        Added to "{result.title}"
+                      </p>
+                    )}
+                    {skipParts.length > 0 && (
+                      <p className="text-[11.5px] text-white/65 mt-0.5">
+                        {skipParts.join(' • ')}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
 
               {result.unmatched.length > 0 && (
                 <div>
@@ -368,8 +437,9 @@ export function ImportPlaylistModal({
                   Open Playlist
                 </button>
               )}
-            </div>
-          )}
+              </div>
+            );
+          })()}
 
           {/* Action Button */}
           {!result && (
