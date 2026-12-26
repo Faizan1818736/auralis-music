@@ -35,15 +35,6 @@ export function formatTime(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-export function getGreeting(): string {
-  const hour = new Date().getHours();
-  if (hour < 5) return 'Late night';
-  if (hour < 12) return 'Good morning';
-  if (hour < 17) return 'Good afternoon';
-  if (hour < 21) return 'Good evening';
-  return 'Good night';
-}
-
 export function normalizeCompare(text: string): string {
   return decodeHtmlEntities(text)
     .toLowerCase()

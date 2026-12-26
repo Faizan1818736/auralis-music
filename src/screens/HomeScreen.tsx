@@ -20,7 +20,6 @@ import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
 import { dedupeTracks } from '../utils/dedupe';
-import { getGreeting } from '../utils/format';
 import { triggerHaptic } from '../utils/haptics';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { AuralisLogo } from '../components/AuralisLogo';
@@ -259,10 +258,10 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     <div className="pt-safe px-4 pb-dock space-y-6">
       {/* Compact Single-Line Header Row */}
       <header className="flex items-center justify-between gap-2 pt-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <AuralisLogo size="sm" />
-          <h1 className="text-lg font-semibold tracking-tight text-white whitespace-nowrap truncate">
-            {getGreeting()}
+          <h1 className="font-display text-[20px] font-extrabold tracking-tight text-white leading-none whitespace-nowrap">
+            Auralis
           </h1>
         </div>
 
@@ -271,7 +270,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
             type="button"
             onClick={() => setAiDjOpen(true)}
             aria-label="Ask AI DJ"
-            className="ios-glass-tile inline-flex items-center gap-1.5 whitespace-nowrap min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-medium text-white/95 hover:text-white active:scale-95 transition-transform"
+            className="ios-glass-tile inline-flex items-center gap-1.5 whitespace-nowrap h-9 px-3 rounded-full text-xs font-semibold text-white/95 hover:text-white active:scale-95 transition-transform shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
             <span>AI DJ</span>
