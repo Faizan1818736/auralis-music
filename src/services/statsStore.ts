@@ -13,6 +13,7 @@ import {
   enforceArtistSpacing,
   getAlgoMode,
 } from './recommendationEngine';
+import { scheduleCloudPush } from './cloudSyncService';
 
 const STATS_KEY = 'auralis_play_stats';
 const HISTORY_KEY = 'auralis_play_history';
@@ -121,9 +122,11 @@ function writeStatsMap(map: StatsMap): void {
       trimmed[k] = v;
     }
     safeStorageSet(STATS_KEY, trimmed);
+    scheduleCloudPush();
     return;
   }
   safeStorageSet(STATS_KEY, map);
+  scheduleCloudPush();
 }
 
 function readPlayHistory(): PlayHistoryEntry[] {
@@ -162,6 +165,7 @@ function writePlayHistory(entries: PlayHistoryEntry[]): void {
       ? entries.slice(entries.length - MAX_HISTORY_ENTRIES)
       : entries;
   safeStorageSet(HISTORY_KEY, trimmed);
+  scheduleCloudPush();
 }
 
 /**

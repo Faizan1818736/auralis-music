@@ -12,6 +12,7 @@ dependencies {
     implementation project(':capacitor-app')
     implementation project(':capawesome-capacitor-live-update')
     implementation project(':capgo-capacitor-media-session')
+    implementation project(':capgo-capacitor-social-login')
 
 }
 

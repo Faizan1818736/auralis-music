@@ -16,6 +16,7 @@ import {
 } from './reccoBeatsApi';
 import { searchSaavn } from './saavnApi';
 import { searchYouTube } from './youtubeApi';
+import { CLOUD_SYNC_EVENT, scheduleCloudPush } from './cloudSyncService';
 
 export const ALGO_MODE_STORAGE_KEY = 'auralis_algo_mode';
 
@@ -79,6 +80,7 @@ export function setAlgoMode(next: AlgoMode): void {
   } catch {
     // ignore
   }
+  scheduleCloudPush({ prefsChanged: true });
   for (const cb of algoSubscribers) {
     try {
       cb(next);
@@ -87,6 +89,23 @@ export function setAlgoMode(next: AlgoMode): void {
     }
   }
   emitDiagnostics({ mode: next });
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(CLOUD_SYNC_EVENT, () => {
+    const synced = readInitialAlgoMode();
+    if (synced !== activeAlgoMode) {
+      activeAlgoMode = synced;
+      for (const cb of algoSubscribers) {
+        try {
+          cb(synced);
+        } catch {
+          // ignore
+        }
+      }
+      emitDiagnostics({ mode: synced });
+    }
+  });
 }
 
 export function subscribeAlgoMode(listener: (mode: AlgoMode) => void): () => void {

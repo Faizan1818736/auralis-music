@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "21157464770",
+    "project_id": "plated-vault-c3zd3",
+    "storage_bucket": "plated-vault-c3zd3.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:21157464770:android:66a3a6dda424a5c55ec95b",
+        "android_client_info": {
+          "package_name": "com.auralis.music"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "21157464770-grtl7jsap3ids9j15pd77beliv4hrtth.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDzXxUSJu_JNSlC7EtMSQ9Ckva6z2XzVqc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "21157464770-grtl7jsap3ids9j15pd77beliv4hrtth.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

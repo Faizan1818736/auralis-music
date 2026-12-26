@@ -32,6 +32,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { AuralisLogo } from '../components/AuralisLogo';
+import { AccountCard } from '../components/AccountCard';
 import type {
   AlgoMode,
   AudioQuality,
@@ -559,6 +560,9 @@ export function SettingsScreen() {
           Appearance, playback, storage, AI & diagnostics
         </p>
       </header>
+
+      {/* Account & Cloud Sync */}
+      <AccountCard />
 
       {/* 1. Display & Appearance */}
       <AccordionSection

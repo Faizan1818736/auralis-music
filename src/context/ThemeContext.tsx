@@ -8,6 +8,7 @@ import type {
   ThemeId,
 } from '../types/music';
 import { DEFAULT_ADAPTIVE_PALETTE, deterministicPalette, extractPaletteFromImage } from '../utils/colorExtractor';
+import { CLOUD_SYNC_EVENT, scheduleCloudPush } from '../services/cloudSyncService';
 
 export interface ThemeDefinition {
   id: ThemeId;
@@ -228,6 +229,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
+    scheduleCloudPush({ prefsChanged: true });
   }, []);
 
   const setAppStyle = useCallback((next: AppStyleId) => {
@@ -237,6 +239,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
+    scheduleCloudPush({ prefsChanged: true });
   }, []);
 
   const setGlassMode = useCallback((next: GlassMode) => {
@@ -246,6 +249,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
+    scheduleCloudPush({ prefsChanged: true });
   }, []);
 
   const setGlassBlurPx = useCallback((px: number) => {
@@ -256,6 +260,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
+    scheduleCloudPush({ prefsChanged: true });
   }, []);
 
   const setReactiveLightsMode = useCallback((next: ReactiveLightsMode) => {
@@ -265,6 +270,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
+    scheduleCloudPush({ prefsChanged: true });
   }, []);
 
   const setLightsIntensity = useCallback((pct: number) => {
@@ -275,6 +281,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
+    scheduleCloudPush({ prefsChanged: true });
   }, []);
 
   const setLightsStyle = useCallback((next: LightsStyle) => {
@@ -284,6 +291,21 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
+    scheduleCloudPush({ prefsChanged: true });
+  }, []);
+
+  useEffect(() => {
+    const onCloudSync = () => {
+      setThemeState(readInitialTheme());
+      setAppStyleState(readInitialAppStyle());
+      setGlassModeState(readInitialGlass());
+      setGlassBlurPxState(readInitialGlassBlur());
+      setReactiveLightsModeState(readInitialReactiveLights());
+      setLightsIntensityState(readInitialLightsIntensity());
+      setLightsStyleState(readInitialLightsStyle());
+    };
+    window.addEventListener(CLOUD_SYNC_EVENT, onCloudSync);
+    return () => window.removeEventListener(CLOUD_SYNC_EVENT, onCloudSync);
   }, []);
 
   useEffect(() => {

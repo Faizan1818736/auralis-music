@@ -6,6 +6,7 @@ import { NativeAudio, type EqualizerState } from '../services/nativePlugins';
 import { useLibrary } from '../context/LibraryContext';
 import { useBackHandler } from '../utils/backNavigation';
 import { safeStorageGet, safeStorageSet } from '../utils/format';
+import { CLOUD_SYNC_EVENT, scheduleCloudPush } from '../services/cloudSyncService';
 
 const EQ_STORAGE_KEY = 'auralis_eq_state';
 
@@ -84,11 +85,20 @@ export function EqualizerModal({ isOpen, onClose }: EqualizerModalProps) {
       });
   }, [isOpen]);
 
+  useEffect(() => {
+    const onCloudSync = () => {
+      setEqState(safeStorageGet<EqualizerState>(EQ_STORAGE_KEY, DEFAULT_EQ_STATE));
+    };
+    window.addEventListener(CLOUD_SYNC_EVENT, onCloudSync);
+    return () => window.removeEventListener(CLOUD_SYNC_EVENT, onCloudSync);
+  }, []);
+
   if (!isOpen) return null;
 
   const persistLocal = (next: EqualizerState) => {
     setEqState(next);
     safeStorageSet(EQ_STORAGE_KEY, next);
+    scheduleCloudPush({ prefsChanged: true });
   };
 
   const handleToggleEnabled = async () => {

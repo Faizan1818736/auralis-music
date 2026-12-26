@@ -23,6 +23,16 @@ import {
 } from '../services/downloadStore';
 import { ensurePlayableTrack } from '../services/musicProvider';
 import { fetchSyncedLyrics } from '../services/lyricsApi';
+import type { User } from 'firebase/auth';
+import { subscribeAuthState } from '../services/authService';
+import {
+  CLOUD_SYNC_EVENT,
+  getCloudSyncStatus,
+  scheduleCloudPush,
+  setCloudSyncUser,
+  subscribeCloudSync,
+  type CloudSyncStatus,
+} from '../services/cloudSyncService';
 import { generateId, safeStorageGet, safeStorageSet } from '../utils/format';
 import { setHapticsEnabledCache, triggerHaptic } from '../utils/haptics';
 
@@ -117,6 +127,12 @@ interface LibraryContextValue {
   isSleepTimerOpen: boolean;
   openSleepTimer: () => void;
   closeSleepTimer: () => void;
+  // Cloud account & sync
+  currentUser: User | null;
+  cloudSync: CloudSyncStatus;
+  isAccountModalOpen: boolean;
+  openAccountModal: () => void;
+  closeAccountModal: () => void;
 }
 
 const LibraryContext = createContext<LibraryContextValue | null>(null);
@@ -171,12 +187,85 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [isEqOpen, setIsEqOpen] = useState(false);
   const [isSleepTimerOpen, setIsSleepTimerOpen] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [cloudSync, setCloudSync] = useState<CloudSyncStatus>(() => getCloudSyncStatus());
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
 
-  useEffect(() => safeStorageSet(LIKED_KEY, likedSongs), [likedSongs]);
-  useEffect(() => safeStorageSet(PINNED_KEY, pinnedTracks), [pinnedTracks]);
-  useEffect(() => safeStorageSet(PLAYLISTS_KEY, playlists), [playlists]);
-  useEffect(() => safeStorageSet(RECENTS_KEY, recentlyPlayed), [recentlyPlayed]);
-  useEffect(() => safeStorageSet(SEARCHES_KEY, recentSearches), [recentSearches]);
+  // Subscribe to Firebase Auth & Cloud Sync status once at app root
+  useEffect(() => {
+    const unsubSync = subscribeCloudSync(setCloudSync);
+    const unsubAuth = subscribeAuthState((user) => {
+      setCurrentUser(user);
+      setCloudSyncUser(user);
+    });
+    return () => {
+      unsubSync();
+      unsubAuth();
+    };
+  }, []);
+
+  // Reload live React state whenever cloud merge or Sign-Out wipe updates localStorage
+  useEffect(() => {
+    const onCloudSyncApplied = () => {
+      setLikedSongs(safeStorageGet<Track[]>(LIKED_KEY, []));
+      setPinnedTracks(safeStorageGet<Track[]>(PINNED_KEY, []));
+      setPlaylists(safeStorageGet<Playlist[]>(PLAYLISTS_KEY, []));
+      setRecentlyPlayed(safeStorageGet<Track[]>(RECENTS_KEY, []));
+      setRecentSearches(
+        safeStorageGet<string[]>(SEARCHES_KEY, [
+          'Arijit Singh',
+          'Blinding Lights',
+          'Darshan Raval',
+          'Lo-fi Chill',
+        ]),
+      );
+      const stored = safeStorageGet<Partial<AppSettings>>(SETTINGS_KEY, {});
+      let storedMode: SourceMode =
+        stored.sourceMode === 'youtube' ||
+        stored.sourceMode === 'jiosaavn' ||
+        stored.sourceMode === 'both'
+          ? stored.sourceMode
+          : 'both';
+      try {
+        const directMode = localStorage.getItem(SOURCE_MODE_KEY);
+        if (directMode === 'youtube' || directMode === 'jiosaavn' || directMode === 'both') {
+          storedMode = directMode;
+        }
+      } catch {
+        // ignore
+      }
+      setSettings((prev) => ({
+        ...DEFAULT_SETTINGS,
+        ...prev,
+        ...stored,
+        sourceMode: storedMode,
+      }));
+      setStatsRevision((n) => n + 1);
+    };
+    window.addEventListener(CLOUD_SYNC_EVENT, onCloudSyncApplied);
+    return () => window.removeEventListener(CLOUD_SYNC_EVENT, onCloudSyncApplied);
+  }, []);
+
+  useEffect(() => {
+    safeStorageSet(LIKED_KEY, likedSongs);
+    scheduleCloudPush();
+  }, [likedSongs]);
+  useEffect(() => {
+    safeStorageSet(PINNED_KEY, pinnedTracks);
+    scheduleCloudPush();
+  }, [pinnedTracks]);
+  useEffect(() => {
+    safeStorageSet(PLAYLISTS_KEY, playlists);
+    scheduleCloudPush();
+  }, [playlists]);
+  useEffect(() => {
+    safeStorageSet(RECENTS_KEY, recentlyPlayed);
+    scheduleCloudPush();
+  }, [recentlyPlayed]);
+  useEffect(() => {
+    safeStorageSet(SEARCHES_KEY, recentSearches);
+    scheduleCloudPush();
+  }, [recentSearches]);
   useEffect(() => {
     safeStorageSet(SETTINGS_KEY, settings);
     setHapticsEnabledCache(settings.hapticsEnabled ?? true);
@@ -191,6 +280,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
+    scheduleCloudPush({ prefsChanged: true });
   }, [settings]);
 
   useEffect(() => {
@@ -603,6 +693,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const closeEq = useCallback(() => setIsEqOpen(false), []);
   const openSleepTimer = useCallback(() => setIsSleepTimerOpen(true), []);
   const closeSleepTimer = useCallback(() => setIsSleepTimerOpen(false), []);
+  const openAccountModal = useCallback(() => setIsAccountModalOpen(true), []);
+  const closeAccountModal = useCallback(() => setIsAccountModalOpen(false), []);
 
   const value = useMemo(
     () => ({
@@ -658,6 +750,11 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       isSleepTimerOpen,
       openSleepTimer,
       closeSleepTimer,
+      currentUser,
+      cloudSync,
+      isAccountModalOpen,
+      openAccountModal,
+      closeAccountModal,
     }),
     [
       likedSongs,
@@ -712,6 +809,11 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       isSleepTimerOpen,
       openSleepTimer,
       closeSleepTimer,
+      currentUser,
+      cloudSync,
+      isAccountModalOpen,
+      openAccountModal,
+      closeAccountModal,
     ],
   );
 

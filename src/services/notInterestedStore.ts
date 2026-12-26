@@ -1,5 +1,6 @@
 import type { Track } from '../types/music';
 import { decodeHtmlEntities } from '../utils/format';
+import { CLOUD_SYNC_EVENT, scheduleCloudPush } from './cloudSyncService';
 
 export const NOT_INTERESTED_STORAGE_KEY = 'auralis_not_interested_v1';
 
@@ -78,6 +79,7 @@ function persistAndEmit(): void {
   } catch {
     // ignore quota errors
   }
+  scheduleCloudPush();
   revision += 1;
   for (const cb of subscribers) {
     try {
@@ -86,6 +88,20 @@ function persistAndEmit(): void {
       // ignore subscriber errors
     }
   }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(CLOUD_SYNC_EVENT, () => {
+    state = readInitialState();
+    revision += 1;
+    for (const cb of subscribers) {
+      try {
+        cb(revision);
+      } catch {
+        // ignore subscriber errors
+      }
+    }
+  });
 }
 
 export function getNotInterestedRevision(): number {

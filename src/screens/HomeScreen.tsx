@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Heart, MoreVertical, Pin, Play, RefreshCw, Sparkles } from 'lucide-react';
+import { Flame, Heart, MoreVertical, Pin, Play, RefreshCw, Sparkles, User } from 'lucide-react';
 import type { HomeSection, Track } from '../types/music';
 import { loadHomeFeed } from '../services/musicProvider';
 import {
@@ -107,6 +107,8 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     recentlyPlayed,
     statsRevision,
     openActionSheet,
+    currentUser,
+    openAccountModal,
   } = useLibrary();
   const { playTrack, currentTrack, isPlaying } = usePlayer();
   const { appStyle } = useTheme();
@@ -280,6 +282,28 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
             className="ios-glass-tile min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center text-white/80 hover:text-white active:scale-95 transition-transform shrink-0"
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              if (currentUser && onGoToSettings) onGoToSettings();
+              else openAccountModal();
+            }}
+            aria-label={currentUser ? 'Account & sync settings' : 'Sign in for cloud sync'}
+            title={currentUser ? currentUser.displayName || currentUser.email || 'Account' : 'Sign in'}
+            className="ios-glass-tile min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center text-white/85 hover:text-white active:scale-95 transition-transform overflow-hidden shrink-0"
+          >
+            {currentUser?.photoURL ? (
+              <img
+                src={currentUser.photoURL}
+                alt={currentUser.displayName || 'Account'}
+                className="w-full h-full object-cover"
+                referrerPolicy="no-referrer"
+              />
+            ) : (
+              <User className="w-4 h-4" />
+            )}
           </button>
         </div>
       </header>

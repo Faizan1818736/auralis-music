@@ -1,0 +1,72 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "User Account",
+      "description": "Private account metadata for a signed-in Auralis Music listener.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional user email address.",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional display name.",
+          "maxLength": 100
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional profile avatar URL (https).",
+          "maxLength": 2048
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Client update timestamp in Unix epoch milliseconds."
+        }
+      },
+      "required": ["uid", "updatedAtMs"]
+    },
+    "UserSyncProfile": {
+      "title": "User Sync Profile",
+      "description": "Compact offline-first JSON sync snapshot stored at /users/{userId}/profile/main.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the parent userId path segment.",
+          "maxLength": 128
+        },
+        "schemaVersion": {
+          "type": "number",
+          "description": "Positive integer sync schema version (currently 1)."
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Last sync timestamp in Unix epoch milliseconds."
+        },
+        "payloadJson": {
+          "type": "string",
+          "description": "Compact serialized JSON containing playlists, likes, searches, notInterested, stats, and preferences (< 200 KB).",
+          "maxLength": 250000
+        }
+      },
+      "required": ["uid", "schemaVersion", "updatedAtMs", "payloadJson"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserAccount",
+      "description": "Owner-only account document."
+    },
+    "/users/{userId}/profile/main": {
+      "schema": "UserSyncProfile",
+      "description": "Owner-only compact cross-device sync snapshot."
+    }
+  }
+}
