@@ -314,3 +314,83 @@ export function buildMoodPalette(mood: LightingMood, art: ArtworkColors): MoodPa
     beatGain: 0.58,
   };
 }
+
+function rgbToHsl(c: RgbTuple): [number, number, number] {
+  const r = c[0] / 255;
+  const g = c[1] / 255;
+  const b = c[2] / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return [h / 6, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): RgbTuple {
+  const hue = ((h % 1) + 1) % 1;
+  if (s === 0) {
+    const v = Math.round(l * 255);
+    return [v, v, v];
+  }
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const conv = (t: number) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  return [Math.round(conv(hue + 1 / 3) * 255), Math.round(conv(hue) * 255), Math.round(conv(hue - 1 / 3) * 255)];
+}
+
+export interface WaveColorPair {
+  primary: RgbTuple;
+  secondary: RgbTuple;
+  core: RgbTuple;
+}
+
+/**
+ * Ensures two vivid, harmonious yet contrasting RGB colors derived from the active song's artwork
+ * so even dark or muted album covers produce crisp, luminous vertical light rays.
+ */
+export function buildWavePalette(mood: LightingMood, art: ArtworkColors): WaveColorPair {
+  const [h1, s1, l1] = rgbToHsl(art.primary);
+  const [h2, s2, l2] = rgbToHsl(art.secondary);
+
+  const satFloor = mood === 'hype' ? 0.78 : mood === 'sad' ? 0.62 : 0.70;
+  const lumMin = mood === 'sad' ? 0.50 : 0.56;
+  const lumMax = mood === 'hype' ? 0.68 : 0.64;
+
+  const pH = mood === 'sad' ? h1 * 0.35 + 0.60 * 0.65 : h1;
+  const pS = Math.max(satFloor, Math.min(0.96, s1 + 0.22));
+  const pL = Math.max(lumMin, Math.min(lumMax, l1 + 0.14));
+
+  // If artwork secondary hue is too close to primary, shift ~0.16..0.38 around the wheel for crisp contrast
+  let hueDiff = Math.abs(h2 - pH);
+  if (hueDiff > 0.5) hueDiff = 1 - hueDiff;
+  const secHue =
+    hueDiff < 0.08
+      ? mood === 'sad'
+        ? pH - 0.12
+        : pH + 0.28
+      : mood === 'sad'
+        ? h2 * 0.35 + 0.52 * 0.65
+        : h2;
+  const secS = Math.max(satFloor * 0.92, Math.min(0.95, s2 + 0.20));
+  const secL = Math.max(lumMin - 0.02, Math.min(lumMax - 0.02, l2 + 0.12));
+
+  const primary = hslToRgb(pH, pS, pL);
+  const secondary = hslToRgb(secHue, secS, secL);
+  const core = mixRgb(mixRgb(primary, secondary, 0.45), [255, 255, 255], 0.62);
+
+  return { primary, secondary, core };
+}

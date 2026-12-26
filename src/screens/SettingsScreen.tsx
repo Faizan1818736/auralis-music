@@ -110,9 +110,9 @@ const REACTIVE_LIGHTS_OPTIONS: { id: ReactiveLightsMode; label: string; desc: st
 ];
 
 const LIGHTS_STYLE_OPTIONS: { id: LightsStyle; label: string; desc: string }[] = [
-  { id: 'aura', label: 'Aura', desc: 'Soft halo & rim' },
-  { id: 'electric_waves', label: 'Electric Waves', desc: 'Waves & bolts' },
-  { id: 'both', label: 'Both', desc: 'Aura + waves' },
+  { id: 'wave', label: 'Wave', desc: 'Spectrum rays' },
+  { id: 'aura', label: 'Aura', desc: 'Soft halo' },
+  { id: 'both', label: 'Both', desc: 'Halo + wave' },
 ];
 
 const QUALITY_OPTIONS: { id: AudioQuality; label: string; desc: string }[] = [
@@ -791,7 +791,7 @@ export function SettingsScreen() {
             <div className="flex items-center justify-between gap-2">
               <p className="text-[12.5px] font-semibold text-white/90">Light Style</p>
               <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-white/75">
-                {LIGHTS_STYLE_OPTIONS.find((s) => s.id === lightsStyle)?.label || 'Both'}
+                {LIGHTS_STYLE_OPTIONS.find((s) => s.id === lightsStyle)?.label || 'Wave'}
               </span>
             </div>
             <div className="grid grid-cols-3 gap-2">
@@ -1511,8 +1511,8 @@ export function SettingsScreen() {
                 {reactiveLightsMode === 'off'
                   ? 'Off (0% overhead)'
                   : lightsSignal?.active && lightsSignal.liveFrames
-                    ? `Active: Bass ${Math.round(lightsSignal.bass * 100)}% / Beat ${Math.round(lightsSignal.beat * 100)}% · ${lightsSignal.mood}${lightsSignal.framesPerSec > 0 ? ` · ${lightsSignal.framesPerSec}fps` : ''}`
-                    : 'No native frames / Fallback'}
+                    ? `Native Frames: Active (Bass ${Math.round(lightsSignal.bass * 100)}% / Beat ${Math.round(lightsSignal.beat * 100)}%)${lightsSignal.framesPerSec > 0 ? ` · ${lightsSignal.framesPerSec}fps` : ''}`
+                    : 'No Native Frames'}
               </p>
             </div>
             <span

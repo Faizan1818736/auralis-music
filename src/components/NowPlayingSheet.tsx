@@ -51,7 +51,7 @@ import { formatTime } from '../utils/format';
 import { TrackArtwork } from './TrackArtwork';
 import { StemMixerPanel } from './StemMixerPanel';
 import { ReactiveAuraLayer } from './ReactiveAuraLayer';
-import { ElectricWaveLayer } from './ElectricWaveLayer';
+import { SpectrumWaveLayer } from './SpectrumWaveLayer';
 
 type SheetMode = 'artwork' | 'lyrics' | 'queue' | 'stems';
 
@@ -545,7 +545,7 @@ export function NowPlayingSheet() {
         )}
       </div>
 
-      {/* Live Beat & Mood Reactive Aura / Electric Waves (screen/lighter blended above backdrop, below controls z-10) */}
+      {/* Lightweight ambient backdrop aura (zero mix-blend-screen, zero blur filter) */}
       {reactiveLightsMode !== 'off' && (lightsStyle === 'aura' || lightsStyle === 'both') && (
         <ReactiveAuraLayer
           mode={reactiveLightsMode}
@@ -562,21 +562,6 @@ export function NowPlayingSheet() {
           artworkPopRef={artworkPopRef}
         />
       )}
-      {reactiveLightsMode !== 'off' &&
-        (lightsStyle === 'electric_waves' || lightsStyle === 'both') && (
-          <ElectricWaveLayer
-            mode={reactiveLightsMode}
-            intensityPct={lightsIntensity}
-            track={currentTrack}
-            lyricsHint={
-              lyrics?.plainText ||
-              (lyrics?.synced ? lyrics.lines.slice(0, 6).map((l) => l.text).join(' ') : undefined)
-            }
-            isPlaying={isPlaying}
-            isVisible={isNowPlayingOpen}
-            adaptivePalette={adaptivePalette}
-          />
-        )}
 
       {/* Floating Error Pill (top-14, z-50, never overlaps title/controls) */}
       {playbackError && (
@@ -1060,6 +1045,28 @@ export function NowPlayingSheet() {
 
           {mode === 'stems' && <StemMixerPanel track={currentTrack} />}
         </div>
+
+        {/* Bounded 60 FPS Vertical-Ray Spectrum Wave Strip (strictly above title/controls, zero overlap) */}
+        {mode === 'artwork' &&
+          reactiveLightsMode !== 'off' &&
+          (lightsStyle === 'wave' || lightsStyle === 'both') && (
+            <div className="shrink-0 -mx-6 -my-2">
+              <SpectrumWaveLayer
+                mode={reactiveLightsMode}
+                intensityPct={lightsIntensity}
+                track={currentTrack}
+                lyricsHint={
+                  lyrics?.plainText ||
+                  (lyrics?.synced
+                    ? lyrics.lines.slice(0, 6).map((l) => l.text).join(' ')
+                    : undefined)
+                }
+                isPlaying={isPlaying}
+                isVisible={isNowPlayingOpen && mode === 'artwork'}
+                adaptivePalette={adaptivePalette}
+              />
+            </div>
+          )}
 
         {/* Bottom Controls */}
         <div className="shrink-0 space-y-3 pb-1">

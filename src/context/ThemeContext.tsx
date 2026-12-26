@@ -188,15 +188,15 @@ function readInitialLightsIntensity(): number {
 function readInitialLightsStyle(): LightsStyle {
   try {
     const saved = localStorage.getItem(LIGHTS_STYLE_STORAGE_KEY);
-    if (saved === 'aura' || saved === 'electric_waves' || saved === 'both') return saved;
-    if (saved === 'corners') {
-      localStorage.setItem(LIGHTS_STYLE_STORAGE_KEY, 'electric_waves');
-      return 'electric_waves';
+    if (saved === 'wave' || saved === 'aura' || saved === 'both') return saved;
+    if (saved === 'electric_waves' || saved === 'waves' || saved === 'corners') {
+      localStorage.setItem(LIGHTS_STYLE_STORAGE_KEY, 'wave');
+      return 'wave';
     }
   } catch {
     // ignore
   }
-  return 'both';
+  return 'wave';
 }
 
 function applyAdaptiveVars(palette: ExtractedPalette) {

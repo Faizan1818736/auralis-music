@@ -2,33 +2,47 @@ import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { NativeAudio, type AudioVisualizerFrameEvent } from './nativePlugins';
 import type { LightingMood } from '../utils/moodLighting';
 
+export const RIPPLE_RING_SIZE = 48;
+
 export interface VisualizerBridgeSnapshot {
-  /** Normalized 0..1 smoothed values (with auto-gain & living baseline). */
+  /** Beat-locked normalized 0..1 envelope values (instant attack 0.78, punchy decay 0.84). */
   bass: number;
   mid: number;
   energy: number;
   beat: number;
   calmness: number;
-  /** True when live native audioVisualizerFrame events arrived in the last 400ms. */
+  /** Positive frame-to-frame transient deltas (kick/vocal snap). */
+  bassDelta: number;
+  midDelta: number;
+  energyDelta: number;
+  /** Fixed-size Float32Array(48) ring buffers rippling outward from center (index 0) to edge (47). */
+  rippleBuffer: Float32Array;
+  midRippleBuffer: Float32Array;
+  /** True when live native audioVisualizerFrame events arrived within the last 450ms. */
   liveFrames: boolean;
   /** True when at least one visual layer currently holds a lease. */
   active: boolean;
+  /** True when all smoothed values & ripple slots have collapsed close to 0 (safe to halt rAF). */
+  isSettled: boolean;
   framesPerSec: number;
   mood: LightingMood;
   updatedAt: number;
 }
 
 const DEBOUNCE_DISABLE_MS = 800;
-const FRAME_GAP_MS = 400;
-const PEAK_FLOOR = 0.1;
-const PEAK_DECAY_PER_FRAME = 0.988;
+const FRAME_GAP_MS = 450;
+const PEAK_FLOOR = 0.08;
+const PEAK_DECAY_PER_FRAME = 0.992;
+const ATTACK_FACTOR = 0.78;
+const DECAY_FACTOR = 0.84;
 
 /**
  * SINGLETON visualizer bridge that exclusively owns:
- * - `NativeAudio.setVisualizerActive(...)`
+ * - `NativeAudio.setVisualizerActive({ active })`
  * - The single `audioVisualizerFrame` `PluginListenerHandle` (never calls `removeAllListeners()`)
- * - Reference-counted leases with an 800ms disable debounce (prevents stop/restart flicker)
- * - Smooth exponential auto-gain + living baseline (>= 0.20 while playing) + >400ms frame-gap breathing
+ * - Reference-counted leases with an 800ms disable debounce
+ * - Crisp beat-locked envelope (attack 0.78 / decay 0.84), adaptive auto-gain (`peak = max(peak * 0.992, raw, 0.08)`),
+ *   and zero fake autonomous sine-wave pulsing when live native frames are arriving.
  */
 class VisualizerBridge {
   private refCount = 0;
@@ -37,7 +51,7 @@ class VisualizerBridge {
   private listenerHandle: PluginListenerHandle | null = null;
   private listenerPromise: Promise<void> | null = null;
 
-  // Raw latest values from ExoPlayer TeeAudioProcessor
+  // Raw latest values from ExoPlayer TeeAudioProcessor (exact keys: bass, mid, energy, beat, calmness)
   private rawBass = 0;
   private rawMid = 0;
   private rawEnergy = 0;
@@ -50,18 +64,31 @@ class VisualizerBridge {
   private fpsCount = 0;
   private fps = 0;
 
-  // Smooth exponential auto-gain peaks (never hard-reset)
-  private peakBass = 0.3;
-  private peakMid = 0.28;
-  private peakEnergy = 0.3;
+  // Adaptive auto-gain peaks
+  private peakBass = 0.25;
+  private peakMid = 0.22;
+  private peakEnergy = 0.25;
 
-  // Smoothed outputs & frame-gap crossfade weight (1 = live native, 0 = breathing fallback)
-  private smoothBass = 0.22;
-  private smoothMid = 0.22;
-  private smoothEnergy = 0.24;
-  private smoothBeat = 0;
-  private smoothCalmness = 0.55;
-  private liveBlend = 0;
+  // Previous normalized samples for transient deltas
+  private prevNormBass = 0;
+  private prevNormMid = 0;
+  private prevNormEnergy = 0;
+  private bassDelta = 0;
+  private midDelta = 0;
+  private energyDelta = 0;
+
+  // Beat-locked envelopes
+  private envBass = 0;
+  private envMid = 0;
+  private envEnergy = 0;
+  private envBeat = 0;
+  private envCalmness = 0.55;
+
+  // Zero-allocation fixed-size outward-traveling impulse ring buffers
+  private readonly rippleBuffer = new Float32Array(RIPPLE_RING_SIZE);
+  private readonly midRippleBuffer = new Float32Array(RIPPLE_RING_SIZE);
+  private rippleAccumSec = 0;
+
   private lastStepAt = 0;
   private currentMood: LightingMood = 'romantic';
 
@@ -74,8 +101,14 @@ class VisualizerBridge {
     energy: 0,
     beat: 0,
     calmness: 0.55,
+    bassDelta: 0,
+    midDelta: 0,
+    energyDelta: 0,
+    rippleBuffer: this.rippleBuffer,
+    midRippleBuffer: this.midRippleBuffer,
     liveFrames: false,
     active: false,
+    isSettled: true,
     framesPerSec: 0,
     mood: 'romantic',
     updatedAt: 0,
@@ -119,89 +152,149 @@ class VisualizerBridge {
   }
 
   /**
-   * Advances smoothing & auto-gain once per animation frame (deduplicated across layers by timestamp).
-   * Returns current normalized 0..1 values with zero React re-renders.
+   * Advances beat-locked envelope & outward impulse ring buffer once per animation frame.
+   * Zero allocations; zero fake sine-wave pulsing when native frames are active (or on Android).
    */
   step(nowMs: number, isPlaying: boolean, fallbackMood: LightingMood): VisualizerBridgeSnapshot {
-    // Allow multiple layers in the exact same rAF tick to reuse the stepped result
-    if (nowMs - this.lastStepAt < 8 && this.lastStepAt > 0) {
+    if (nowMs - this.lastStepAt < 6 && this.lastStepAt > 0) {
       return this.snapshot;
     }
-    const dt = this.lastStepAt > 0 ? Math.min(0.08, Math.max(0.001, (nowMs - this.lastStepAt) / 1000)) : 0.016;
+    const dt =
+      this.lastStepAt > 0
+        ? Math.min(0.06, Math.max(0.001, (nowMs - this.lastStepAt) / 1000))
+        : 1 / 60;
     this.lastStepAt = nowMs;
 
-    const hasLiveFrame = isPlaying && nowMs - this.lastNativeFrameAt <= FRAME_GAP_MS;
+    const stepScale = dt * 60;
+    const isNative = Capacitor.isNativePlatform();
+    const hasLiveFrame =
+      isPlaying && this.lastNativeFrameAt > 0 && nowMs - this.lastNativeFrameAt <= FRAME_GAP_MS;
 
-    // Crossfade smoothly between live native stream and rhythmic breathing on >400ms gap
-    const targetBlend = hasLiveFrame ? 1 : 0;
-    const blendTau = hasLiveFrame ? 0.14 : 0.35;
-    this.liveBlend += (targetBlend - this.liveBlend) * (1 - Math.exp(-dt / blendTau));
+    let targetBass = 0;
+    let targetMid = 0;
+    let targetEnergy = 0;
+    let targetBeat = 0;
+    let targetCalm =
+      fallbackMood === 'sad' ? 0.84 : fallbackMood === 'hype' ? 0.18 : 0.52;
 
-    // Smooth exponential auto-gain peaks (per-frame decay: max(0.10, peak * 0.988))
-    const decayFactor = Math.pow(PEAK_DECAY_PER_FRAME, dt * 60);
-    this.peakBass = Math.max(PEAK_FLOOR, Math.max(this.peakBass * decayFactor, hasLiveFrame ? this.rawBass : 0));
-    this.peakMid = Math.max(PEAK_FLOOR, Math.max(this.peakMid * decayFactor, hasLiveFrame ? this.rawMid : 0));
-    this.peakEnergy = Math.max(PEAK_FLOOR, Math.max(this.peakEnergy * decayFactor, hasLiveFrame ? this.rawEnergy : 0));
+    if (hasLiveFrame) {
+      // Strictly native PCM data — ZERO fake sine pulsing!
+      const peakDecay = Math.pow(PEAK_DECAY_PER_FRAME, stepScale);
+      this.peakBass = Math.max(this.peakBass * peakDecay, this.rawBass, PEAK_FLOOR);
+      this.peakMid = Math.max(this.peakMid * peakDecay, this.rawMid, PEAK_FLOOR);
+      this.peakEnergy = Math.max(this.peakEnergy * peakDecay, this.rawEnergy, PEAK_FLOOR);
 
-    const normLiveBass = hasLiveFrame ? Math.min(1, Math.max(0, this.rawBass / this.peakBass)) : 0;
-    const normLiveMid = hasLiveFrame ? Math.min(1, Math.max(0, this.rawMid / this.peakMid)) : 0;
-    const normLiveEnergy = hasLiveFrame ? Math.min(1, Math.max(0, this.rawEnergy / this.peakEnergy)) : 0;
-    const normLiveBeat = hasLiveFrame ? Math.min(1, Math.max(0, this.rawBeat * 1.25)) : 0;
+      targetBass = Math.min(1, Math.max(0, this.rawBass / this.peakBass));
+      targetMid = Math.min(1, Math.max(0, this.rawMid / this.peakMid));
+      targetEnergy = Math.min(1, Math.max(0, this.rawEnergy / this.peakEnergy));
+      targetBeat = Math.min(1, Math.max(0, this.rawBeat * 1.15));
+      targetCalm = this.rawCalmness;
 
-    // Fluid rhythmic breathing fallback (mood-aware)
-    const activeMood = this.currentMood || fallbackMood;
-    const period = activeMood === 'hype' ? 2.6 : activeMood === 'sad' ? 6.2 : 4.4;
-    const phase = (nowMs / 1000) * ((Math.PI * 2) / period);
-    const wave = 0.5 + 0.5 * Math.sin(phase);
-    const wave2 = 0.5 + 0.5 * Math.sin(phase * 0.71 + 1.2);
-    const pulse = Math.pow(wave, 4);
+      // Positive transient deltas
+      this.bassDelta = Math.max(0, targetBass - this.prevNormBass);
+      this.midDelta = Math.max(0, targetMid - this.prevNormMid);
+      this.energyDelta = Math.max(0, targetEnergy - this.prevNormEnergy);
+      this.prevNormBass = targetBass;
+      this.prevNormMid = targetMid;
+      this.prevNormEnergy = targetEnergy;
+    } else if (!isNative && isPlaying) {
+      // Non-native browser preview only (Android APK never hits this branch)
+      const t = nowMs / 1000;
+      targetBass = Math.max(0, Math.min(1, 0.34 + 0.32 * Math.pow(0.5 + 0.5 * Math.sin(t * 3.1), 2)));
+      targetMid = Math.max(0, Math.min(1, 0.28 + 0.28 * (0.5 + 0.5 * Math.sin(t * 2.2 + 1.1))));
+      targetEnergy = Math.max(0, Math.min(1, 0.32 + 0.22 * (0.5 + 0.5 * Math.sin(t * 1.7))));
+      targetBeat = Math.max(0, Math.pow(0.5 + 0.5 * Math.sin(t * 6.2), 10) * 0.72);
+      this.bassDelta = Math.max(0, targetBass - this.prevNormBass);
+      this.midDelta = Math.max(0, targetMid - this.prevNormMid);
+      this.energyDelta = Math.max(0, targetEnergy - this.prevNormEnergy);
+      this.prevNormBass = targetBass;
+      this.prevNormMid = targetMid;
+      this.prevNormEnergy = targetEnergy;
+    } else {
+      // Paused, silent, or waiting for native frames: collapse cleanly toward 0 (NO fake beats)
+      this.prevNormBass = 0;
+      this.prevNormMid = 0;
+      this.prevNormEnergy = 0;
+      this.bassDelta = 0;
+      this.midDelta = 0;
+      this.energyDelta = 0;
+    }
 
-    const breatheBass = 0.24 + wave * 0.36;
-    const breatheMid = 0.22 + wave2 * 0.38;
-    const breatheEnergy = 0.26 + wave * 0.28;
-    const breatheBeat = activeMood === 'hype' ? pulse * 0.58 : activeMood === 'romantic' ? pulse * 0.24 : wave2 * 0.1;
-
-    // Living baseline >= 0.20 while playing so quiet sections breathe continuously
-    const minLive = isPlaying ? 0.20 : 0.04;
-    const targetBass = isPlaying
-      ? Math.max(minLive, normLiveBass * this.liveBlend + breatheBass * (1 - this.liveBlend))
-      : 0.04;
-    const targetMid = isPlaying
-      ? Math.max(minLive, normLiveMid * this.liveBlend + breatheMid * (1 - this.liveBlend))
-      : 0.04;
-    const targetEnergy = isPlaying
-      ? Math.max(minLive, normLiveEnergy * this.liveBlend + breatheEnergy * (1 - this.liveBlend))
-      : 0.05;
-    const targetBeat = isPlaying
-      ? normLiveBeat * this.liveBlend + breatheBeat * (1 - this.liveBlend)
-      : 0;
-    const targetCalm = hasLiveFrame
-      ? this.rawCalmness
-      : fallbackMood === 'sad'
-        ? 0.84
-        : fallbackMood === 'hype'
-          ? 0.18
-          : 0.52;
-
-    const asym = (cur: number, dst: number, attackTau: number, decayTau: number) => {
-      const tau = dst > cur ? attackTau : decayTau;
-      return cur + (dst - cur) * (1 - Math.exp(-dt / tau));
+    // Crisp beat-locked envelope: instant attack (0.78), clean punchy decay (0.84)
+    const stepEnv = (cur: number, dst: number): number => {
+      if (dst >= cur) {
+        const k = 1 - Math.pow(1 - ATTACK_FACTOR, stepScale);
+        return cur + (dst - cur) * k;
+      }
+      const d = Math.pow(DECAY_FACTOR, stepScale);
+      const next = dst + (cur - dst) * d;
+      return next < 0.004 && dst === 0 ? 0 : next;
     };
 
-    this.smoothBass = asym(this.smoothBass, targetBass, 0.038, 0.24);
-    this.smoothMid = asym(this.smoothMid, targetMid, 0.055, 0.28);
-    this.smoothEnergy = asym(this.smoothEnergy, targetEnergy, 0.075, 0.34);
-    this.smoothBeat = asym(this.smoothBeat, targetBeat, 0.022, 0.19);
-    this.smoothCalmness = asym(this.smoothCalmness, targetCalm, 1.0, 1.0);
+    this.envBass = stepEnv(this.envBass, targetBass);
+    this.envMid = stepEnv(this.envMid, targetMid);
+    this.envEnergy = stepEnv(this.envEnergy, targetEnergy);
+    this.envBeat = stepEnv(this.envBeat, targetBeat);
+    this.envCalmness += (targetCalm - this.envCalmness) * Math.min(1, dt * 1.2);
+
+    // Advance outward impulse ring buffers at fixed ~60 Hz cadence so ripples flow smoothly center -> edge
+    this.rippleAccumSec += dt;
+    const rippleInterval = 1 / 55;
+    let shifts = 0;
+    while (this.rippleAccumSec >= rippleInterval && shifts < 3) {
+      this.rippleAccumSec -= rippleInterval;
+      shifts += 1;
+      this.rippleBuffer.copyWithin(1, 0, RIPPLE_RING_SIZE - 1);
+      this.midRippleBuffer.copyWithin(1, 0, RIPPLE_RING_SIZE - 1);
+
+      if (hasLiveFrame || (!isNative && isPlaying)) {
+        const kickPulse = Math.min(
+          1,
+          this.envBeat * 0.85 + this.bassDelta * 1.45 + this.envBass * 0.42,
+        );
+        const vocalPulse = Math.min(1, this.envMid * 0.72 + this.midDelta * 1.15);
+        this.rippleBuffer[0] = kickPulse;
+        this.midRippleBuffer[0] = vocalPulse;
+      } else {
+        this.rippleBuffer[0] = 0;
+        this.midRippleBuffer[0] = 0;
+      }
+    }
+
+    // Determine whether wave has cleanly collapsed to rest (0% CPU shutdown when paused/silent)
+    let maxRipple = 0;
+    if (!isPlaying && this.envBass < 0.008 && this.envMid < 0.008 && this.envBeat < 0.008) {
+      for (let i = 0; i < RIPPLE_RING_SIZE; i += 4) {
+        if (this.rippleBuffer[i] > maxRipple) maxRipple = this.rippleBuffer[i];
+        if (this.midRippleBuffer[i] > maxRipple) maxRipple = this.midRippleBuffer[i];
+      }
+    } else {
+      maxRipple = 1;
+    }
+    const isSettled =
+      !isPlaying &&
+      this.envBass < 0.008 &&
+      this.envMid < 0.008 &&
+      this.envEnergy < 0.008 &&
+      this.envBeat < 0.008 &&
+      maxRipple < 0.01;
+
+    const activeMood = this.currentMood || fallbackMood;
 
     this.snapshot = {
-      bass: this.smoothBass,
-      mid: this.smoothMid,
-      energy: this.smoothEnergy,
-      beat: this.smoothBeat,
-      calmness: this.smoothCalmness,
+      bass: this.envBass,
+      mid: this.envMid,
+      energy: this.envEnergy,
+      beat: this.envBeat,
+      calmness: this.envCalmness,
+      bassDelta: this.bassDelta,
+      midDelta: this.midDelta,
+      energyDelta: this.energyDelta,
+      rippleBuffer: this.rippleBuffer,
+      midRippleBuffer: this.midRippleBuffer,
       liveFrames: hasLiveFrame,
       active: this.refCount > 0,
+      isSettled,
       framesPerSec: hasLiveFrame ? this.fps : 0,
       mood: activeMood,
       updatedAt: Date.now(),
