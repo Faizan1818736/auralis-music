@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Heart, MoreVertical, Pin, Play, RefreshCw, Sparkles, User } from 'lucide-react';
+import { Flame, Heart, MoreVertical, Pin, Play, RefreshCw, Sparkles } from 'lucide-react';
 import type { HomeSection, Track } from '../types/music';
 import { loadHomeFeed } from '../services/musicProvider';
 import {
@@ -24,6 +24,7 @@ import { getGreeting } from '../utils/format';
 import { triggerHaptic } from '../utils/haptics';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { AuralisLogo } from '../components/AuralisLogo';
+import { UserAvatar } from '../components/UserAvatar';
 import { WrappedModal } from '../components/WrappedModal';
 import { AiDjModal } from '../components/AiDjModal';
 
@@ -279,7 +280,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
             type="button"
             onClick={() => fetchFeed(true)}
             aria-label="Refresh home feed"
-            className="ios-glass-tile min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center text-white/80 hover:text-white active:scale-95 transition-transform shrink-0"
+            className="ios-glass-tile h-9 w-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center text-white/80 hover:text-white active:scale-95 transition-transform shrink-0"
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
@@ -292,18 +293,9 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
             }}
             aria-label={currentUser ? 'Account & sync settings' : 'Sign in for cloud sync'}
             title={currentUser ? currentUser.displayName || currentUser.email || 'Account' : 'Sign in'}
-            className="ios-glass-tile min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center text-white/85 hover:text-white active:scale-95 transition-transform overflow-hidden shrink-0"
+            className="p-0 h-9 w-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center active:scale-95 transition-transform shrink-0"
           >
-            {currentUser?.photoURL ? (
-              <img
-                src={currentUser.photoURL}
-                alt={currentUser.displayName || 'Account'}
-                className="w-full h-full object-cover"
-                referrerPolicy="no-referrer"
-              />
-            ) : (
-              <User className="w-4 h-4" />
-            )}
+            <UserAvatar user={currentUser} size={36} />
           </button>
         </div>
       </header>

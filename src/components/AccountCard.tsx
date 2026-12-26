@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Cloud, CloudOff, Loader2, LogOut, RefreshCw, User as UserIcon } from 'lucide-react';
+import { Cloud, CloudOff, Loader2, LogOut, RefreshCw } from 'lucide-react';
 import { useLibrary } from '../context/LibraryContext';
 import { signOutAccount } from '../services/authService';
 import {
@@ -8,6 +8,7 @@ import {
   syncWithCloud,
 } from '../services/cloudSyncService';
 import { triggerHaptic } from '../utils/haptics';
+import { UserAvatar } from './UserAvatar';
 
 function formatLastSynced(ts: number | null): string {
   if (!ts) return 'Not synced yet';
@@ -87,18 +88,7 @@ export function AccountCard() {
   return (
     <section className="ios-surface rounded-[26px] p-4 space-y-3">
       <div className="flex items-center gap-3">
-        {currentUser.photoURL ? (
-          <img
-            src={currentUser.photoURL}
-            alt={currentUser.displayName || 'Profile'}
-            className="w-11 h-11 rounded-2xl object-cover border border-white/15 shrink-0"
-            referrerPolicy="no-referrer"
-          />
-        ) : (
-          <div className="w-11 h-11 rounded-2xl bg-[rgba(var(--accent-rgb),0.2)] border border-[rgba(var(--accent-rgb),0.35)] flex items-center justify-center text-[var(--accent-primary)] shrink-0">
-            <UserIcon className="w-5 h-5" />
-          </div>
-        )}
+        <UserAvatar user={currentUser} size={44} />
         <div className="min-w-0 flex-1">
           <p className="font-display text-[15px] font-bold text-white truncate leading-tight">
             {currentUser.displayName || 'Auralis Listener'}
