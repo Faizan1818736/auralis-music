@@ -1,7 +1,13 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Heart, MoreVertical, Pin, Play, RefreshCw, Sparkles } from 'lucide-react';
+import { Flame, Heart, MoreVertical, Pin, Play, Radio, RefreshCw, Sparkles } from 'lucide-react';
 import type { HomeSection, Track } from '../types/music';
 import { loadHomeFeed } from '../services/musicProvider';
+import {
+  fetchMoodChipTracks,
+  getCachedMoodChipTracks,
+  MOOD_CHIPS,
+  type MoodChipConfig,
+} from '../data/moodChips';
 import {
   filterAndRankTracks,
   getNotInterestedRevision,
@@ -22,6 +28,7 @@ import { useTheme } from '../context/ThemeContext';
 import { dedupeTracks } from '../utils/dedupe';
 import { triggerHaptic } from '../utils/haptics';
 import { TrackArtwork } from '../components/TrackArtwork';
+import { TrackRow } from '../components/TrackRow';
 import { AuralisLogo } from '../components/AuralisLogo';
 import { UserAvatar } from '../components/UserAvatar';
 import { WrappedModal } from '../components/WrappedModal';
@@ -122,6 +129,11 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const [aiDjOpen, setAiDjOpen] = useState(false);
   const [dialPage, setDialPage] = useState(0);
   const [niRev, setNiRev] = useState<number>(() => getNotInterestedRevision());
+  const [selectedChipId, setSelectedChipId] = useState<string | null>(null);
+  const [chipTracks, setChipTracks] = useState<Track[]>([]);
+  const [chipLoading, setChipLoading] = useState(false);
+  const [chipError, setChipError] = useState<string | null>(null);
+  const chipRequestSeqRef = useRef(0);
 
   useEffect(() => subscribeNotInterested(setNiRev), []);
 
@@ -129,6 +141,73 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const longPressTriggeredRef = useRef(false);
 
   const sourceMode = settings.sourceMode || 'both';
+  const selectedChip = useMemo(
+    () => MOOD_CHIPS.find((c) => c.id === selectedChipId) || null,
+    [selectedChipId],
+  );
+  const visibleChipTracks = useMemo(
+    () => filterAndRankTracks(chipTracks),
+    [chipTracks, niRev],
+  );
+
+  const loadChipFeed = (chip: MoodChipConfig) => {
+    const reqId = ++chipRequestSeqRef.current;
+    const cached = getCachedMoodChipTracks(chip.id, sourceMode);
+    if (cached) {
+      setChipTracks(cached);
+      setChipLoading(false);
+      setChipError(null);
+      return;
+    }
+    setChipTracks([]);
+    setChipLoading(true);
+    setChipError(null);
+    fetchMoodChipTracks(chip, settings)
+      .then((tracks) => {
+        if (chipRequestSeqRef.current !== reqId) return;
+        if (tracks.length === 0) {
+          setChipError('No songs found for this mood. Try again.');
+        } else {
+          setChipTracks(tracks);
+        }
+      })
+      .catch((err) => {
+        if (chipRequestSeqRef.current !== reqId) return;
+        setChipError(err instanceof Error ? err.message : 'Failed to load picks.');
+      })
+      .finally(() => {
+        if (chipRequestSeqRef.current === reqId) {
+          setChipLoading(false);
+        }
+      });
+  };
+
+  const handleSelectChip = (chip: MoodChipConfig) => {
+    triggerHaptic('light');
+    if (selectedChipId === chip.id) {
+      // Returning to default Home never refetches it
+      chipRequestSeqRef.current += 1;
+      setSelectedChipId(null);
+      setChipLoading(false);
+      setChipError(null);
+      return;
+    }
+    setSelectedChipId(chip.id);
+    loadChipFeed(chip);
+  };
+
+  // Re-load active chip automatically if sourceMode changes while a chip is active
+  useEffect(() => {
+    if (!selectedChip) return;
+    loadChipFeed(selectedChip);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceMode]);
+
+  const handlePlayChipRadio = () => {
+    if (visibleChipTracks.length === 0) return;
+    triggerHaptic('medium');
+    playTrack(visibleChipTracks[0], visibleChipTracks);
+  };
   const favoriteStat = useMemo(() => {
     const top = getFavoriteSong();
     return top && !isTrackDismissed(top.track) ? top : null;
@@ -299,6 +378,101 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         </div>
       </header>
 
+      {/* Taste & Mood Chips Row (no per-chip backdrop-filter, isolated from parent swipe gestures) */}
+      <div
+        className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 py-0.5"
+        style={{ WebkitOverflowScrolling: 'touch' }}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+        role="tablist"
+        aria-label="Taste and mood filters"
+      >
+        {MOOD_CHIPS.map((chip) => {
+          const active = selectedChipId === chip.id;
+          return (
+            <button
+              key={chip.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => handleSelectChip(chip)}
+              className={`h-[34px] shrink-0 whitespace-nowrap rounded-full px-3.5 text-[12.5px] transition-colors active:scale-95 border ${
+                active
+                  ? 'bg-[var(--accent-primary)] text-[var(--accent-on-primary)] border-transparent font-semibold'
+                  : 'bg-white/[0.08] border-white/[0.10] text-white/90 font-medium hover:bg-white/[0.13]'
+              }`}
+            >
+              {chip.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {selectedChip ? (
+        <section aria-label={`Top Picks for ${selectedChip.label}`} className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="font-display text-[19px] font-extrabold tracking-tight text-white truncate">
+              Top Picks for {selectedChip.label}
+            </h2>
+            <button
+              type="button"
+              disabled={visibleChipTracks.length === 0}
+              onClick={handlePlayChipRadio}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-accent px-3.5 h-9 text-[12px] font-bold active:scale-95 transition-transform disabled:opacity-45 whitespace-nowrap"
+            >
+              <Radio className="w-3.5 h-3.5 shrink-0" />
+              <span>Play {selectedChip.label} Radio</span>
+            </button>
+          </div>
+
+          {chipLoading ? (
+            <div className="space-y-2.5">
+              {Array.from({ length: 8 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="flex items-center gap-3 rounded-2xl bg-white/[0.05] p-2.5 animate-pulse"
+                >
+                  <div className="w-12 h-12 rounded-xl bg-white/10 shrink-0" />
+                  <div className="flex-1 space-y-2 min-w-0">
+                    <div className="h-3.5 w-3/4 rounded-full bg-white/12" />
+                    <div className="h-3 w-1/2 rounded-full bg-white/8" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : chipError ? (
+            <div className="ios-surface rounded-2xl p-5 text-center space-y-3">
+              <p className="text-[13px] text-white/75">{chipError}</p>
+              <button
+                type="button"
+                onClick={() => loadChipFeed(selectedChip)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/12 hover:bg-white/20 px-4 py-2 text-[12.5px] font-bold text-white active:scale-95 transition-transform"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry
+              </button>
+            </div>
+          ) : visibleChipTracks.length === 0 ? (
+            <div className="ios-surface rounded-2xl p-5 text-center text-[13px] text-white/65">
+              No songs available after filtering hidden tracks.
+            </div>
+          ) : (
+            <div className="space-y-1">
+              {visibleChipTracks.map((track) => (
+                <TrackRow
+                  key={track.id}
+                  track={track}
+                  isActive={currentTrack?.id === track.id}
+                  isPlaying={isPlaying}
+                  onPlay={() => void playTrack(track, visibleChipTracks)}
+                  onMore={() => openActionSheet(track)}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      ) : (
+      <>
       {/* Top Quick Picks: Spotify 2×3 mini-tiles OR YouTube Music 3×3 swipeable Speed Dial */}
       {(speedDialTracks.length > 0 || loading) && (
         <section aria-label="Speed dial">
@@ -681,6 +855,8 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
           </section>
         ))}
       </div>
+      </>
+      )}
 
       <WrappedModal isOpen={wrappedOpen} onClose={() => setWrappedOpen(false)} />
       <AiDjModal
