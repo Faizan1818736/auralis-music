@@ -147,6 +147,7 @@ export interface ResolvedYouTubeStream {
   nTransformed?: boolean;
   sts?: number;
   playerHash?: string;
+  loudnessDb?: number;
   error?: string;
 }
 
@@ -185,6 +186,12 @@ interface InnerTubePlayerResponse {
   responseContext?: {
     visitorData?: string;
   };
+  playerConfig?: {
+    audioConfig?: {
+      loudnessDb?: number;
+      perceptualLoudnessDb?: number;
+    };
+  };
   streamingData?: {
     adaptiveFormats?: AudioFormat[];
   };
@@ -193,6 +200,18 @@ interface InnerTubePlayerResponse {
     author?: string;
     lengthSeconds?: string;
   };
+}
+
+function extractLoudnessDb(json: InnerTubePlayerResponse | null | undefined): number | undefined {
+  const cfg = json?.playerConfig?.audioConfig;
+  if (!cfg) return undefined;
+  if (typeof cfg.loudnessDb === 'number' && Number.isFinite(cfg.loudnessDb)) {
+    return cfg.loudnessDb;
+  }
+  if (typeof cfg.perceptualLoudnessDb === 'number' && Number.isFinite(cfg.perceptualLoudnessDb)) {
+    return cfg.perceptualLoudnessDb;
+  }
+  return undefined;
 }
 
 /**
@@ -903,6 +922,7 @@ async function resolveViaVisionOS(
         poTokenApplied: false,
         ciphered: false,
         nTransformed: false,
+        loudnessDb: extractLoudnessDb(json),
       },
     };
   } catch (err) {
@@ -1002,6 +1022,7 @@ async function resolveViaIOS(
         poTokenApplied: false,
         ciphered: false,
         nTransformed: false,
+        loudnessDb: extractLoudnessDb(json),
       },
     };
   } catch (err) {
@@ -1296,6 +1317,7 @@ async function nativeWebCipherStreams(
           nTransformed,
           sts: resolvedSts,
           playerHash: resolvedHash,
+          loudnessDb: extractLoudnessDb(json),
         },
         errors,
       };

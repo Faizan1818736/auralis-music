@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Activity,
+  BatteryCharging,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -27,6 +28,7 @@ import {
   Trash2,
   Upload,
   Vibrate,
+  Volume2,
   X,
   XCircle,
   Zap,
@@ -38,6 +40,7 @@ import type {
   AudioQuality,
   GlassMode,
   LightsStyle,
+  LoudnessLevel,
   ReactiveLightsMode,
   SourceMode,
 } from '../types/music';
@@ -96,8 +99,10 @@ import {
 } from '../context/PlayerContext';
 import {
   applyDeviceRefreshRate,
+  NativeAudio,
   queryDeviceRefreshRates,
   StemSplitter,
+  type NativePlaybackStateResult,
   type StemModelMode,
   type StemModelStatus,
 } from '../services/nativePlugins';
@@ -113,6 +118,12 @@ import {
   type GeminiTestResult,
 } from '../services/geminiApi';
 import { Capacitor } from '@capacitor/core';
+
+const LOUDNESS_LEVEL_OPTIONS: { id: LoudnessLevel; label: string; desc: string }[] = [
+  { id: 'quiet', label: 'Quiet', desc: '-3 dB target' },
+  { id: 'normal', label: 'Normal', desc: '0 dB (-14 LUFS)' },
+  { id: 'loud', label: 'Loud', desc: '+3 dB boost' },
+];
 
 const SOURCE_MODE_OPTIONS: { id: SourceMode; label: string; desc: string }[] = [
   { id: 'both', label: 'Both', desc: 'Smart Mix · YT radio' },
@@ -287,6 +298,7 @@ export function SettingsScreen() {
   const [nativeQueueArmed, setNativeQueueArmed] = useState<number>(() =>
     getNativeQueueArmedCount(),
   );
+  const [nativeEngineDiag, setNativeEngineDiag] = useState<NativePlaybackStateResult | null>(null);
 
   const [supportedHz, setSupportedHz] = useState<number[]>([120, 90, 60]);
   const [activeHz, setActiveHz] = useState<number | null>(null);
@@ -294,6 +306,25 @@ export function SettingsScreen() {
 
   // AI Stem Models state
   const isNative = Capacitor.isNativePlatform();
+
+  useEffect(() => {
+    if (!isNative || !openSections.diagnostics) return;
+    if (typeof NativeAudio.getPlaybackState !== 'function') return;
+    let cancelled = false;
+    const poll = () => {
+      NativeAudio.getPlaybackState({ clearCompleted: false })
+        .then((res) => {
+          if (!cancelled && res) setNativeEngineDiag(res);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isNative, openSections.diagnostics, nativeQueueArmed, settings.normalizeVolume, settings.volumeLevel, settings.audioOffloadEnabled]);
   const [stemStatus, setStemStatus] = useState<StemModelStatus | null>(null);
   const [stemBusy, setStemBusy] = useState<string | null>(null);
   const [stemProgress, setStemProgress] = useState(0);
@@ -1158,6 +1189,105 @@ export function SettingsScreen() {
           </button>
         </div>
 
+        {/* Spotify-Style Loudness Normalization */}
+        <div className="space-y-2.5 pt-3 border-t border-white/10">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Volume2 className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-semibold text-white">Normalize Volume</p>
+                <p className="text-[11.5px] text-white/65">
+                  Matches loudness across YouTube & JioSaavn tracks
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              id="toggle-normalize-volume"
+              role="switch"
+              aria-checked={settings.normalizeVolume !== false}
+              onClick={() => {
+                triggerHaptic('light');
+                updateSettings({ normalizeVolume: settings.normalizeVolume === false });
+              }}
+              className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+                settings.normalizeVolume !== false ? 'bg-[var(--accent-primary)]' : 'bg-white/20'
+              }`}
+            >
+              <span
+                className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                  settings.normalizeVolume !== false ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+          {settings.normalizeVolume !== false && (
+            <div className="grid grid-cols-3 gap-2">
+              {LOUDNESS_LEVEL_OPTIONS.map((opt) => {
+                const active = (settings.volumeLevel || 'normal') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    id={`volume-level-${opt.id}`}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      updateSettings({ volumeLevel: opt.id });
+                      showToast(`Volume level: ${opt.label}`);
+                    }}
+                    className={`rounded-2xl py-2 px-2 min-h-[48px] text-center transition-colors transition-transform active:scale-95 border ${
+                      active
+                        ? 'bg-accent border-transparent shadow-md'
+                        : 'bg-white/[0.05] border-white/10 text-white/85 hover:bg-white/10'
+                    }`}
+                  >
+                    <p className="text-[12.5px] font-bold leading-tight">{opt.label}</p>
+                    <p
+                      className={`text-[10px] mt-0.5 leading-tight ${
+                        active ? 'opacity-85' : 'text-white/65'
+                      }`}
+                    >
+                      {opt.desc}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Smart Screen-Off Battery Saver Audio Offload */}
+        <label className="flex items-center justify-between gap-3 pt-3 border-t border-white/10 cursor-pointer">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <BatteryCharging className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-semibold text-white">Battery Saver Audio Offload</p>
+              <p className="text-[11.5px] text-white/65">
+                Uses hardware DSP when screen is off & EQ/visualizer are inactive
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            id="toggle-audio-offload"
+            role="switch"
+            aria-checked={settings.audioOffloadEnabled !== false}
+            onClick={() => {
+              triggerHaptic('light');
+              updateSettings({ audioOffloadEnabled: settings.audioOffloadEnabled === false });
+            }}
+            className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+              settings.audioOffloadEnabled !== false ? 'bg-[var(--accent-primary)]' : 'bg-white/20'
+            }`}
+          >
+            <span
+              className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                settings.audioOffloadEnabled !== false ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </label>
+
         {/* Smart Replace Auto-Recovery */}
         <label className="flex items-center justify-between gap-3 pt-3 border-t border-white/10 cursor-pointer">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1732,25 +1862,56 @@ export function SettingsScreen() {
             />
           </div>
 
-          {/* Live Background Handoff / Native ExoPlayer Queue Status */}
-          <div className="rounded-2xl p-3 text-[12px] border border-white/10 bg-white/[0.04] flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="text-[11.5px] font-bold text-white/90">Background Handoff</p>
-              <p className="text-[11px] font-mono text-white/65 truncate mt-0.5">
-                {isNative
-                  ? `Native ExoPlayer Queue: ${nativeQueueArmed} ${nativeQueueArmed === 1 ? 'track' : 'tracks'} armed`
-                  : 'Web Preview (HTML5 audio)'}
-              </p>
+          {/* Unified Native Audio Engine Diagnostics Card */}
+          <div className="rounded-2xl p-3 text-[12px] border border-white/10 bg-white/[0.04] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11.5px] font-bold text-white/90">Native Audio Engine</p>
+              <span
+                className={`shrink-0 h-2.5 w-2.5 rounded-full ${
+                  !isNative
+                    ? 'bg-white/25'
+                    : nativeQueueArmed > 0
+                      ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
+                      : 'bg-amber-400/85'
+                }`}
+              />
             </div>
-            <span
-              className={`shrink-0 h-2.5 w-2.5 rounded-full ${
-                !isNative
-                  ? 'bg-white/25'
-                  : nativeQueueArmed > 0
-                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
-                    : 'bg-amber-400/85'
-              }`}
-            />
+            {isNative ? (
+              <div className="space-y-1 text-[11px] font-mono text-white/75">
+                <p className="break-words">
+                  Native ExoPlayer Queue:{' '}
+                  <span className="text-white font-semibold">
+                    {nativeQueueArmed} {nativeQueueArmed === 1 ? 'track' : 'tracks'} armed
+                  </span>
+                </p>
+                <p className="break-words">
+                  MediaSession Active Track:{' '}
+                  <span className="text-white font-semibold">
+                    {nativeEngineDiag?.title || (nativeEngineDiag?.trackId ? nativeEngineDiag.trackId : 'Idle')}
+                  </span>
+                </p>
+                <p className="break-words">
+                  Loudness Normalization:{' '}
+                  <span className="text-white font-semibold">
+                    {(nativeEngineDiag?.loudnessNormEnabled ?? settings.normalizeVolume !== false)
+                      ? `On (${(nativeEngineDiag?.appliedLoudnessDb ?? 0) >= 0 ? '+' : ''}${(nativeEngineDiag?.appliedLoudnessDb ?? 0).toFixed(1)} dB applied)`
+                      : 'Off'}
+                  </span>
+                </p>
+                <p className="break-words">
+                  Audio Offload:{' '}
+                  <span className="text-white font-semibold">
+                    {nativeEngineDiag?.audioOffloadActive
+                      ? 'Active'
+                      : 'Standby (Foreground or DSP active)'}
+                  </span>
+                </p>
+              </div>
+            ) : (
+              <p className="text-[11px] font-mono text-white/60">
+                Web Preview (HTML5 audio — native ExoPlayer runs on Android APK)
+              </p>
+            )}
           </div>
 
           {/* Google Sign-In Diagnostics */}

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { Track } from '../types/music';
 import {
+  NativeAudio,
   StemSplitter,
   type StemCachedResult,
   type StemModelMode,
@@ -148,6 +149,15 @@ export function StemMixerPanel({ track }: StemMixerPanelProps) {
       });
     };
   }, [isNative, track.id]);
+
+  // Sync stems state to NativeAudio so Smart Audio Offload yields cleanly during stem mixing
+  useEffect(() => {
+    if (!isNative || typeof NativeAudio.setStemsActive !== 'function') return;
+    NativeAudio.setStemsActive({ active: mixerPlaying }).catch(() => {});
+    return () => {
+      NativeAudio.setStemsActive({ active: false }).catch(() => {});
+    };
+  }, [isNative, mixerPlaying]);
 
   // Sync volumes cleanly
   useEffect(() => {

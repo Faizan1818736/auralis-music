@@ -440,6 +440,7 @@ export async function ensurePlayableTrack(
       streamCiphered: resolved.ciphered,
       streamNTransformed: resolved.nTransformed,
       streamSts: resolved.sts,
+      loudnessDb: resolved.loudnessDb,
       qualityLabel: 'YT',
       sourceDetail: `YouTube · ${resolved.bitrateLabel}`,
     };

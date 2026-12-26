@@ -55,6 +55,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reduceBlur: false,
   preferredRefreshHz: 0,
   hapticsEnabled: true,
+  normalizeVolume: true,
+  volumeLevel: 'normal',
+  audioOffloadEnabled: true,
 };
 
 export interface ToastPayload {

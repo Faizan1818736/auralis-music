@@ -66,6 +66,8 @@ export interface NativeQueueTrackInput {
   artist?: string;
   artwork?: string;
   duration?: number;
+  loudnessDb?: number;
+  source?: 'youtube' | 'jiosaavn' | 'local';
   userAgent?: string;
   headers?: Record<string, string>;
 }
@@ -80,15 +82,32 @@ export interface NativeMediaItemTransitionEvent {
   reason?: number;
 }
 
+export interface NativeTrackErrorSkippedEvent {
+  trackId: string;
+  nextTrackId?: string;
+  message: string;
+  httpStatus?: number;
+}
+
 export interface NativePlaybackStateResult {
   trackId: string;
+  title?: string;
+  artist?: string;
+  artwork?: string;
   isPlaying: boolean;
   isBuffering: boolean;
   position: number;
   duration: number;
   currentIndex: number;
   queuedTrackIds: string[];
+  completedTrackIds?: string[];
   pausedAtEndOfMediaItem?: boolean;
+  audioOffloadActive?: boolean;
+  audioOffloadEnabled?: boolean;
+  appliedLoudnessDb?: number;
+  loudnessNormEnabled?: boolean;
+  loudnessNormLevel?: 'quiet' | 'normal' | 'loud';
+  audioSessionId?: number;
 }
 
 export interface AudioVisualizerFrameEvent {
@@ -126,6 +145,8 @@ export interface NativeAudioPluginInterface {
     artist?: string;
     artwork?: string;
     duration?: number;
+    loudnessDb?: number;
+    source?: 'youtube' | 'jiosaavn' | 'local';
     userAgent?: string;
     headers?: Record<string, string>;
     autoPlay?: boolean;
@@ -134,7 +155,26 @@ export interface NativeAudioPluginInterface {
   setUpcomingQueue(options: {
     tracks: NativeQueueTrackInput[];
   }): Promise<{ queuedCount: number; queuedTrackIds: string[] }>;
-  getPlaybackState(): Promise<NativePlaybackStateResult>;
+  getPlaybackState(options?: { clearCompleted?: boolean }): Promise<NativePlaybackStateResult>;
+  updateMetadata(options: {
+    id?: string;
+    title?: string;
+    artist?: string;
+    artwork?: string;
+    duration?: number;
+  }): Promise<{ updated: boolean }>;
+  setLoudnessNormalization(options: {
+    enabled: boolean;
+    level: 'quiet' | 'normal' | 'loud';
+  }): Promise<{ enabled: boolean; level: 'quiet' | 'normal' | 'loud'; appliedLoudnessDb: number }>;
+  setAudioOffloadEnabled(options: {
+    enabled: boolean;
+  }): Promise<{ enabled: boolean; active: boolean }>;
+  setAppForeground(options: {
+    isForeground: boolean;
+  }): Promise<{ isForeground: boolean; audioOffloadActive: boolean }>;
+  setStemsActive(options: { active: boolean }): Promise<{ active: boolean }>;
+  setFadeVolume(options: { factor: number }): Promise<{ factor: number }>;
   setPauseAtEndOfMediaItems(options: {
     enabled: boolean;
   }): Promise<{ enabled: boolean }>;
@@ -164,6 +204,10 @@ export interface NativeAudioPluginInterface {
   addListener(
     eventName: 'mediaItemTransition',
     listenerFunc: (data: NativeMediaItemTransitionEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'trackErrorSkipped',
+    listenerFunc: (data: NativeTrackErrorSkippedEvent) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'ended',

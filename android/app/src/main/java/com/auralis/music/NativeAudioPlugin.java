@@ -3,12 +3,17 @@ package com.auralis.music;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.audiofx.BassBoost;
 import android.media.audiofx.Equalizer;
+import android.media.audiofx.LoudnessEnhancer;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.LruCache;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
@@ -18,6 +23,8 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.Timeline;
+import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
@@ -25,6 +32,7 @@ import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.audio.TeeAudioProcessor;
@@ -36,11 +44,20 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 @OptIn(markerClass = UnstableApi.class)
 @CapacitorPlugin(name = "NativeAudio")
@@ -49,7 +66,10 @@ public class NativeAudioPlugin extends Plugin {
     private static final long PROGRESS_INTERVAL_MS = 250L;
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 20000;
+    private static final int MAX_COMPLETED_BUFFER = 50;
     private static final String EQ_PREFS_NAME = "auralis_eq_prefs";
+    private static final String AUDIO_PREFS_NAME = "auralis_audio_prefs";
+    private static final double JIOSAAVN_DEFAULT_LOUDNESS_DB = 2.0;
 
     private static final String[] PRESET_NAMES = new String[] {
         "Flat",
@@ -61,30 +81,91 @@ public class NativeAudioPlugin extends Plugin {
         "Car Audio",
     };
 
+    private static final class TrackMeta {
+        final String id;
+        final String title;
+        final String artist;
+        final String artworkUrl;
+        final long durationMs;
+        @Nullable final Double loudnessDb;
+        final String source;
+
+        TrackMeta(
+            String id,
+            String title,
+            String artist,
+            String artworkUrl,
+            long durationMs,
+            @Nullable Double loudnessDb,
+            String source
+        ) {
+            this.id = id != null ? id : "";
+            this.title = title != null ? title : "";
+            this.artist = artist != null ? artist : "";
+            this.artworkUrl = artworkUrl != null ? artworkUrl : "";
+            this.durationMs = Math.max(0L, durationMs);
+            this.loudnessDb = (loudnessDb != null && Double.isFinite(loudnessDb)) ? loudnessDb : null;
+            this.source = (source != null && !source.trim().isEmpty()) ? source.trim().toLowerCase() : "youtube";
+        }
+    }
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicLong artworkRequestSeq = new AtomicLong(0L);
+    private final LruCache<String, Bitmap> artworkCache = new LruCache<>(12);
+    private final ConcurrentHashMap<String, TrackMeta> trackMetadataById = new ConcurrentHashMap<>();
+    private final Deque<String> completedTrackIds = new ArrayDeque<>();
+    private final Object completedLock = new Object();
+
     private ExoPlayer player;
     private String currentUrl = "";
     private String currentTrackId = "";
-    private float currentVolume = 1.0f;
+    private String currentTitle = "";
+    private String currentArtist = "";
+    private String currentArtworkUrl = "";
+    private long currentDurationMs = 0L;
+    @Nullable private Double currentLoudnessDb = null;
+    private String currentSource = "youtube";
+    @Nullable private Bitmap currentArtworkBitmap = null;
+    private String lastFetchedArtworkUrl = "";
+
+    // Explicit 3-layer volume composition: effective = userVolume * normalizationVolumeFactor * fadeVolumeFactor
+    private float userVolume = 1.0f;
+    private float normalizationVolumeFactor = 1.0f;
+    private float fadeVolumeFactor = 1.0f;
+
     private int currentRepeatMode = Player.REPEAT_MODE_OFF;
     private boolean isTickerRunning = false;
     private int consecutiveQueueErrors = 0;
     private boolean pauseAtEndOfMediaItems = false;
     private boolean lastPausedAtEndOfMediaItem = false;
+    private float playbackSpeed = 1.0f;
 
     // Non-blocking read-only Media3 audio tap for reactive beat/mood lighting (default OFF)
     private AuralisAudioAnalyzerSink analyzerSink;
     private volatile boolean jsVisualizerRequested = false;
     private volatile boolean appInForeground = true;
+    private volatile boolean stemsActive = false;
 
-    // Android built-in Equalizer & BassBoost attached to ExoPlayer's audioSessionId
+    // Android built-in Equalizer, BassBoost & LoudnessEnhancer attached dynamically to ExoPlayer's audioSessionId
     private Equalizer equalizer;
     private BassBoost bassBoost;
+    private LoudnessEnhancer loudnessEnhancer;
     private int attachedAudioSessionId = C.AUDIO_SESSION_ID_UNSET;
     private boolean eqEnabled = false;
     private int bassBoostStrength = 0;
     private String eqPreset = "Flat";
     private short[] savedBandLevels = new short[0];
+
+    // Spotify-style Loudness Normalization
+    private boolean loudnessNormEnabled = true;
+    private String loudnessNormLevel = "normal"; // "quiet" | "normal" | "loud"
+    private int currentLoudnessGainMb = 0;
+    private double appliedLoudnessDb = 0.0;
+
+    // Smart Screen-Off Audio Offload (API 29+)
+    private boolean audioOffloadEnabled = true;
+    private boolean audioOffloadActive = false;
 
     private final Runnable progressTicker = new Runnable() {
         @Override
@@ -98,10 +179,61 @@ public class NativeAudioPlugin extends Plugin {
         }
     };
 
+    private final AuralisPlaybackService.PlaybackActionCallback serviceActionCallback =
+        new AuralisPlaybackService.PlaybackActionCallback() {
+            @Override
+            public void onPlay() {
+                runOnUi(() -> performPlay());
+            }
+
+            @Override
+            public void onPause() {
+                runOnUi(() -> performPause());
+            }
+
+            @Override
+            public void onNext() {
+                runOnUi(() -> performSkipNext());
+            }
+
+            @Override
+            public void onPrevious() {
+                runOnUi(() -> performSkipPrevious());
+            }
+
+            @Override
+            public void onSeekTo(long positionMs) {
+                runOnUi(() -> {
+                    if (player != null) {
+                        long target = Math.max(0L, positionMs);
+                        long dur = player.getDuration();
+                        if (dur != C.TIME_UNSET && dur > 0L && target > dur) {
+                            target = dur;
+                        }
+                        player.seekTo(target);
+                        pushNotificationImmediate();
+                        emitTimeUpdate();
+                    }
+                });
+            }
+
+            @Override
+            public void onStop() {
+                runOnUi(() -> performStop());
+            }
+
+            @Override
+            public boolean isActivelyPlaying() {
+                return player != null && (player.isPlaying() || player.getPlayWhenReady());
+            }
+        };
+
     @Override
     public void load() {
         super.load();
         loadSavedEqPrefs();
+        loadSavedAudioPrefs();
+        AuralisPlaybackService.setActionCallback(serviceActionCallback);
     }
 
     private void loadSavedEqPrefs() {
@@ -145,6 +277,143 @@ public class NativeAudioPlugin extends Plugin {
         }
     }
 
+    private void loadSavedAudioPrefs() {
+        try {
+            SharedPreferences prefs = getContext().getSharedPreferences(AUDIO_PREFS_NAME, Context.MODE_PRIVATE);
+            loudnessNormEnabled = prefs.getBoolean("loudnessNormEnabled", true);
+            String lvl = prefs.getString("loudnessNormLevel", "normal");
+            loudnessNormLevel = normalizeLevelName(lvl);
+            audioOffloadEnabled = prefs.getBoolean("audioOffloadEnabled", true);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void persistAudioPrefs() {
+        try {
+            SharedPreferences prefs = getContext().getSharedPreferences(AUDIO_PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                .putBoolean("loudnessNormEnabled", loudnessNormEnabled)
+                .putString("loudnessNormLevel", loudnessNormLevel)
+                .putBoolean("audioOffloadEnabled", audioOffloadEnabled)
+                .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String normalizeLevelName(@Nullable String raw) {
+        if ("quiet".equalsIgnoreCase(raw)) return "quiet";
+        if ("loud".equalsIgnoreCase(raw)) return "loud";
+        return "normal";
+    }
+
+    private double getTargetOffsetDb() {
+        if ("quiet".equals(loudnessNormLevel)) return -3.0;
+        if ("loud".equals(loudnessNormLevel)) return 3.0;
+        return 0.0;
+    }
+
+    private void applyEffectiveVolume() {
+        float effective = userVolume * normalizationVolumeFactor * fadeVolumeFactor;
+        if (!Float.isFinite(effective)) effective = 1.0f;
+        effective = Math.max(0.0f, Math.min(1.0f, effective));
+        if (player != null) {
+            player.setVolume(effective);
+        }
+    }
+
+    private void applyLoudnessNormalizationForCurrentTrack() {
+        if (!loudnessNormEnabled) {
+            normalizationVolumeFactor = 1.0f;
+            currentLoudnessGainMb = 0;
+            appliedLoudnessDb = 0.0;
+            applyLoudnessEnhancerHardware(0, false);
+            applyEffectiveVolume();
+            return;
+        }
+
+        double effectiveTrackDb;
+        if (currentLoudnessDb != null && Double.isFinite(currentLoudnessDb)) {
+            effectiveTrackDb = currentLoudnessDb;
+        } else if ("jiosaavn".equals(currentSource) || "saavn".equals(currentSource)) {
+            effectiveTrackDb = JIOSAAVN_DEFAULT_LOUDNESS_DB;
+        } else {
+            effectiveTrackDb = 0.0;
+        }
+
+        double targetDb = getTargetOffsetDb();
+        double deltaDb = Math.max(-10.0, Math.min(6.0, targetDb - effectiveTrackDb));
+        appliedLoudnessDb = Math.round(deltaDb * 10.0) / 10.0;
+
+        if (deltaDb <= 0.0) {
+            normalizationVolumeFactor = (float) Math.max(0.32, Math.min(1.0, Math.pow(10.0, deltaDb / 20.0)));
+            currentLoudnessGainMb = 0;
+            applyLoudnessEnhancerHardware(0, false);
+        } else {
+            normalizationVolumeFactor = 1.0f;
+            currentLoudnessGainMb = Math.max(0, Math.min(600, (int) Math.round(deltaDb * 100.0)));
+            applyLoudnessEnhancerHardware(currentLoudnessGainMb, currentLoudnessGainMb > 0);
+        }
+        applyEffectiveVolume();
+    }
+
+    private void applyLoudnessEnhancerHardware(int gainMb, boolean enabled) {
+        if (loudnessEnhancer == null) return;
+        try {
+            loudnessEnhancer.setTargetGain(Math.max(0, Math.min(600, gainMb)));
+            loudnessEnhancer.setEnabled(enabled && gainMb > 0);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean isAudioOffloadEligible() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
+        if (!audioOffloadEnabled) return false;
+        if (appInForeground || jsVisualizerRequested) return false;
+        if (eqEnabled || bassBoostStrength > 0) return false;
+        if (stemsActive) return false;
+        if (Math.abs(playbackSpeed - 1.0f) >= 0.01f) return false;
+        if (currentLoudnessGainMb > 0) return false;
+        return true;
+    }
+
+    private void applyAudioOffloadPreference(boolean allowWhilePlaying) {
+        if (player == null) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            audioOffloadActive = false;
+            return;
+        }
+        boolean desired = isAudioOffloadEligible();
+        if (desired == audioOffloadActive) return;
+
+        // Zero mid-song stutter rule: only apply transitions on track change / paused / idle,
+        // EXCEPT when turning offload OFF so visualizer/EQ/boost/stems resume immediately!
+        if (desired && !allowWhilePlaying && player.isPlaying()) {
+            return;
+        }
+
+        try {
+            TrackSelectionParameters.AudioOffloadPreferences offloadPrefs =
+                new TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(
+                        desired
+                            ? TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                            : TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+                    )
+                    .setIsGaplessSupportRequired(true)
+                    .setIsSpeedChangeSupportRequired(false)
+                    .build();
+
+            TrackSelectionParameters params = player.getTrackSelectionParameters()
+                .buildUpon()
+                .setAudioOffloadPreferences(offloadPrefs)
+                .build();
+            player.setTrackSelectionParameters(params);
+            audioOffloadActive = desired;
+        } catch (Exception ignored) {
+            audioOffloadActive = false;
+        }
+    }
+
     private void releaseAudioEffects() {
         if (equalizer != null) {
             try {
@@ -160,6 +429,13 @@ public class NativeAudioPlugin extends Plugin {
             }
             bassBoost = null;
         }
+        if (loudnessEnhancer != null) {
+            try {
+                loudnessEnhancer.release();
+            } catch (Exception ignored) {
+            }
+            loudnessEnhancer = null;
+        }
         attachedAudioSessionId = C.AUDIO_SESSION_ID_UNSET;
     }
 
@@ -167,7 +443,7 @@ public class NativeAudioPlugin extends Plugin {
         if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) {
             return;
         }
-        if (sessionId == attachedAudioSessionId && equalizer != null) {
+        if (sessionId == attachedAudioSessionId && equalizer != null && loudnessEnhancer != null) {
             return;
         }
         releaseAudioEffects();
@@ -198,6 +474,13 @@ public class NativeAudioPlugin extends Plugin {
         } catch (Exception ignored) {
             bassBoost = null;
         }
+
+        try {
+            loudnessEnhancer = new LoudnessEnhancer(sessionId);
+            applyLoudnessEnhancerHardware(currentLoudnessGainMb, loudnessNormEnabled && currentLoudnessGainMb > 0);
+        } catch (Exception ignored) {
+            loudnessEnhancer = null;
+        }
     }
 
     private short clampBandLevel(Equalizer eq, int levelMb) {
@@ -210,7 +493,6 @@ public class NativeAudioPlugin extends Plugin {
     private short[] getPresetLevelsForBands(String presetName, Equalizer eq) {
         short numBands = eq.getNumberOfBands();
         short[] result = new short[numBands];
-        // Normalized 5-band target curves (in millibels: 100 mB = 1 dB)
         int[] curve;
         switch (presetName != null ? presetName : "Flat") {
             case "Bass Boost":
@@ -360,6 +642,28 @@ public class NativeAudioPlugin extends Plugin {
         return durMs / 1000.0;
     }
 
+    private long getSafeDurationMs(@Nullable MediaItem item) {
+        if (player != null) {
+            long durMs = player.getDuration();
+            if (durMs != C.TIME_UNSET && durMs > 0L) {
+                return durMs;
+            }
+        }
+        if (currentDurationMs > 0L) {
+            return currentDurationMs;
+        }
+        if (item != null && item.mediaMetadata != null) {
+            if (item.mediaMetadata.durationMs != null && item.mediaMetadata.durationMs > 0L) {
+                return item.mediaMetadata.durationMs;
+            }
+            if (item.mediaMetadata.extras != null) {
+                double extraDur = item.mediaMetadata.extras.getDouble("durationSec", 0.0);
+                if (extraDur > 0.0) return (long) Math.round(extraDur * 1000.0);
+            }
+        }
+        return 0L;
+    }
+
     private double getSafeCurrentTimeSec() {
         if (player == null) return 0.0;
         long posMs = player.getCurrentPosition();
@@ -367,25 +671,53 @@ public class NativeAudioPlugin extends Plugin {
         return posMs / 1000.0;
     }
 
+    private long getSafeCurrentTimeMs() {
+        if (player == null) return 0L;
+        long posMs = player.getCurrentPosition();
+        return Math.max(0L, posMs);
+    }
+
     private String extractTrackId(@Nullable MediaItem item) {
         if (item == null) return "";
+        if (item.mediaId != null && !item.mediaId.isEmpty()) {
+            return item.mediaId;
+        }
         if (item.mediaMetadata != null && item.mediaMetadata.extras != null) {
             String extraId = item.mediaMetadata.extras.getString("trackId");
             if (extraId != null && !extraId.isEmpty()) {
                 return extraId;
             }
         }
-        return item.mediaId != null ? item.mediaId : "";
+        return "";
     }
 
     private double extractDurationSec(@Nullable MediaItem item) {
-        double liveDur = getSafeDurationSec();
-        if (liveDur > 0.0) return liveDur;
-        if (item != null && item.mediaMetadata != null && item.mediaMetadata.extras != null) {
-            double extraDur = item.mediaMetadata.extras.getDouble("durationSec", 0.0);
-            if (extraDur > 0.0) return extraDur;
+        long ms = getSafeDurationMs(item);
+        return ms > 0L ? ms / 1000.0 : 0.0;
+    }
+
+    private void recordCompletedTrackId(@Nullable String trackId) {
+        if (trackId == null || trackId.trim().isEmpty()) return;
+        String clean = trackId.trim();
+        synchronized (completedLock) {
+            if (completedTrackIds.size() >= MAX_COMPLETED_BUFFER) {
+                completedTrackIds.pollFirst();
+            }
+            completedTrackIds.addLast(clean);
         }
-        return 0.0;
+    }
+
+    private JSArray drainCompletedTrackIds(boolean clear) {
+        JSArray out = new JSArray();
+        synchronized (completedLock) {
+            for (String id : completedTrackIds) {
+                out.put(id);
+            }
+            if (clear) {
+                completedTrackIds.clear();
+            }
+        }
+        return out;
     }
 
     private JSArray collectQueuedTrackIds() {
@@ -399,6 +731,168 @@ public class NativeAudioPlugin extends Plugin {
             }
         }
         return ids;
+    }
+
+    private void pushNotificationImmediate() {
+        if (player == null && currentTitle.isEmpty()) return;
+        boolean playing = player != null && player.isPlaying();
+        boolean buffering = player != null && player.getPlaybackState() == Player.STATE_BUFFERING;
+        boolean hasNext = player != null && player.hasNextMediaItem();
+        boolean hasPrev = player != null && player.hasPreviousMediaItem();
+        long durMs = getSafeDurationMs(player != null ? player.getCurrentMediaItem() : null);
+        long posMs = getSafeCurrentTimeMs();
+
+        AuralisPlaybackService.pushNowPlaying(
+            getContext(),
+            currentTitle,
+            currentArtist,
+            currentArtworkBitmap,
+            durMs,
+            posMs,
+            playing,
+            buffering,
+            hasNext,
+            hasPrev
+        );
+    }
+
+    private void fetchArtworkAsync(@NonNull String targetTrackId, @Nullable String artworkUrl) {
+        final String cleanUrl = artworkUrl != null ? artworkUrl.trim() : "";
+        final long seq = artworkRequestSeq.incrementAndGet();
+
+        if (cleanUrl.isEmpty() || !cleanUrl.startsWith("http")) {
+            currentArtworkBitmap = null;
+            lastFetchedArtworkUrl = "";
+            pushNotificationImmediate();
+            return;
+        }
+
+        if (cleanUrl.equals(lastFetchedArtworkUrl) && currentArtworkBitmap != null && !currentArtworkBitmap.isRecycled()) {
+            pushNotificationImmediate();
+            return;
+        }
+
+        Bitmap cached = artworkCache.get(cleanUrl);
+        if (cached != null && !cached.isRecycled()) {
+            currentArtworkBitmap = cached;
+            lastFetchedArtworkUrl = cleanUrl;
+            pushNotificationImmediate();
+            return;
+        }
+
+        // Clear stale cover art from the previous track immediately while downloading the new one
+        currentArtworkBitmap = null;
+        lastFetchedArtworkUrl = "";
+        pushNotificationImmediate();
+
+        artworkExecutor.execute(() -> {
+            Bitmap downloaded = null;
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(cleanUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) AuralisMusic");
+                conn.connect();
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    try (InputStream in = conn.getInputStream()) {
+                        Bitmap raw = BitmapFactory.decodeStream(in);
+                        if (raw != null) {
+                            // Downscale large images to keep notification IPC memory tiny
+                            int maxDim = 512;
+                            if (raw.getWidth() > maxDim || raw.getHeight() > maxDim) {
+                                float scale = Math.min((float) maxDim / raw.getWidth(), (float) maxDim / raw.getHeight());
+                                int nw = Math.max(1, Math.round(raw.getWidth() * scale));
+                                int nh = Math.max(1, Math.round(raw.getHeight() * scale));
+                                downloaded = Bitmap.createScaledBitmap(raw, nw, nh, true);
+                                if (downloaded != raw) {
+                                    raw.recycle();
+                                }
+                            } else {
+                                downloaded = raw;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                downloaded = null;
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+
+            final Bitmap finalBitmap = downloaded;
+            if (finalBitmap != null) {
+                artworkCache.put(cleanUrl, finalBitmap);
+            }
+
+            runOnUi(() -> {
+                // Race guard: never allow a slow download from an older track to overwrite the active song
+                if (seq != artworkRequestSeq.get()) return;
+                if (!targetTrackId.equals(currentTrackId)) return;
+                currentArtworkBitmap = finalBitmap;
+                lastFetchedArtworkUrl = finalBitmap != null ? cleanUrl : "";
+                pushNotificationImmediate();
+            });
+        });
+    }
+
+    private void syncActiveTrackMetadataFromMediaItem(@Nullable MediaItem mediaItem) {
+        if (mediaItem == null) return;
+        String id = extractTrackId(mediaItem);
+        TrackMeta stored = !id.isEmpty() ? trackMetadataById.get(id) : null;
+        MediaMetadata mm = mediaItem.mediaMetadata;
+
+        currentTrackId = id;
+        if (mediaItem.localConfiguration != null && mediaItem.localConfiguration.uri != null) {
+            currentUrl = mediaItem.localConfiguration.uri.toString();
+        }
+
+        if (stored != null) {
+            currentTitle = !stored.title.isEmpty()
+                ? stored.title
+                : (mm != null && mm.title != null ? mm.title.toString() : "");
+            currentArtist = !stored.artist.isEmpty()
+                ? stored.artist
+                : (mm != null && mm.artist != null ? mm.artist.toString() : "");
+            currentArtworkUrl = !stored.artworkUrl.isEmpty()
+                ? stored.artworkUrl
+                : (mm != null && mm.artworkUri != null ? mm.artworkUri.toString() : "");
+            currentDurationMs = stored.durationMs;
+            currentLoudnessDb = stored.loudnessDb;
+            currentSource = stored.source;
+        } else {
+            currentTitle = (mm != null && mm.title != null) ? mm.title.toString() : "";
+            currentArtist = (mm != null && mm.artist != null) ? mm.artist.toString() : "";
+            currentArtworkUrl = (mm != null && mm.artworkUri != null) ? mm.artworkUri.toString() : "";
+            if (mm != null && mm.durationMs != null && mm.durationMs > 0L) {
+                currentDurationMs = mm.durationMs;
+            } else if (mm != null && mm.extras != null) {
+                double extraDur = mm.extras.getDouble("durationSec", 0.0);
+                currentDurationMs = extraDur > 0.0 ? (long) Math.round(extraDur * 1000.0) : 0L;
+            } else {
+                currentDurationMs = 0L;
+            }
+            if (mm != null && mm.extras != null && mm.extras.containsKey("loudnessDb")) {
+                double ld = mm.extras.getDouble("loudnessDb", Double.NaN);
+                currentLoudnessDb = Double.isFinite(ld) ? ld : null;
+            } else {
+                currentLoudnessDb = null;
+            }
+            if (mm != null && mm.extras != null) {
+                String s = mm.extras.getString("source");
+                currentSource = (s != null && !s.isEmpty()) ? s.toLowerCase() : "youtube";
+            } else {
+                currentSource = "youtube";
+            }
+        }
     }
 
     private Map<String, String> parseHeadersObject(@Nullable JSObject headersObj) {
@@ -423,20 +917,40 @@ public class NativeAudioPlugin extends Plugin {
         @Nullable String artist,
         @Nullable String artwork,
         double durationSec,
+        @Nullable Double loudnessDb,
+        @Nullable String source,
         @Nullable String userAgent,
         @Nullable Map<String, String> requestHeaders
     ) {
+        String cleanId = (id != null && !id.trim().isEmpty()) ? id.trim() : url;
+        long durationMs = (durationSec > 0.0 && Double.isFinite(durationSec))
+            ? (long) Math.round(durationSec * 1000.0)
+            : 0L;
+        String safeSource = (source != null && !source.trim().isEmpty())
+            ? source.trim().toLowerCase()
+            : "youtube";
+
+        // Store full metadata in thread-safe map for instant lockscreen & widget sync
+        trackMetadataById.put(
+            cleanId,
+            new TrackMeta(cleanId, title, artist, artwork, durationMs, loudnessDb, safeSource)
+        );
+
         Bundle extras = new Bundle();
-        if (id != null && !id.trim().isEmpty()) {
-            extras.putString("trackId", id.trim());
-        }
+        extras.putString("trackId", cleanId);
+        extras.putString("source", safeSource);
         if (durationSec > 0.0 && Double.isFinite(durationSec)) {
             extras.putDouble("durationSec", durationSec);
+        }
+        if (loudnessDb != null && Double.isFinite(loudnessDb)) {
+            extras.putDouble("loudnessDb", loudnessDb);
         }
 
         MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder().setExtras(extras);
         if (title != null && !title.trim().isEmpty()) {
-            metaBuilder.setTitle(title.trim());
+            String trimmedTitle = title.trim();
+            metaBuilder.setTitle(trimmedTitle);
+            metaBuilder.setDisplayTitle(trimmedTitle);
         }
         if (artist != null && !artist.trim().isEmpty()) {
             metaBuilder.setArtist(artist.trim());
@@ -444,11 +958,13 @@ public class NativeAudioPlugin extends Plugin {
         if (artwork != null && artwork.trim().startsWith("http")) {
             metaBuilder.setArtworkUri(Uri.parse(artwork.trim()));
         }
+        if (durationMs > 0L) {
+            metaBuilder.setDurationMs(durationMs);
+        }
 
-        String mediaId = (id != null && !id.trim().isEmpty()) ? id.trim() : url;
         MediaItem mediaItem = new MediaItem.Builder()
             .setUri(Uri.parse(url))
-            .setMediaId(mediaId)
+            .setMediaId(cleanId)
             .setMediaMetadata(metaBuilder.build())
             .build();
 
@@ -493,16 +1009,9 @@ public class NativeAudioPlugin extends Plugin {
     private void emitMediaItemTransition(@Nullable MediaItem mediaItem, int reason) {
         if (mediaItem == null || player == null) return;
         JSObject data = new JSObject();
-        String trackId = extractTrackId(mediaItem);
-        data.put("trackId", trackId);
-        if (mediaItem.mediaMetadata != null) {
-            if (mediaItem.mediaMetadata.title != null) {
-                data.put("title", mediaItem.mediaMetadata.title.toString());
-            }
-            if (mediaItem.mediaMetadata.artist != null) {
-                data.put("artist", mediaItem.mediaMetadata.artist.toString());
-            }
-        }
+        data.put("trackId", currentTrackId);
+        data.put("title", currentTitle);
+        data.put("artist", currentArtist);
         data.put("duration", extractDurationSec(mediaItem));
         data.put("position", getSafeCurrentTimeSec());
         data.put("isPlaying", player.isPlaying() || player.getPlayWhenReady());
@@ -516,7 +1025,8 @@ public class NativeAudioPlugin extends Plugin {
             jsVisualizerRequested &&
             appInForeground &&
             player != null &&
-            player.isPlaying();
+            player.isPlaying() &&
+            !audioOffloadActive;
         boolean wasRunning = analyzerSink.getVisualizerActive();
         analyzerSink.setVisualizerActive(shouldRun);
         if (!shouldRun && wasRunning) {
@@ -565,12 +1075,22 @@ public class NativeAudioPlugin extends Plugin {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build();
-        player.setVolume(currentVolume);
         player.setRepeatMode(currentRepeatMode);
         player.setPauseAtEndOfMediaItems(pauseAtEndOfMediaItems);
+        applyEffectiveVolume();
 
         attachAudioEffectsIfNeeded(player.getAudioSessionId());
         updateVisualizerActiveState();
+
+        // Dynamic audioSessionId listener (speaker <-> wired <-> Bluetooth routing changes)
+        player.addAnalyticsListener(
+            new AnalyticsListener() {
+                @Override
+                public void onAudioSessionIdChanged(EventTime eventTime, int audioSessionId) {
+                    attachAudioEffectsIfNeeded(audioSessionId);
+                }
+            }
+        );
 
         player.addListener(
             new Player.Listener() {
@@ -582,31 +1102,54 @@ public class NativeAudioPlugin extends Plugin {
                 @Override
                 public void onMediaItemTransition(@Nullable MediaItem mediaItem, int reason) {
                     if (mediaItem == null || player == null) return;
-                    if (mediaItem.localConfiguration != null && mediaItem.localConfiguration.uri != null) {
-                        currentUrl = mediaItem.localConfiguration.uri.toString();
+                    String previousTrackId = currentTrackId;
+                    if (
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                        previousTrackId != null &&
+                        !previousTrackId.isEmpty() &&
+                        !previousTrackId.equals(extractTrackId(mediaItem))
+                    ) {
+                        recordCompletedTrackId(previousTrackId);
                     }
-                    currentTrackId = extractTrackId(mediaItem);
+
+                    syncActiveTrackMetadataFromMediaItem(mediaItem);
+
+                    if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                        consecutiveQueueErrors = 0;
+                    }
+
+                    // Always reset fade factor on any new track transition so prior Sleep Timer fade never sticks
+                    fadeVolumeFactor = 1.0f;
+                    lastPausedAtEndOfMediaItem = false;
+                    applyLoudnessNormalizationForCurrentTrack();
+                    applyAudioOffloadPreference(true);
+
+                    // Immediately push fresh lockscreen/widget metadata BEFORE artwork downloads
+                    pushNotificationImmediate();
+                    fetchArtworkAsync(currentTrackId, currentArtworkUrl);
 
                     if (
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
                     ) {
-                        if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
-                            consecutiveQueueErrors = 0;
-                        }
-                        // Ensure a prior sleep-timer fade never leaves the next song silent
-                        if (player.getVolume() <= 0.01f) {
-                            currentVolume = 1.0f;
-                            player.setVolume(1.0f);
-                        }
-                        lastPausedAtEndOfMediaItem = false;
                         emitMediaItemTransition(mediaItem, reason);
                         emitTimeUpdate();
-                        updateVisualizerActiveState();
-                        if (player.isPlaying() || player.getPlayWhenReady()) {
-                            startTicker();
-                        }
+                    }
+
+                    updateVisualizerActiveState();
+                    if (player.isPlaying() || player.getPlayWhenReady()) {
+                        startTicker();
+                    }
+                }
+
+                @Override
+                public void onTimelineChanged(@NonNull Timeline timeline, int reason) {
+                    if (player == null) return;
+                    long durMs = player.getDuration();
+                    if (durMs != C.TIME_UNSET && durMs > 0L && durMs != currentDurationMs) {
+                        currentDurationMs = durMs;
+                        pushNotificationImmediate();
                     }
                 }
 
@@ -623,6 +1166,7 @@ public class NativeAudioPlugin extends Plugin {
                         }
                         stopTicker();
                         updateVisualizerActiveState();
+                        pushNotificationImmediate();
                         emitStateChange();
                         emitTimeUpdate();
                     }
@@ -630,12 +1174,20 @@ public class NativeAudioPlugin extends Plugin {
 
                 @Override
                 public void onPlaybackStateChanged(int playbackState) {
-                    emitStateChange();
+                    if (player == null) return;
                     if (playbackState == Player.STATE_READY) {
+                        long durMs = player.getDuration();
+                        if (durMs != C.TIME_UNSET && durMs > 0L) {
+                            currentDurationMs = durMs;
+                        }
                         attachAudioEffectsIfNeeded(player.getAudioSessionId());
+                        applyEffectiveVolume();
+                        pushNotificationImmediate();
                         emitTimeUpdate();
                     }
+                    emitStateChange();
                     if (playbackState == Player.STATE_ENDED) {
+                        recordCompletedTrackId(currentTrackId);
                         if (pauseAtEndOfMediaItems) {
                             pauseAtEndOfMediaItems = false;
                             lastPausedAtEndOfMediaItem = true;
@@ -643,6 +1195,7 @@ public class NativeAudioPlugin extends Plugin {
                         }
                         stopTicker();
                         updateVisualizerActiveState();
+                        pushNotificationImmediate();
                         emitTimeUpdate();
                         notifyListeners("ended", new JSObject());
                     }
@@ -650,24 +1203,33 @@ public class NativeAudioPlugin extends Plugin {
 
                 @Override
                 public void onIsPlayingChanged(boolean isPlaying) {
+                    if (player == null) return;
                     if (isPlaying) {
                         lastPausedAtEndOfMediaItem = false;
-                    }
-                    emitStateChange();
-                    updateVisualizerActiveState();
-                    if (isPlaying) {
                         attachAudioEffectsIfNeeded(player.getAudioSessionId());
+                        applyEffectiveVolume();
                         startTicker();
                     } else {
                         stopTicker();
+                        applyAudioOffloadPreference(true);
                         emitTimeUpdate();
                     }
+                    pushNotificationImmediate();
+                    emitStateChange();
+                    updateVisualizerActiveState();
+                }
+
+                @Override
+                public void onPlaybackParametersChanged(@NonNull androidx.media3.common.PlaybackParameters playbackParameters) {
+                    playbackSpeed = playbackParameters.speed;
+                    applyAudioOffloadPreference(false);
                 }
 
                 @Override
                 public void onPlayerError(@NonNull PlaybackException error) {
                     stopTicker();
                     updateVisualizerActiveState();
+                    String failingTrackId = currentTrackId;
                     Integer httpStatus = null;
                     Throwable cause = error.getCause();
                     while (cause != null) {
@@ -678,42 +1240,133 @@ public class NativeAudioPlugin extends Plugin {
                         cause = cause.getCause();
                     }
 
+                    String errMessage;
+                    if (httpStatus != null) {
+                        errMessage = "ExoPlayer HTTP " + httpStatus + " (" + error.getErrorCodeName() + ")";
+                    } else {
+                        String detail = error.getMessage();
+                        if (detail == null || detail.trim().isEmpty()) {
+                            detail = error.getCause() != null ? error.getCause().getMessage() : "";
+                        }
+                        errMessage = "ExoPlayer " + error.getErrorCodeName() +
+                            (detail != null && !detail.isEmpty() ? ": " + detail : "");
+                    }
+
                     boolean autoSkipped = false;
-                    if (
-                        player != null &&
-                        player.hasNextMediaItem() &&
-                        consecutiveQueueErrors < 3
-                    ) {
+                    String nextTrackId = "";
+                    if (player != null && player.hasNextMediaItem() && consecutiveQueueErrors < 5) {
                         consecutiveQueueErrors++;
                         autoSkipped = true;
                         player.seekToNextMediaItem();
                         player.prepare();
                         player.play();
+                        MediaItem nextItem = player.getCurrentMediaItem();
+                        nextTrackId = extractTrackId(nextItem);
+
+                        JSObject skipPayload = new JSObject();
+                        skipPayload.put("trackId", failingTrackId);
+                        skipPayload.put("nextTrackId", nextTrackId);
+                        skipPayload.put("message", errMessage);
+                        if (httpStatus != null) skipPayload.put("httpStatus", httpStatus);
+                        notifyListeners("trackErrorSkipped", skipPayload);
                     }
 
                     JSObject data = new JSObject();
                     data.put("code", error.errorCode);
                     data.put("errorCodeName", error.getErrorCodeName());
                     data.put("autoSkipped", autoSkipped);
-                    if (httpStatus != null) {
-                        data.put("httpStatus", httpStatus);
-                        data.put("message", "ExoPlayer HTTP " + httpStatus + " (" + error.getErrorCodeName() + ")");
-                    } else {
-                        String detail = error.getMessage();
-                        if (detail == null || detail.trim().isEmpty()) {
-                            detail = error.getCause() != null ? error.getCause().getMessage() : "";
-                        }
-                        data.put(
-                            "message",
-                            "ExoPlayer " + error.getErrorCodeName() + (detail != null && !detail.isEmpty() ? ": " + detail : "")
-                        );
-                    }
+                    data.put("trackId", failingTrackId);
+                    if (httpStatus != null) data.put("httpStatus", httpStatus);
+                    data.put("message", errMessage);
                     notifyListeners("error", data);
                 }
             }
         );
 
         return player;
+    }
+
+    private void performPlay() {
+        if (player == null) return;
+        int state = player.getPlaybackState();
+        if (state == Player.STATE_ENDED) {
+            player.seekTo(0);
+            player.prepare();
+        } else if (state == Player.STATE_IDLE && !currentUrl.isEmpty()) {
+            player.prepare();
+        }
+        fadeVolumeFactor = 1.0f;
+        lastPausedAtEndOfMediaItem = false;
+        attachAudioEffectsIfNeeded(player.getAudioSessionId());
+        applyEffectiveVolume();
+        player.setPlayWhenReady(true);
+        player.play();
+        pushNotificationImmediate();
+        updateVisualizerActiveState();
+    }
+
+    private void performPause() {
+        if (player != null) {
+            player.pause();
+        }
+        stopTicker();
+        pushNotificationImmediate();
+        updateVisualizerActiveState();
+    }
+
+    private void performStop() {
+        stopTicker();
+        if (player != null) {
+            player.stop();
+            player.clearMediaItems();
+        }
+        currentUrl = "";
+        currentTrackId = "";
+        currentTitle = "";
+        currentArtist = "";
+        currentArtworkUrl = "";
+        currentDurationMs = 0L;
+        currentLoudnessDb = null;
+        currentArtworkBitmap = null;
+        lastFetchedArtworkUrl = "";
+        artworkRequestSeq.incrementAndGet();
+        consecutiveQueueErrors = 0;
+        lastPausedAtEndOfMediaItem = false;
+        fadeVolumeFactor = 1.0f;
+        AuralisPlaybackService.stopServiceAndClear(getContext());
+        updateVisualizerActiveState();
+    }
+
+    private String performSkipNext() {
+        if (player != null && player.hasNextMediaItem()) {
+            consecutiveQueueErrors = 0;
+            lastPausedAtEndOfMediaItem = false;
+            fadeVolumeFactor = 1.0f;
+            boolean shouldPlay = player.getPlayWhenReady();
+            player.seekToNextMediaItem();
+            player.prepare();
+            if (shouldPlay) {
+                player.play();
+            }
+            return extractTrackId(player.getCurrentMediaItem());
+        }
+        return "";
+    }
+
+    private String performSkipPrevious() {
+        if (player != null && player.hasPreviousMediaItem()) {
+            consecutiveQueueErrors = 0;
+            lastPausedAtEndOfMediaItem = false;
+            fadeVolumeFactor = 1.0f;
+            boolean shouldPlay = player.getPlayWhenReady();
+            player.seekToPreviousMediaItem();
+            player.prepare();
+            if (shouldPlay) {
+                player.play();
+            }
+            return extractTrackId(player.getCurrentMediaItem());
+        }
+        return "";
     }
 
     @PluginMethod
@@ -752,6 +1405,7 @@ public class NativeAudioPlugin extends Plugin {
                     }
                 }
                 persistEqPrefs();
+                applyAudioOffloadPreference(false);
                 call.resolve(buildEqualizerStateObject());
             } catch (Exception ex) {
                 call.reject("Failed to toggle equalizer: " + ex.getMessage(), ex);
@@ -814,6 +1468,7 @@ public class NativeAudioPlugin extends Plugin {
                     }
                 }
                 persistEqPrefs();
+                applyAudioOffloadPreference(false);
                 call.resolve(buildEqualizerStateObject());
             } catch (Exception ex) {
                 call.reject("Failed to set bass boost: " + ex.getMessage(), ex);
@@ -872,10 +1527,119 @@ public class NativeAudioPlugin extends Plugin {
                 }
 
                 persistEqPrefs();
+                applyAudioOffloadPreference(false);
                 call.resolve(buildEqualizerStateObject());
             } catch (Exception ex) {
                 call.reject("Failed to apply preset: " + ex.getMessage(), ex);
             }
+        });
+    }
+
+    @PluginMethod
+    public void setLoudnessNormalization(PluginCall call) {
+        final boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+        final String level = normalizeLevelName(call.getString("level", "normal"));
+        runOnUi(() -> {
+            loudnessNormEnabled = enabled;
+            loudnessNormLevel = level;
+            persistAudioPrefs();
+            if (player != null) {
+                attachAudioEffectsIfNeeded(player.getAudioSessionId());
+            }
+            applyLoudnessNormalizationForCurrentTrack();
+            applyAudioOffloadPreference(false);
+
+            JSObject res = new JSObject();
+            res.put("enabled", loudnessNormEnabled);
+            res.put("level", loudnessNormLevel);
+            res.put("appliedLoudnessDb", appliedLoudnessDb);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void setAudioOffloadEnabled(PluginCall call) {
+        final boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+        runOnUi(() -> {
+            audioOffloadEnabled = enabled;
+            persistAudioPrefs();
+            applyAudioOffloadPreference(false);
+            updateVisualizerActiveState();
+
+            JSObject res = new JSObject();
+            res.put("enabled", audioOffloadEnabled);
+            res.put("active", audioOffloadActive);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void setAppForeground(PluginCall call) {
+        final boolean fg = Boolean.TRUE.equals(call.getBoolean("isForeground", true));
+        runOnUi(() -> {
+            appInForeground = fg;
+            if (fg && jsVisualizerRequested) {
+                // Disable offload immediately when user opens app with visualizer active
+                applyAudioOffloadPreference(false);
+            } else if (!fg) {
+                applyAudioOffloadPreference(false);
+            }
+            updateVisualizerActiveState();
+            JSObject res = new JSObject();
+            res.put("isForeground", appInForeground);
+            res.put("audioOffloadActive", audioOffloadActive);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void setStemsActive(PluginCall call) {
+        final boolean active = Boolean.TRUE.equals(call.getBoolean("active", false));
+        runOnUi(() -> {
+            stemsActive = active;
+            applyAudioOffloadPreference(false);
+            call.resolve(new JSObject().put("active", stemsActive));
+        });
+    }
+
+    @PluginMethod
+    public void setFadeVolume(PluginCall call) {
+        final Double factorObj = call.getDouble("factor", 1.0);
+        final float factor = (float) Math.max(0.0, Math.min(1.0, factorObj != null ? factorObj : 1.0));
+        runOnUi(() -> {
+            fadeVolumeFactor = factor;
+            applyEffectiveVolume();
+            call.resolve(new JSObject().put("factor", fadeVolumeFactor));
+        });
+    }
+
+    @PluginMethod
+    public void updateMetadata(PluginCall call) {
+        final String trackId = call.getString("id", "");
+        final String title = call.getString("title", "");
+        final String artist = call.getString("artist", "");
+        final String artwork = call.getString("artwork", "");
+        final Double durObj = call.getDouble("duration", call.getDouble("durationSec", 0.0));
+        final long durationMs = (durObj != null && durObj > 0.0 && Double.isFinite(durObj))
+            ? (long) Math.round(durObj * 1000.0)
+            : 0L;
+
+        runOnUi(() -> {
+            String cleanId = trackId != null ? trackId.trim() : "";
+            if (!cleanId.isEmpty() && !currentTrackId.isEmpty() && !cleanId.equals(currentTrackId)) {
+                call.resolve(new JSObject().put("updated", false));
+                return;
+            }
+            if (title != null && !title.trim().isEmpty()) currentTitle = title.trim();
+            if (artist != null && !artist.trim().isEmpty()) currentArtist = artist.trim();
+            if (durationMs > 0L) currentDurationMs = durationMs;
+            if (artwork != null && artwork.trim().startsWith("http") && !artwork.trim().equals(currentArtworkUrl)) {
+                currentArtworkUrl = artwork.trim();
+                fetchArtworkAsync(currentTrackId, currentArtworkUrl);
+            } else {
+                pushNotificationImmediate();
+            }
+            call.resolve(new JSObject().put("updated", true));
         });
     }
 
@@ -894,6 +1658,8 @@ public class NativeAudioPlugin extends Plugin {
         final String artwork = call.getString("artwork", "");
         final Double durObj = call.getDouble("duration", call.getDouble("durationSec", 0.0));
         final double durationSec = durObj != null && durObj > 0 ? durObj : 0.0;
+        final Double loudnessObj = call.hasOption("loudnessDb") ? call.getDouble("loudnessDb") : null;
+        final String source = call.getString("source", "youtube");
         final String userAgent = call.getString("userAgent", null);
         final boolean autoPlay = Boolean.TRUE.equals(call.getBoolean("autoPlay", true));
         final Double startPosObj = call.getDouble("startPositionSec", 0.0);
@@ -912,19 +1678,28 @@ public class NativeAudioPlugin extends Plugin {
                     artist,
                     artwork,
                     durationSec,
+                    loudnessObj,
+                    source,
                     userAgent,
                     requestHeaders
                 );
 
                 currentUrl = trimmedUrl;
-                currentTrackId = trackId != null ? trackId.trim() : "";
+                currentTrackId = (trackId != null && !trackId.trim().isEmpty()) ? trackId.trim() : trimmedUrl;
+                currentTitle = title != null ? title.trim() : "";
+                currentArtist = artist != null ? artist.trim() : "";
+                currentArtworkUrl = artwork != null ? artwork.trim() : "";
+                currentDurationMs = durationSec > 0.0 ? (long) Math.round(durationSec * 1000.0) : 0L;
+                currentLoudnessDb = (loudnessObj != null && Double.isFinite(loudnessObj)) ? loudnessObj : null;
+                currentSource = (source != null && !source.trim().isEmpty()) ? source.trim().toLowerCase() : "youtube";
+
                 consecutiveQueueErrors = 0;
                 lastPausedAtEndOfMediaItem = false;
-                if (currentVolume <= 0.01f) {
-                    currentVolume = 1.0f;
-                }
-                exo.setVolume(currentVolume);
+                fadeVolumeFactor = 1.0f;
+                applyLoudnessNormalizationForCurrentTrack();
+                applyAudioOffloadPreference(true);
                 exo.setPauseAtEndOfMediaItems(pauseAtEndOfMediaItems);
+
                 if (startPositionSec > 0.0) {
                     exo.setMediaSource(mediaSource, (long) (startPositionSec * 1000.0));
                 } else {
@@ -933,6 +1708,10 @@ public class NativeAudioPlugin extends Plugin {
                 exo.prepare();
                 exo.setPlayWhenReady(autoPlay);
                 attachAudioEffectsIfNeeded(exo.getAudioSessionId());
+
+                // Push fresh notification immediately + fetch artwork safely with race guard
+                pushNotificationImmediate();
+                fetchArtworkAsync(currentTrackId, currentArtworkUrl);
 
                 JSObject res = new JSObject();
                 res.put("loaded", true);
@@ -987,6 +1766,13 @@ public class NativeAudioPlugin extends Plugin {
                         if (!Double.isFinite(rawDuration) || rawDuration < 0.0) {
                             rawDuration = 0.0;
                         }
+                        Double rawLoudness = (raw.has("loudnessDb") && !raw.isNull("loudnessDb"))
+                            ? raw.optDouble("loudnessDb", Double.NaN)
+                            : null;
+                        if (rawLoudness != null && !Double.isFinite(rawLoudness)) {
+                            rawLoudness = null;
+                        }
+                        String rawSource = raw.optString("source", "youtube");
                         String rawUserAgent = raw.has("userAgent") && !raw.isNull("userAgent")
                             ? raw.optString("userAgent", null)
                             : null;
@@ -1005,6 +1791,8 @@ public class NativeAudioPlugin extends Plugin {
                                 rawArtist,
                                 rawArtwork,
                                 rawDuration,
+                                rawLoudness,
+                                rawSource,
                                 rawUserAgent,
                                 headersMap
                             )
@@ -1013,7 +1801,7 @@ public class NativeAudioPlugin extends Plugin {
                     }
                 }
 
-                // Keep the currently playing MediaItem at curIdx completely uninterrupted
+                // Keep the currently playing MediaItem at curIdx 100% uninterrupted
                 if (count > curIdx + 1) {
                     player.removeMediaItems(curIdx + 1, count);
                 }
@@ -1052,28 +1840,49 @@ public class NativeAudioPlugin extends Plugin {
 
     @PluginMethod
     public void getPlaybackState(PluginCall call) {
+        final boolean clearCompleted = Boolean.TRUE.equals(call.getBoolean("clearCompleted", true));
         runOnUi(() -> {
             JSObject data = new JSObject();
             if (player == null) {
                 data.put("trackId", "");
+                data.put("title", "");
+                data.put("artist", "");
+                data.put("artwork", "");
                 data.put("isPlaying", false);
                 data.put("isBuffering", false);
                 data.put("position", 0.0);
                 data.put("duration", 0.0);
                 data.put("currentIndex", -1);
                 data.put("queuedTrackIds", new JSArray());
+                data.put("completedTrackIds", drainCompletedTrackIds(clearCompleted));
                 data.put("pausedAtEndOfMediaItem", false);
+                data.put("audioOffloadActive", false);
+                data.put("audioOffloadEnabled", audioOffloadEnabled);
+                data.put("appliedLoudnessDb", 0.0);
+                data.put("loudnessNormEnabled", loudnessNormEnabled);
+                data.put("loudnessNormLevel", loudnessNormLevel);
+                data.put("audioSessionId", C.AUDIO_SESSION_ID_UNSET);
             } else {
                 MediaItem cur = player.getCurrentMediaItem();
                 String trackId = cur != null ? extractTrackId(cur) : currentTrackId;
                 data.put("trackId", trackId);
+                data.put("title", currentTitle);
+                data.put("artist", currentArtist);
+                data.put("artwork", currentArtworkUrl);
                 data.put("isPlaying", player.isPlaying());
                 data.put("isBuffering", player.getPlaybackState() == Player.STATE_BUFFERING);
                 data.put("position", getSafeCurrentTimeSec());
                 data.put("duration", extractDurationSec(cur));
                 data.put("currentIndex", player.getCurrentMediaItemIndex());
                 data.put("queuedTrackIds", collectQueuedTrackIds());
+                data.put("completedTrackIds", drainCompletedTrackIds(clearCompleted));
                 data.put("pausedAtEndOfMediaItem", lastPausedAtEndOfMediaItem);
+                data.put("audioOffloadActive", audioOffloadActive);
+                data.put("audioOffloadEnabled", audioOffloadEnabled);
+                data.put("appliedLoudnessDb", appliedLoudnessDb);
+                data.put("loudnessNormEnabled", loudnessNormEnabled);
+                data.put("loudnessNormLevel", loudnessNormLevel);
+                data.put("audioSessionId", player.getAudioSessionId());
             }
             call.resolve(data);
         });
@@ -1083,16 +1892,8 @@ public class NativeAudioPlugin extends Plugin {
     public void skipNext(PluginCall call) {
         runOnUi(() -> {
             try {
-                if (player != null && player.hasNextMediaItem()) {
-                    consecutiveQueueErrors = 0;
-                    lastPausedAtEndOfMediaItem = false;
-                    boolean shouldPlay = player.getPlayWhenReady();
-                    player.seekToNextMediaItem();
-                    player.prepare();
-                    if (shouldPlay) {
-                        player.play();
-                    }
-                    String nextId = extractTrackId(player.getCurrentMediaItem());
+                String nextId = performSkipNext();
+                if (!nextId.isEmpty()) {
                     JSObject res = new JSObject();
                     res.put("skipped", true);
                     res.put("trackId", nextId);
@@ -1110,16 +1911,8 @@ public class NativeAudioPlugin extends Plugin {
     public void skipPrevious(PluginCall call) {
         runOnUi(() -> {
             try {
-                if (player != null && player.hasPreviousMediaItem()) {
-                    consecutiveQueueErrors = 0;
-                    lastPausedAtEndOfMediaItem = false;
-                    boolean shouldPlay = player.getPlayWhenReady();
-                    player.seekToPreviousMediaItem();
-                    player.prepare();
-                    if (shouldPlay) {
-                        player.play();
-                    }
-                    String prevId = extractTrackId(player.getCurrentMediaItem());
+                String prevId = performSkipPrevious();
+                if (!prevId.isEmpty()) {
                     JSObject res = new JSObject();
                     res.put("skipped", true);
                     res.put("trackId", prevId);
@@ -1141,18 +1934,7 @@ public class NativeAudioPlugin extends Plugin {
                     call.resolve(new JSObject().put("isPlaying", false));
                     return;
                 }
-                int state = player.getPlaybackState();
-                if (state == Player.STATE_ENDED) {
-                    player.seekTo(0);
-                    player.prepare();
-                } else if (state == Player.STATE_IDLE && !currentUrl.isEmpty()) {
-                    player.prepare();
-                }
-                lastPausedAtEndOfMediaItem = false;
-                attachAudioEffectsIfNeeded(player.getAudioSessionId());
-                player.setPlayWhenReady(true);
-                player.play();
-                updateVisualizerActiveState();
+                performPlay();
                 JSObject res = new JSObject();
                 res.put("isPlaying", true);
                 call.resolve(res);
@@ -1166,11 +1948,7 @@ public class NativeAudioPlugin extends Plugin {
     public void pause(PluginCall call) {
         runOnUi(() -> {
             try {
-                if (player != null) {
-                    player.pause();
-                }
-                stopTicker();
-                updateVisualizerActiveState();
+                performPause();
                 JSObject res = new JSObject();
                 res.put("isPlaying", false);
                 call.resolve(res);
@@ -1184,16 +1962,7 @@ public class NativeAudioPlugin extends Plugin {
     public void stop(PluginCall call) {
         runOnUi(() -> {
             try {
-                stopTicker();
-                if (player != null) {
-                    player.stop();
-                    player.clearMediaItems();
-                }
-                currentUrl = "";
-                currentTrackId = "";
-                consecutiveQueueErrors = 0;
-                lastPausedAtEndOfMediaItem = false;
-                updateVisualizerActiveState();
+                performStop();
                 call.resolve(new JSObject().put("stopped", true));
             } catch (Exception ex) {
                 call.reject("Failed to stop: " + ex.getMessage(), ex);
@@ -1215,6 +1984,7 @@ public class NativeAudioPlugin extends Plugin {
                         targetMs = durMs;
                     }
                     player.seekTo(targetMs);
+                    pushNotificationImmediate();
                     emitTimeUpdate();
                 }
                 call.resolve(new JSObject().put("currentTime", getSafeCurrentTimeSec()));
@@ -1228,14 +1998,12 @@ public class NativeAudioPlugin extends Plugin {
     public void setVolume(PluginCall call) {
         final Double volObj = call.getDouble("volume", 1.0);
         final float vol = (float) Math.max(0.0, Math.min(1.0, volObj != null ? volObj : 1.0));
-        currentVolume = vol;
+        userVolume = vol;
 
         runOnUi(() -> {
             try {
-                if (player != null) {
-                    player.setVolume(vol);
-                }
-                call.resolve(new JSObject().put("volume", vol));
+                applyEffectiveVolume();
+                call.resolve(new JSObject().put("volume", userVolume));
             } catch (Exception ex) {
                 call.reject("Failed to set volume: " + ex.getMessage(), ex);
             }
@@ -1263,6 +2031,10 @@ public class NativeAudioPlugin extends Plugin {
         final boolean active = Boolean.TRUE.equals(call.getBoolean("active", false));
         jsVisualizerRequested = active;
         runOnUi(() -> {
+            // Immediately disable hardware offload if user turns visualizer ON
+            if (active && appInForeground) {
+                applyAudioOffloadPreference(false);
+            }
             updateVisualizerActiveState();
             boolean actual = analyzerSink != null && analyzerSink.getVisualizerActive();
             call.resolve(new JSObject().put("active", actual));
@@ -1297,6 +2069,7 @@ public class NativeAudioPlugin extends Plugin {
     @Override
     protected void handleOnPause() {
         appInForeground = false;
+        applyAudioOffloadPreference(false);
         updateVisualizerActiveState();
         super.handleOnPause();
     }
@@ -1304,6 +2077,7 @@ public class NativeAudioPlugin extends Plugin {
     @Override
     protected void handleOnStop() {
         appInForeground = false;
+        applyAudioOffloadPreference(false);
         updateVisualizerActiveState();
         super.handleOnStop();
     }
@@ -1312,7 +2086,13 @@ public class NativeAudioPlugin extends Plugin {
     protected void handleOnResume() {
         super.handleOnResume();
         appInForeground = true;
+        if (jsVisualizerRequested) {
+            applyAudioOffloadPreference(false);
+        }
         updateVisualizerActiveState();
+        if (player != null) {
+            pushNotificationImmediate();
+        }
     }
 
     @Override
@@ -1322,6 +2102,8 @@ public class NativeAudioPlugin extends Plugin {
         updateVisualizerActiveState();
         stopTicker();
         releaseAudioEffects();
+        AuralisPlaybackService.setActionCallback(null);
+        AuralisPlaybackService.stopServiceAndClear(getContext());
         if (player != null) {
             try {
                 player.release();
@@ -1329,8 +2111,16 @@ public class NativeAudioPlugin extends Plugin {
             }
             player = null;
         }
+        artworkExecutor.shutdownNow();
+        artworkCache.evictAll();
+        trackMetadataById.clear();
         currentUrl = "";
         currentTrackId = "";
+        currentTitle = "";
+        currentArtist = "";
+        currentArtworkUrl = "";
+        currentDurationMs = 0L;
+        currentArtworkBitmap = null;
         consecutiveQueueErrors = 0;
         lastPausedAtEndOfMediaItem = false;
         super.handleOnDestroy();

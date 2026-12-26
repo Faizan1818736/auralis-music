@@ -27,6 +27,8 @@ export type AlgoMode = 'youtube' | 'spotify' | 'hybrid';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
+export type LoudnessLevel = 'quiet' | 'normal' | 'loud';
+
 export type AppTab = 'home' | 'search' | 'library' | 'settings';
 
 export interface Track {
@@ -73,6 +75,8 @@ export interface Track {
   streamNTransformed?: boolean;
   /** Active signatureTimestamp (sts) sent with the player request. */
   streamSts?: number;
+  /** Track loudness metadata in dB (relative to YouTube's -14 LUFS baseline) for native normalization. */
+  loudnessDb?: number;
   /** Year or extra metadata. */
   year?: string;
   language?: string;
@@ -118,6 +122,9 @@ export interface AppSettings {
   reduceBlur: boolean;
   preferredRefreshHz: number;
   hapticsEnabled?: boolean;
+  normalizeVolume?: boolean;
+  volumeLevel?: LoudnessLevel;
+  audioOffloadEnabled?: boolean;
 }
 
 export interface HomeSection {

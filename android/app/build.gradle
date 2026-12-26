@@ -136,6 +136,7 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation "androidx.media3:media3-exoplayer:1.5.1"
+    implementation "androidx.media:media:1.7.0"
     implementation 'net.java.dev.jna:jna:5.14.0@aar'
     implementation 'org.apache.commons:commons-compress:1.27.1'
     implementation project(':cipher')
