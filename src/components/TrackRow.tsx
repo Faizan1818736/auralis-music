@@ -151,6 +151,8 @@ export const TrackRow = memo(function TrackRow({
         <TrackArtwork
           src={track.localArtwork || track.artworkUrl}
           fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
+          trackId={track.id}
+          source={track.source}
           alt={track.title}
           className="w-12 h-12 rounded-xl shadow-md"
           isActive={isActive}

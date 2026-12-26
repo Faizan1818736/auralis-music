@@ -46,6 +46,8 @@ import { useTheme } from '../context/ThemeContext';
 import { useBackHandler } from '../utils/backNavigation';
 import { formatTime } from '../utils/format';
 import { triggerHaptic } from '../utils/haptics';
+import { Capacitor } from '@capacitor/core';
+import { NativeAudio } from '../services/nativePlugins';
 import { TrackArtwork } from './TrackArtwork';
 import { StemMixerPanel } from './StemMixerPanel';
 import { ReactiveAuraLayer } from './ReactiveAuraLayer';
@@ -90,7 +92,14 @@ export function NowPlayingSheet() {
     openSleepTimer,
     showToast,
   } = useLibrary();
-  const { adaptivePalette, appStyle, reactiveLightsMode, lightsIntensity, lightsStyle } = useTheme();
+  const {
+    adaptivePalette,
+    updateAdaptiveFromArtwork,
+    appStyle,
+    reactiveLightsMode,
+    lightsIntensity,
+    lightsStyle,
+  } = useTheme();
   const [sleepSnap, setSleepSnap] = useState<SleepTimerSnapshot>(() =>
     sleepTimerService.getSnapshot(),
   );
@@ -838,10 +847,28 @@ export function NowPlayingSheet() {
                   >
                     <div className="w-[38%] h-[38%] rounded-full overflow-hidden border-[3px] border-black/85">
                       <TrackArtwork
-                        src={currentTrack.artworkUrl}
-                        fallbackSrc={currentTrack.originalArtworkUrl}
+                        src={currentTrack.localArtwork || currentTrack.artworkUrl}
+                        fallbackSrc={currentTrack.localArtwork ? currentTrack.artworkUrl : currentTrack.originalArtworkUrl}
+                        trackId={currentTrack.id}
+                        source={currentTrack.source}
                         alt={currentTrack.title}
                         className="w-full h-full rounded-full"
+                        onResolvedSrc={(healedUrl) => {
+                          updateAdaptiveFromArtwork(healedUrl, currentTrack.title || currentTrack.id);
+                          if (
+                            Capacitor.isNativePlatform() &&
+                            !healedUrl.startsWith('data:') &&
+                            typeof NativeAudio.updateMetadata === 'function'
+                          ) {
+                            NativeAudio.updateMetadata({
+                              id: currentTrack.id,
+                              title: currentTrack.title,
+                              artist: currentTrack.artist,
+                              artwork: healedUrl,
+                              duration: duration || currentTrack.durationSec || 0,
+                            }).catch(() => {});
+                          }
+                        }}
                       />
                     </div>
                     <div className="pointer-events-none absolute w-3 h-3 rounded-full bg-[#100d0b] border border-amber-200/35" />
@@ -849,10 +876,28 @@ export function NowPlayingSheet() {
                   {/* Album sleeve in front */}
                   <div className="relative z-10 -translate-x-[16%] w-[min(58vw,27vh,220px)] aspect-square rounded-2xl shadow-[0_18px_40px_rgba(0,0,0,0.75)] border border-amber-100/15 overflow-hidden">
                     <TrackArtwork
-                      src={currentTrack.artworkUrl}
-                      fallbackSrc={currentTrack.originalArtworkUrl}
+                      src={currentTrack.localArtwork || currentTrack.artworkUrl}
+                      fallbackSrc={currentTrack.localArtwork ? currentTrack.artworkUrl : currentTrack.originalArtworkUrl}
+                      trackId={currentTrack.id}
+                      source={currentTrack.source}
                       alt={currentTrack.title}
                       className="w-full h-full rounded-2xl"
+                      onResolvedSrc={(healedUrl) => {
+                        updateAdaptiveFromArtwork(healedUrl, currentTrack.title || currentTrack.id);
+                        if (
+                          Capacitor.isNativePlatform() &&
+                          !healedUrl.startsWith('data:') &&
+                          typeof NativeAudio.updateMetadata === 'function'
+                        ) {
+                          NativeAudio.updateMetadata({
+                            id: currentTrack.id,
+                            title: currentTrack.title,
+                            artist: currentTrack.artist,
+                            artwork: healedUrl,
+                            duration: duration || currentTrack.durationSec || 0,
+                          }).catch(() => {});
+                        }
+                      }}
                     />
                   </div>
                 </div>
@@ -882,12 +927,30 @@ export function NowPlayingSheet() {
                   }}
                 >
                   <TrackArtwork
-                    src={currentTrack.artworkUrl}
-                    fallbackSrc={currentTrack.originalArtworkUrl}
+                    src={currentTrack.localArtwork || currentTrack.artworkUrl}
+                    fallbackSrc={currentTrack.localArtwork ? currentTrack.artworkUrl : currentTrack.originalArtworkUrl}
+                    trackId={currentTrack.id}
+                    source={currentTrack.source}
                     alt={currentTrack.title}
                     className={`w-full h-full border border-white/12 ${
                       appStyle === 'auralis_special' ? 'rounded-[26px]' : 'rounded-xl'
                     }`}
+                    onResolvedSrc={(healedUrl) => {
+                      updateAdaptiveFromArtwork(healedUrl, currentTrack.title || currentTrack.id);
+                      if (
+                        Capacitor.isNativePlatform() &&
+                        !healedUrl.startsWith('data:') &&
+                        typeof NativeAudio.updateMetadata === 'function'
+                      ) {
+                        NativeAudio.updateMetadata({
+                          id: currentTrack.id,
+                          title: currentTrack.title,
+                          artist: currentTrack.artist,
+                          artwork: healedUrl,
+                          duration: duration || currentTrack.durationSec || 0,
+                        }).catch(() => {});
+                      }
+                    }}
                   />
                 </div>
               )}

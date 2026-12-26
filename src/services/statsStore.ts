@@ -131,6 +131,29 @@ function writeStatsMap(map: StatsMap): void {
   scheduleCloudPush();
 }
 
+/**
+ * Silently updates a track's stored artworkUrl inside play stats when ResilientArtwork
+ * heals a broken cover to a working fallback URL.
+ */
+export function updateStoredTrackArtwork(trackId: string, artworkUrl: string): void {
+  if (!trackId || !artworkUrl || artworkUrl.startsWith('data:')) return;
+  try {
+    const map = readStatsMap();
+    const entry = map[trackId];
+    if (!entry || entry.track.artworkUrl === artworkUrl) return;
+    map[trackId] = {
+      ...entry,
+      track: {
+        ...entry.track,
+        artworkUrl,
+      },
+    };
+    safeStorageSet(STATS_KEY, map);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function readPlayHistory(): PlayHistoryEntry[] {
   const existing = safeStorageGet<PlayHistoryEntry[]>(HISTORY_KEY, []);
   if (Array.isArray(existing) && existing.length > 0) return existing;

@@ -228,6 +228,8 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
             <TrackArtwork
               src={currentTrack.localArtwork || currentTrack.artworkUrl}
               fallbackSrc={currentTrack.localArtwork ? currentTrack.artworkUrl : currentTrack.originalArtworkUrl}
+              trackId={currentTrack.id}
+              source={currentTrack.source}
               alt={currentTrack.title}
               className={`w-11 h-11 shadow-lg ${
                 isYtm || isSpotify ? 'rounded-md' : 'rounded-[12px]'

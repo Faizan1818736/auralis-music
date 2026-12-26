@@ -27,7 +27,7 @@ import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
 import { dedupeTracks } from '../utils/dedupe';
 import { triggerHaptic } from '../utils/haptics';
-import { TrackArtwork } from '../components/TrackArtwork';
+import { TrackArtwork, triggerGlobalArtworkRetry } from '../components/TrackArtwork';
 import { TrackRow } from '../components/TrackRow';
 import { AuralisLogo } from '../components/AuralisLogo';
 import { UserAvatar } from '../components/UserAvatar';
@@ -73,6 +73,8 @@ const SpeedDialTile = memo(function SpeedDialTile({
       <TrackArtwork
         src={track.localArtwork || track.artworkUrl}
         fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
+        trackId={track.id}
+        source={track.source}
         alt={track.title}
         className="w-full h-full rounded-none"
         isActive={active}
@@ -117,7 +119,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     currentUser,
     openAccountModal,
   } = useLibrary();
-  const { playTrack, currentTrack, isPlaying } = usePlayer();
+  const { playTrack, currentTrack, isPlaying, isNowPlayingOpen } = usePlayer();
   const { appStyle } = useTheme();
 
   const [sections, setSections] = useState<HomeSection[]>([]);
@@ -135,6 +137,29 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const [chipError, setChipError] = useState<string | null>(null);
   const chipRequestSeqRef = useRef(0);
 
+  // Pull-down-to-refresh direct DOM refs (zero React re-renders per pixel for 60 FPS)
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const ptrBadgeRef = useRef<HTMLDivElement | null>(null);
+  const ptrIconRef = useRef<SVGSVGElement | null>(null);
+  const ptrStateRef = useRef({
+    armed: false,
+    dragging: false,
+    startX: 0,
+    startY: 0,
+    pullPx: 0,
+    crossedThreshold: false,
+    refreshing: false,
+  });
+  const ptrSafetyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (ptrSafetyTimerRef.current !== null) {
+        window.clearTimeout(ptrSafetyTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => subscribeNotInterested(setNiRev), []);
 
   const longPressTimerRef = useRef<number | null>(null);
@@ -150,19 +175,21 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     [chipTracks, niRev],
   );
 
-  const loadChipFeed = (chip: MoodChipConfig) => {
+  const loadChipFeed = (chip: MoodChipConfig, forceRefresh = false): Promise<void> => {
     const reqId = ++chipRequestSeqRef.current;
-    const cached = getCachedMoodChipTracks(chip.id, sourceMode);
-    if (cached) {
-      setChipTracks(cached);
-      setChipLoading(false);
-      setChipError(null);
-      return;
+    if (!forceRefresh) {
+      const cached = getCachedMoodChipTracks(chip.id, sourceMode);
+      if (cached) {
+        setChipTracks(cached);
+        setChipLoading(false);
+        setChipError(null);
+        return Promise.resolve();
+      }
+      setChipTracks([]);
     }
-    setChipTracks([]);
     setChipLoading(true);
     setChipError(null);
-    fetchMoodChipTracks(chip, settings)
+    return fetchMoodChipTracks(chip, settings, { forceRefresh })
       .then((tracks) => {
         if (chipRequestSeqRef.current !== reqId) return;
         if (tracks.length === 0) {
@@ -329,12 +356,192 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     playTrack(track);
   };
 
+  const collapsePtrBadge = () => {
+    const st = ptrStateRef.current;
+    st.armed = false;
+    st.dragging = false;
+    st.pullPx = 0;
+    st.crossedThreshold = false;
+    st.refreshing = false;
+    if (ptrSafetyTimerRef.current !== null) {
+      window.clearTimeout(ptrSafetyTimerRef.current);
+      ptrSafetyTimerRef.current = null;
+    }
+    const badge = ptrBadgeRef.current;
+    if (badge) {
+      badge.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease';
+      badge.style.transform = 'translate3d(-50%, -18px, 0) scale(0.75)';
+      badge.style.opacity = '0';
+    }
+  };
+
+  const runPullRefresh = async () => {
+    const st = ptrStateRef.current;
+    if (st.refreshing) return;
+    st.refreshing = true;
+    const badge = ptrBadgeRef.current;
+    if (badge) {
+      badge.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease';
+      badge.style.transform = 'translate3d(-50%, 64px, 0) scale(1)';
+      badge.style.opacity = '1';
+    }
+
+    // Safety cap: spinner can never get stuck longer than 10s
+    if (ptrSafetyTimerRef.current !== null) {
+      window.clearTimeout(ptrSafetyTimerRef.current);
+    }
+    ptrSafetyTimerRef.current = window.setTimeout(() => {
+      collapsePtrBadge();
+      setRefreshing(false);
+    }, 10000);
+
+    triggerGlobalArtworkRetry();
+    try {
+      const tasks: Promise<unknown>[] = [fetchFeed(true)];
+      if (selectedChip) {
+        tasks.push(loadChipFeed(selectedChip, true));
+      }
+      await Promise.allSettled(tasks);
+    } finally {
+      collapsePtrBadge();
+    }
+  };
+
+  const handlePtrTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const st = ptrStateRef.current;
+    if (st.refreshing || isNowPlayingOpen) {
+      st.armed = false;
+      return;
+    }
+    const scrollEl = containerRef.current;
+    const atTop =
+      (window.scrollY || document.documentElement.scrollTop || 0) <= 0 &&
+      (!scrollEl || scrollEl.scrollTop <= 0);
+    if (!atTop || e.touches.length !== 1) {
+      st.armed = false;
+      return;
+    }
+    const t = e.touches[0];
+    st.armed = true;
+    st.dragging = false;
+    st.startX = t.clientX;
+    st.startY = t.clientY;
+    st.pullPx = 0;
+    st.crossedThreshold = false;
+  };
+
+  const handlePtrTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const st = ptrStateRef.current;
+    if (!st.armed || st.refreshing || isNowPlayingOpen || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const deltaX = t.clientX - st.startX;
+    const deltaY = t.clientY - st.startY;
+
+    if (!st.dragging) {
+      // Cancel cleanly if user is scrolling horizontally (carousels, Taste Chips, Speed Dial) or scrolling up
+      if (Math.abs(deltaX) > 10 && Math.abs(deltaX) >= deltaY) {
+        st.armed = false;
+        return;
+      }
+      if (deltaY < -6) {
+        st.armed = false;
+        return;
+      }
+      if (deltaY > 10 && deltaY > Math.abs(deltaX) * 1.5) {
+        const atTop = (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
+        if (!atTop) {
+          st.armed = false;
+          return;
+        }
+        st.dragging = true;
+      } else {
+        return;
+      }
+    }
+
+    if (deltaY <= 0) {
+      st.pullPx = 0;
+      const badge = ptrBadgeRef.current;
+      if (badge) {
+        badge.style.transition = 'none';
+        badge.style.transform = 'translate3d(-50%, -18px, 0) scale(0.75)';
+        badge.style.opacity = '0';
+      }
+      return;
+    }
+
+    // Damped rubber-band resistance directly on DOM transform (zero React setState per pixel)
+    const pull = Math.min(88, deltaY * 0.45);
+    st.pullPx = pull;
+    const progress = Math.min(1, pull / 64);
+    const crossed = pull >= 64;
+    if (crossed && !st.crossedThreshold) {
+      st.crossedThreshold = true;
+      try {
+        navigator.vibrate?.(10);
+      } catch {
+        // ignore unsupported vibration
+      }
+    } else if (!crossed && st.crossedThreshold) {
+      st.crossedThreshold = false;
+    }
+
+    const badge = ptrBadgeRef.current;
+    if (badge) {
+      const scale = crossed ? 1.12 : 0.78 + progress * 0.24;
+      badge.style.transition = 'none';
+      badge.style.transform = `translate3d(-50%, ${Math.round(pull - 10)}px, 0) scale(${scale.toFixed(3)})`;
+      badge.style.opacity = String(Math.min(1, progress * 1.25));
+    }
+    const icon = ptrIconRef.current;
+    if (icon) {
+      icon.style.transform = `rotate(${Math.round(progress * 300)}deg)`;
+    }
+  };
+
+  const handlePtrTouchEnd = () => {
+    const st = ptrStateRef.current;
+    if (!st.armed && !st.dragging) return;
+    if (st.dragging && st.pullPx >= 64 && !st.refreshing) {
+      void runPullRefresh();
+      return;
+    }
+    if (!st.refreshing) {
+      collapsePtrBadge();
+    }
+  };
+
   const isSpotifyStyle = appStyle === 'spotify';
   const isYtmStyle = appStyle === 'youtube_music';
   const isVinylStyle = appStyle === 'vinyl_studio';
 
   return (
-    <div className="pt-safe px-4 pb-dock space-y-6">
+    <div
+      ref={containerRef}
+      onTouchStart={handlePtrTouchStart}
+      onTouchMove={handlePtrTouchMove}
+      onTouchEnd={handlePtrTouchEnd}
+      onTouchCancel={handlePtrTouchEnd}
+      style={{ overscrollBehaviorY: 'contain' }}
+      className="relative pt-safe px-4 pb-dock space-y-6"
+    >
+      {/* Floating YouTube Music-style Material Pull-to-Refresh Spinner Badge */}
+      <div
+        ref={ptrBadgeRef}
+        aria-hidden={!refreshing}
+        style={{
+          top: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 0.5rem)',
+          transform: 'translate3d(-50%, -18px, 0) scale(0.75)',
+          opacity: 0,
+        }}
+        className="pointer-events-none fixed left-1/2 z-[60] w-10 h-10 rounded-full bg-[#1a1a22]/95 border border-white/15 shadow-2xl flex items-center justify-center will-change-transform"
+      >
+        <RefreshCw
+          ref={ptrIconRef}
+          className={`w-4 h-4 text-[var(--accent-primary)] ${refreshing ? 'animate-spin' : ''}`}
+        />
+      </div>
+
       {/* Compact Single-Line Header Row */}
       <header className="flex items-center justify-between gap-2 pt-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -356,7 +563,11 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
           </button>
           <button
             type="button"
-            onClick={() => fetchFeed(true)}
+            onClick={() => {
+              triggerGlobalArtworkRetry();
+              void fetchFeed(true);
+              if (selectedChip) void loadChipFeed(selectedChip, true);
+            }}
             aria-label="Refresh home feed"
             className="ios-glass-tile h-9 w-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center text-white/80 hover:text-white active:scale-95 transition-transform shrink-0"
           >
@@ -537,8 +748,10 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                           }`}
                         >
                           <TrackArtwork
-                            src={track.artworkUrl}
-                            fallbackSrc={track.originalArtworkUrl}
+                            src={track.localArtwork || track.artworkUrl}
+                            fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
+                            trackId={track.id}
+                            source={track.source}
                             alt={track.title}
                             className="h-full w-[54px] rounded-none shrink-0"
                             isActive={active}
@@ -633,8 +846,10 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
             }}
           >
             <TrackArtwork
-              src={favoriteStat.track.artworkUrl}
-              fallbackSrc={favoriteStat.track.originalArtworkUrl}
+              src={favoriteStat.track.localArtwork || favoriteStat.track.artworkUrl}
+              fallbackSrc={favoriteStat.track.localArtwork ? favoriteStat.track.artworkUrl : favoriteStat.track.originalArtworkUrl}
+              trackId={favoriteStat.track.id}
+              source={favoriteStat.track.source}
               alt={favoriteStat.track.title}
               className="w-12 h-12 rounded-xl shadow-lg border border-white/10 shrink-0"
             />
@@ -804,6 +1019,8 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                       <TrackArtwork
                         src={track.localArtwork || track.artworkUrl}
                         fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
+                        trackId={track.id}
+                        source={track.source}
                         alt={track.title}
                         className="w-[128px] aspect-square rounded-xl shadow-lg border border-white/10"
                         imgClassName="group-hover:scale-[1.04] transition-transform duration-300"

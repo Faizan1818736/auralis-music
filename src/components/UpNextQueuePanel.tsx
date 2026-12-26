@@ -176,8 +176,10 @@ function QueueSwipeRow({
           className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
         >
           <TrackArtwork
-            src={track.artworkUrl}
-            fallbackSrc={track.originalArtworkUrl}
+            src={track.localArtwork || track.artworkUrl}
+            fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
+            trackId={track.id}
+            source={track.source}
             alt={track.title}
             className="w-10 h-10 rounded-lg"
           />
@@ -400,8 +402,10 @@ export function UpNextQueuePanel() {
           </p>
         <div className="ios-surface rounded-2xl p-2.5 flex items-center gap-3">
           <TrackArtwork
-            src={currentTrack.artworkUrl}
-            fallbackSrc={currentTrack.originalArtworkUrl}
+            src={currentTrack.localArtwork || currentTrack.artworkUrl}
+            fallbackSrc={currentTrack.localArtwork ? currentTrack.artworkUrl : currentTrack.originalArtworkUrl}
+            trackId={currentTrack.id}
+            source={currentTrack.source}
             alt={currentTrack.title}
             className="w-11 h-11 rounded-xl"
             isActive

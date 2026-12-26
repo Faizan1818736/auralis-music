@@ -58,11 +58,14 @@ export function getCachedMoodChipTracks(chipId: string, sourceMode: string): Tra
 export async function fetchMoodChipTracks(
   chip: MoodChipConfig,
   settings: AppSettings,
+  options: { forceRefresh?: boolean } = {},
 ): Promise<Track[]> {
   const sourceMode = settings.sourceMode || 'both';
   const key = makeCacheKey(chip.id, sourceMode);
-  const cached = getCachedMoodChipTracks(chip.id, sourceMode);
-  if (cached) return cached;
+  if (!options.forceRefresh) {
+    const cached = getCachedMoodChipTracks(chip.id, sourceMode);
+    if (cached) return cached;
+  }
 
   const result = await unifiedCatalogSearch(chip.query, 'songs', settings);
   const filtered = dedupeTracks(

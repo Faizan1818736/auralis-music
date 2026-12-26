@@ -126,7 +126,10 @@ function AuralisShell() {
     <div className="relative min-h-screen w-full overflow-x-hidden">
       <AmbientMesh />
 
-      <main className="relative z-10 mx-auto w-full max-w-[560px] min-h-screen">
+      <main
+        className="relative z-10 mx-auto w-full max-w-[560px] min-h-screen"
+        style={{ overscrollBehaviorY: 'contain' }}
+      >
         {activeTab === 'home' && (
           <HomeScreen
             onGoToSearch={() => setActiveTab('search')}
