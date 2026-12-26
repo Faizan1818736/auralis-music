@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -260,24 +261,51 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(CLOUD_SYNC_EVENT, onCloudSyncApplied);
   }, []);
 
+  const didHydrateLikedRef = useRef(false);
+  const didHydratePinnedRef = useRef(false);
+  const didHydratePlaylistsRef = useRef(false);
+  const didHydrateRecentsRef = useRef(false);
+  const didHydrateSearchesRef = useRef(false);
+  const didHydrateSettingsRef = useRef(false);
+
   useEffect(() => {
     safeStorageSet(LIKED_KEY, likedSongs);
+    if (!didHydrateLikedRef.current) {
+      didHydrateLikedRef.current = true;
+      return;
+    }
     scheduleCloudPush();
   }, [likedSongs]);
   useEffect(() => {
     safeStorageSet(PINNED_KEY, pinnedTracks);
+    if (!didHydratePinnedRef.current) {
+      didHydratePinnedRef.current = true;
+      return;
+    }
     scheduleCloudPush();
   }, [pinnedTracks]);
   useEffect(() => {
     safeStorageSet(PLAYLISTS_KEY, playlists);
+    if (!didHydratePlaylistsRef.current) {
+      didHydratePlaylistsRef.current = true;
+      return;
+    }
     scheduleCloudPush();
   }, [playlists]);
   useEffect(() => {
     safeStorageSet(RECENTS_KEY, recentlyPlayed);
+    if (!didHydrateRecentsRef.current) {
+      didHydrateRecentsRef.current = true;
+      return;
+    }
     scheduleCloudPush();
   }, [recentlyPlayed]);
   useEffect(() => {
     safeStorageSet(SEARCHES_KEY, recentSearches);
+    if (!didHydrateSearchesRef.current) {
+      didHydrateSearchesRef.current = true;
+      return;
+    }
     scheduleCloudPush();
   }, [recentSearches]);
   useEffect(() => {
@@ -293,6 +321,10 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       }
     } catch {
       // ignore
+    }
+    if (!didHydrateSettingsRef.current) {
+      didHydrateSettingsRef.current = true;
+      return;
     }
     scheduleCloudPush({ prefsChanged: true });
   }, [settings]);

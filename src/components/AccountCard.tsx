@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertCircle, Cloud, CloudOff, Loader2, LogOut, RefreshCw } from 'lucide-react';
+import { AlertCircle, Clock, Cloud, CloudOff, Loader2, LogOut, RefreshCw } from 'lucide-react';
 import { useLibrary } from '../context/LibraryContext';
 import { signOutAccount } from '../services/authService';
 import {
@@ -29,10 +29,12 @@ export function AccountCard() {
   const handleSyncNow = async () => {
     if (cloudSync.status === 'syncing') return;
     triggerHaptic('light');
-    await syncWithCloud({ mergeCloud: true });
+    await syncWithCloud({ mergeCloud: true, manual: true });
     const latest = getCloudSyncStatus();
     if (latest.status === 'synced') {
       showToast('Cloud sync complete');
+    } else if (latest.status === 'quota') {
+      showToast(latest.errorMessage || 'Daily cloud write limit reached', { durationMs: 5000 });
     } else if (latest.errorMessage) {
       showToast(latest.errorMessage, { variant: 'error', durationMs: 5000 });
     }
@@ -93,16 +95,19 @@ export function AccountCard() {
   const isSyncing = phase === 'syncing';
   const isError = phase === 'error';
   const isOffline = phase === 'offline';
+  const isQuota = phase === 'quota';
 
   const statusLine = isSyncing
     ? 'Syncing with cloud…'
     : isOffline
       ? 'Offline · Tap Sync Now when back online'
-      : isError
-        ? cloudSync.errorMessage || 'Sync failed · Tap Sync Now to retry'
-        : cloudSync.lastSyncedAt
-          ? `Last synced ${formatLastSynced(cloudSync.lastSyncedAt)}${sizeKb ? ` · ${sizeKb} KB` : ''}`
-          : 'Ready to sync';
+      : isQuota
+        ? cloudSync.errorMessage || 'Daily cloud write limit reached · Local library safe (resets daily)'
+        : isError
+          ? cloudSync.errorMessage || 'Sync failed · Tap Sync Now to retry'
+          : cloudSync.lastSyncedAt
+            ? `Last synced ${formatLastSynced(cloudSync.lastSyncedAt)}${sizeKb ? ` · ${sizeKb} KB` : ''}`
+            : 'Ready to sync';
 
   return (
     <section className="ios-surface rounded-[26px] p-4 space-y-3">
@@ -127,6 +132,11 @@ export function AccountCard() {
             <CloudOff className="w-3 h-3" />
             Offline
           </span>
+        ) : isQuota ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-400/30 px-2.5 py-1 text-[10.5px] font-bold text-amber-200 shrink-0">
+            <Clock className="w-3 h-3" />
+            Quota limit
+          </span>
         ) : isError ? (
           <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 border border-rose-400/30 px-2.5 py-1 text-[10.5px] font-bold text-rose-200 shrink-0">
             <AlertCircle className="w-3 h-3" />
@@ -146,7 +156,7 @@ export function AccountCard() {
           className={`text-[11.5px] leading-snug break-words ${
             isError
               ? 'text-rose-200'
-              : isOffline
+              : isOffline || isQuota
                 ? 'text-amber-200'
                 : 'text-white/70'
           }`}

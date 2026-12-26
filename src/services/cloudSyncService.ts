@@ -1,23 +1,32 @@
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { User } from 'firebase/auth';
 import type { Playlist, Track } from '../types/music';
 import type { DismissedTrack } from './notInterestedStore';
 import type { PlayHistoryEntry, TrackPlayStat } from './statsStore';
 import {
   auth,
-  db,
-  handleFirestoreError,
-  OperationType,
+  FIREBASE_PROJECT_ID,
+  FIRESTORE_DATABASE_ID,
 } from './firebaseConfig';
 
 export const CLOUD_SYNC_EVENT = 'auralis:cloud-sync-applied';
 const LAST_SYNCED_KEY = 'auralis_cloud_last_synced_at';
 const LOCAL_PREFS_MODIFIED_KEY = 'auralis_cloud_prefs_modified_at';
-const MAX_PAYLOAD_CHARS = 200_000;
-const DEBOUNCE_MS = 5_000;
-const FIRESTORE_TIMEOUT_MS = 15_000;
+const LAST_PAYLOAD_HASH_KEY = 'auralis_cloud_last_payload_hash';
+const LAST_ACCOUNT_SIG_KEY = 'auralis_cloud_last_account_sig';
+const QUOTA_PAUSED_UNTIL_KEY = 'auralis_cloud_quota_paused_until';
 
-export type CloudSyncPhase = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
+const MAX_PAYLOAD_CHARS = 200_000;
+const DEBOUNCE_MS = 45_000;
+const MIN_AUTO_PUSH_INTERVAL_MS = 60_000;
+const QUOTA_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour auto-push pause after HTTP 429
+const FIRESTORE_TIMEOUT_MS = 12_000;
+const AUTH_TOKEN_TIMEOUT_MS = 10_000;
+
+const FIRESTORE_DOCS_ROOT = `projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents`;
+const FIRESTORE_REST_BASE = `https://firestore.googleapis.com/v1/${FIRESTORE_DOCS_ROOT}`;
+
+export type CloudSyncPhase = 'idle' | 'syncing' | 'synced' | 'error' | 'offline' | 'quota';
 
 export interface CloudSyncStatus {
   user: User | null;
@@ -84,14 +93,19 @@ const SYNC_DATA_KEYS = [
   'auralis_eq_state',
 ] as const;
 
+const QUOTA_MESSAGE = 'Daily cloud write limit reached · Local library safe (resets daily)';
+
 const initialLastSynced = readNumber(LAST_SYNCED_KEY);
+const initialQuotaPausedUntil = readNumber(QUOTA_PAUSED_UNTIL_KEY) || 0;
+const initialIsQuotaPaused = initialQuotaPausedUntil > Date.now();
+
 let currentStatus: CloudSyncStatus = {
   user: null,
-  status: initialLastSynced ? 'synced' : 'idle',
+  status: initialIsQuotaPaused ? 'quota' : initialLastSynced ? 'synced' : 'idle',
   syncing: false,
   lastSyncedAt: initialLastSynced,
-  lastError: null,
-  errorMessage: null,
+  lastError: initialIsQuotaPaused ? QUOTA_MESSAGE : null,
+  errorMessage: initialIsQuotaPaused ? QUOTA_MESSAGE : null,
   payloadBytes: 0,
 };
 
@@ -100,6 +114,35 @@ let debounceTimer: number | null = null;
 let activeSyncPromise: Promise<void> | null = null;
 let suppressPushUntil = 0;
 let isApplyingRemoteData = false;
+let lastAutoPushAttemptAt = 0;
+
+class FirestoreHttpError extends Error {
+  status: number;
+  apiStatus: string;
+  constructor(status: number, apiStatus: string, message: string) {
+    super(message);
+    this.name = 'FirestoreHttpError';
+    this.status = status;
+    this.apiStatus = apiStatus;
+  }
+}
+
+function isQuotaError(err: unknown): boolean {
+  if (err instanceof FirestoreHttpError) {
+    return err.status === 429 || err.apiStatus === 'RESOURCE_EXHAUSTED';
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /429|RESOURCE_EXHAUSTED|quota/i.test(msg);
+}
+
+function hashString(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${input.length}:${(h >>> 0).toString(16)}`;
+}
 
 function withTimeout<T>(promise: Promise<T>, ms = FIRESTORE_TIMEOUT_MS, label = 'Cloud sync timed out'): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -165,6 +208,23 @@ function readString(key: string): string | undefined {
   }
 }
 
+function writeStringSafe(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // ignore
+  }
+}
+
+function getQuotaPausedUntil(): number {
+  return readNumber(QUOTA_PAUSED_UNTIL_KEY) || 0;
+}
+
+function setQuotaPaused(untilMs: number | null): void {
+  writeStringSafe(QUOTA_PAUSED_UNTIL_KEY, untilMs ? String(untilMs) : null);
+}
+
 function emitStatus(patch: Partial<CloudSyncStatus>): void {
   const next = { ...currentStatus, ...patch };
   // Keep legacy syncing / lastError and unified status / errorMessage strictly aligned
@@ -208,6 +268,184 @@ export function subscribeCloudSync(listener: (status: CloudSyncStatus) => void):
   return () => {
     listeners.delete(listener);
   };
+}
+
+interface RestResponse {
+  status: number;
+  data: unknown;
+}
+
+function parseJsonSafe(raw: unknown): unknown {
+  if (typeof raw !== 'string') return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function extractRestError(status: number, rawData: unknown): FirestoreHttpError {
+  const parsed = parseJsonSafe(rawData) as
+    | { error?: { status?: string; message?: string } }
+    | string
+    | null
+    | undefined;
+  const apiStatus =
+    typeof parsed === 'object' && parsed?.error?.status ? String(parsed.error.status) : '';
+  const apiMessage =
+    typeof parsed === 'object' && parsed?.error?.message
+      ? String(parsed.error.message)
+      : typeof parsed === 'string' && parsed.trim()
+        ? parsed.trim().slice(0, 180)
+        : `Firestore HTTP ${status}`;
+  return new FirestoreHttpError(status, apiStatus, apiMessage);
+}
+
+async function firestoreHttpRequest(
+  method: 'GET' | 'POST',
+  url: string,
+  token: string,
+  body?: unknown,
+): Promise<RestResponse> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/json',
+  };
+  if (method === 'POST') {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    const promise =
+      method === 'GET'
+        ? CapacitorHttp.get({
+            url,
+            headers,
+            connectTimeout: 10_000,
+            readTimeout: 10_000,
+          })
+        : CapacitorHttp.post({
+            url,
+            headers,
+            data: body,
+            connectTimeout: 10_000,
+            readTimeout: 10_000,
+          });
+    const res = await withTimeout(promise, FIRESTORE_TIMEOUT_MS, 'Cloud sync timed out');
+    return { status: res.status, data: parseJsonSafe(res.data) };
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), FIRESTORE_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: method === 'POST' ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    return { status: res.status, data: parseJsonSafe(text) };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Cloud sync timed out');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function getFreshIdToken(user: User, forceRefresh = false): Promise<string> {
+  return withTimeout(user.getIdToken(forceRefresh), AUTH_TOKEN_TIMEOUT_MS, 'Auth token timed out');
+}
+
+async function fetchCloudProfileJson(user: User): Promise<string | null> {
+  const url = `${FIRESTORE_REST_BASE}/users/${encodeURIComponent(user.uid)}/profile/main`;
+  let token = await getFreshIdToken(user, false);
+  let res = await firestoreHttpRequest('GET', url, token);
+
+  if (res.status === 401) {
+    token = await getFreshIdToken(user, true);
+    res = await firestoreHttpRequest('GET', url, token);
+  }
+
+  if (res.status === 404) return null;
+  if (res.status < 200 || res.status >= 300) {
+    throw extractRestError(res.status, res.data);
+  }
+
+  const docData = res.data as { fields?: { payloadJson?: { stringValue?: unknown } } } | null;
+  const raw = docData?.fields?.payloadJson?.stringValue;
+  return typeof raw === 'string' ? raw : null;
+}
+
+function buildAccountSig(user: User): string {
+  const email = user.email && user.email.includes('@') ? user.email.slice(0, 254) : '';
+  const displayName = user.displayName ? user.displayName.slice(0, 100) : '';
+  const photoURL = user.photoURL && user.photoURL.startsWith('https://') ? user.photoURL.slice(0, 2048) : '';
+  return `${user.uid}|${email}|${displayName}|${photoURL}`;
+}
+
+async function commitCloudSyncWrites(
+  user: User,
+  nowMs: number,
+  payloadJson: string,
+  includeUserAccountDoc: boolean,
+): Promise<void> {
+  const url = `${FIRESTORE_REST_BASE}:commit`;
+  const nowInt = String(Math.floor(nowMs));
+  const writes: unknown[] = [];
+
+  if (includeUserAccountDoc) {
+    const userFields: Record<string, { stringValue?: string; integerValue?: string }> = {
+      uid: { stringValue: user.uid },
+      updatedAtMs: { integerValue: nowInt },
+    };
+    if (user.email && user.email.includes('@')) {
+      userFields.email = { stringValue: user.email.slice(0, 254) };
+    }
+    if (user.displayName) {
+      userFields.displayName = { stringValue: user.displayName.slice(0, 100) };
+    }
+    if (user.photoURL && user.photoURL.startsWith('https://')) {
+      userFields.photoURL = { stringValue: user.photoURL.slice(0, 2048) };
+    }
+    writes.push({
+      update: {
+        name: `${FIRESTORE_DOCS_ROOT}/users/${user.uid}`,
+        fields: userFields,
+      },
+      updateMask: {
+        fieldPaths: Object.keys(userFields),
+      },
+    });
+  }
+
+  writes.push({
+    update: {
+      name: `${FIRESTORE_DOCS_ROOT}/users/${user.uid}/profile/main`,
+      fields: {
+        uid: { stringValue: user.uid },
+        schemaVersion: { integerValue: '1' },
+        updatedAtMs: { integerValue: nowInt },
+        payloadJson: { stringValue: payloadJson },
+      },
+    },
+  });
+
+  const body = { writes };
+  let token = await getFreshIdToken(user, false);
+  let res = await firestoreHttpRequest('POST', url, token, body);
+
+  if (res.status === 401) {
+    token = await getFreshIdToken(user, true);
+    res = await firestoreHttpRequest('POST', url, token, body);
+  }
+
+  if (res.status < 200 || res.status >= 300) {
+    throw extractRestError(res.status, res.data);
+  }
 }
 
 /**
@@ -322,7 +560,7 @@ function serializeCompactSnapshot(snap: SyncPayload): string {
   let json = JSON.stringify(clone);
   if (json.length <= MAX_PAYLOAD_CHARS) return json;
 
-  // Trim history first, then stats, then recents to guarantee < 200 KB
+  // Trim history first, then recents, then stats, then searches — always keeping valid JSON
   clone = { ...clone, playHistory: clone.playHistory.slice(-150) };
   json = JSON.stringify(clone);
   if (json.length <= MAX_PAYLOAD_CHARS) return json;
@@ -336,7 +574,29 @@ function serializeCompactSnapshot(snap: SyncPayload): string {
   json = JSON.stringify(clone);
   if (json.length <= MAX_PAYLOAD_CHARS) return json;
 
-  return json.slice(0, MAX_PAYLOAD_CHARS);
+  clone = {
+    ...clone,
+    playStats: Object.fromEntries(Object.entries(clone.playStats).slice(0, 30)),
+    recentlyPlayed: clone.recentlyPlayed.slice(0, 15),
+    recentSearches: clone.recentSearches.slice(0, 20),
+    notInterested: {
+      dismissedTracks: clone.notInterested.dismissedTracks.slice(0, 100),
+      artistPenalties: clone.notInterested.artistPenalties,
+    },
+  };
+  json = JSON.stringify(clone);
+  if (json.length <= MAX_PAYLOAD_CHARS) return json;
+
+  // Last-resort valid slim snapshot preserving user library + prefs
+  const slim: SyncPayload = {
+    ...clone,
+    playStats: {},
+    playHistory: [],
+    recentlyPlayed: [],
+    recentSearches: [],
+    notInterested: { dismissedTracks: [], artistPenalties: {} },
+  };
+  return JSON.stringify(slim);
 }
 
 function dedupeTrackList(list: Track[]): Track[] {
@@ -447,7 +707,7 @@ function mergeSnapshots(local: SyncPayload, cloud: SyncPayload): SyncPayload {
 
 function applySnapshotToLocalStorage(snap: SyncPayload): void {
   isApplyingRemoteData = true;
-  suppressPushUntil = Date.now() + 2_500;
+  suppressPushUntil = Date.now() + 5_000;
   try {
     try {
       localStorage.setItem('auralis_liked_songs', JSON.stringify(snap.likedSongs || []));
@@ -494,30 +754,9 @@ function applySnapshotToLocalStorage(snap: SyncPayload): void {
   }
 }
 
-async function writeUserAccountDoc(user: User, nowMs: number): Promise<void> {
-  const path = `users/${user.uid}`;
-  const ref = doc(db, 'users', user.uid);
-  const payload: Record<string, unknown> = {
-    uid: user.uid,
-    updatedAtMs: nowMs,
-  };
-  if (user.email && user.email.includes('@')) payload.email = user.email.slice(0, 254);
-  if (user.displayName) payload.displayName = user.displayName.slice(0, 100);
-  if (user.photoURL && user.photoURL.startsWith('https://')) {
-    payload.photoURL = user.photoURL.slice(0, 2048);
-  }
-  try {
-    await withTimeout(
-      setDoc(ref, stripUndefinedDeep(payload), { merge: true }),
-      FIRESTORE_TIMEOUT_MS,
-      'Cloud sync timed out',
-    );
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
-  }
-}
-
-export async function syncWithCloud(options: { mergeCloud?: boolean } = {}): Promise<void> {
+export async function syncWithCloud(
+  options: { mergeCloud?: boolean; manual?: boolean } = {},
+): Promise<void> {
   const user = auth.currentUser;
   if (!user) return;
   if (activeSyncPromise) return activeSyncPromise;
@@ -531,34 +770,32 @@ export async function syncWithCloud(options: { mergeCloud?: boolean } = {}): Pro
     return;
   }
 
+  // Respect quota cooldown for automatic background pushes; manual Sync Now re-checks once.
+  const isManual = Boolean(options.manual);
+  if (!isManual && !options.mergeCloud) {
+    const pausedUntil = getQuotaPausedUntil();
+    if (pausedUntil > Date.now()) {
+      emitStatus({
+        status: 'quota',
+        errorMessage: QUOTA_MESSAGE,
+        user,
+      });
+      return;
+    }
+  }
+
   activeSyncPromise = (async () => {
     emitStatus({ status: 'syncing', errorMessage: null, user });
-    const profilePath = `users/${user.uid}/profile/main`;
     let succeeded = false;
     try {
       const nowMs = Date.now();
-      const profileRef = doc(db, 'users', user.uid, 'profile', 'main');
       let finalSnap = buildLocalSnapshot();
+      let cloudPayloadHash: string | null = null;
 
       if (options.mergeCloud) {
-        let cloudRaw: string | null = null;
-        try {
-          const snapDoc = await withTimeout(
-            getDoc(profileRef),
-            FIRESTORE_TIMEOUT_MS,
-            'Cloud sync timed out',
-          );
-          if (snapDoc.exists()) {
-            const data = snapDoc.data() as { payloadJson?: unknown };
-            if (typeof data.payloadJson === 'string') {
-              cloudRaw = data.payloadJson;
-            }
-          }
-        } catch (err) {
-          handleFirestoreError(err, OperationType.GET, profilePath);
-        }
-
+        const cloudRaw = await fetchCloudProfileJson(user);
         if (cloudRaw) {
+          cloudPayloadHash = hashString(cloudRaw);
           try {
             const cloudParsed = JSON.parse(cloudRaw) as SyncPayload;
             if (cloudParsed && cloudParsed.v === 1) {
@@ -567,35 +804,58 @@ export async function syncWithCloud(options: { mergeCloud?: boolean } = {}): Pro
             }
           } catch {
             // ignore corrupted cloud payload and overwrite with clean local
+            cloudPayloadHash = null;
           }
         }
       }
 
       const payloadJson = serializeCompactSnapshot(stripUndefinedDeep(finalSnap));
-      await writeUserAccountDoc(user, nowMs);
-      try {
-        await withTimeout(
-          setDoc(
-            profileRef,
-            stripUndefinedDeep({
-              uid: user.uid,
-              schemaVersion: 1,
-              updatedAtMs: nowMs,
-              payloadJson,
-            }),
-          ),
-          FIRESTORE_TIMEOUT_MS,
-          'Cloud sync timed out',
-        );
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, profilePath);
+      const payloadHash = hashString(payloadJson);
+      const lastStoredHash = readString(`${LAST_PAYLOAD_HASH_KEY}:${user.uid}`) || null;
+      const accountSig = buildAccountSig(user);
+      const lastAccountSig = readString(`${LAST_ACCOUNT_SIG_KEY}:${user.uid}`) || null;
+      const needsAccountWrite = accountSig !== lastAccountSig;
+      const needsProfileWrite = payloadHash !== cloudPayloadHash && payloadHash !== lastStoredHash;
+
+      // Skip unnecessary Firestore writes when local & cloud snapshots already match
+      if (!needsProfileWrite && !needsAccountWrite) {
+        setQuotaPaused(null);
+        writeStringSafe(LAST_SYNCED_KEY, String(nowMs));
+        writeStringSafe(`${LAST_PAYLOAD_HASH_KEY}:${user.uid}`, payloadHash);
+        succeeded = true;
+        emitStatus({
+          status: 'synced',
+          lastSyncedAt: nowMs,
+          errorMessage: null,
+          payloadBytes: payloadJson.length,
+          user,
+        });
+        return;
       }
 
-      try {
-        localStorage.setItem(LAST_SYNCED_KEY, String(nowMs));
-      } catch {
-        // ignore
+      // If quota pause is active during an auto mergeCloud on app boot, we already pulled
+      // cloud data above — avoid burning a failing write request.
+      if (!isManual && getQuotaPausedUntil() > Date.now()) {
+        emitStatus({
+          status: 'quota',
+          errorMessage: QUOTA_MESSAGE,
+          payloadBytes: payloadJson.length,
+          user,
+        });
+        succeeded = true;
+        return;
       }
+
+      await commitCloudSyncWrites(user, nowMs, payloadJson, needsAccountWrite);
+
+      // Success — clear any previous quota pause and cache hashes to prevent duplicate writes
+      setQuotaPaused(null);
+      writeStringSafe(LAST_SYNCED_KEY, String(nowMs));
+      writeStringSafe(`${LAST_PAYLOAD_HASH_KEY}:${user.uid}`, payloadHash);
+      if (needsAccountWrite) {
+        writeStringSafe(`${LAST_ACCOUNT_SIG_KEY}:${user.uid}`, accountSig);
+      }
+
       succeeded = true;
       emitStatus({
         status: 'synced',
@@ -605,6 +865,16 @@ export async function syncWithCloud(options: { mergeCloud?: boolean } = {}): Pro
         user,
       });
     } catch (err) {
+      if (isQuotaError(err)) {
+        setQuotaPaused(Date.now() + QUOTA_COOLDOWN_MS);
+        emitStatus({
+          status: 'quota',
+          errorMessage: QUOTA_MESSAGE,
+          user,
+        });
+        return;
+      }
+
       const msg = err instanceof Error ? err.message : String(err);
       let shortErr = msg;
       try {
@@ -615,7 +885,7 @@ export async function syncWithCloud(options: { mergeCloud?: boolean } = {}): Pro
       }
       const isOffline =
         (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-        /offline|network/i.test(shortErr);
+        /offline|network|failed to fetch/i.test(shortErr);
       emitStatus({
         status: isOffline ? 'offline' : 'error',
         errorMessage: isOffline
@@ -651,35 +921,51 @@ export function scheduleCloudPush(opts?: { prefsChanged?: boolean }): void {
       // ignore
     }
   }
+  if (getQuotaPausedUntil() > Date.now()) {
+    return;
+  }
   if (debounceTimer !== null) {
     window.clearTimeout(debounceTimer);
   }
+  const elapsed = Date.now() - lastAutoPushAttemptAt;
+  const waitMs = Math.max(DEBOUNCE_MS, MIN_AUTO_PUSH_INTERVAL_MS - elapsed);
   debounceTimer = window.setTimeout(() => {
     debounceTimer = null;
-    void syncWithCloud({ mergeCloud: false });
-  }, DEBOUNCE_MS);
+    if (getQuotaPausedUntil() > Date.now()) return;
+    lastAutoPushAttemptAt = Date.now();
+    void syncWithCloud({ mergeCloud: false, manual: false });
+  }, waitMs);
 }
 
 export function flushPendingCloudPush(): void {
   if (debounceTimer !== null) {
     window.clearTimeout(debounceTimer);
     debounceTimer = null;
-    if (auth.currentUser && !isApplyingRemoteData) {
-      void syncWithCloud({ mergeCloud: false });
-    }
+    if (!auth.currentUser || isApplyingRemoteData) return;
+    if (getQuotaPausedUntil() > Date.now()) return;
+    if (Date.now() - lastAutoPushAttemptAt < MIN_AUTO_PUSH_INTERVAL_MS) return;
+    lastAutoPushAttemptAt = Date.now();
+    void syncWithCloud({ mergeCloud: false, manual: false });
   }
 }
 
 export function setCloudSyncUser(user: User | null): void {
   const prevUid = currentStatus.user?.uid ?? null;
   const nextUid = user?.uid ?? null;
+  const quotaPaused = getQuotaPausedUntil() > Date.now();
   emitStatus({
     user,
-    status: user ? (currentStatus.lastSyncedAt ? 'synced' : 'idle') : 'idle',
-    errorMessage: null,
+    status: user
+      ? quotaPaused
+        ? 'quota'
+        : currentStatus.lastSyncedAt
+          ? 'synced'
+          : 'idle'
+      : 'idle',
+    errorMessage: user && quotaPaused ? QUOTA_MESSAGE : null,
   });
   if (user && prevUid !== nextUid) {
-    void syncWithCloud({ mergeCloud: true });
+    void syncWithCloud({ mergeCloud: true, manual: false });
   }
   if (!user && debounceTimer !== null) {
     window.clearTimeout(debounceTimer);
@@ -688,8 +974,9 @@ export function setCloudSyncUser(user: User | null): void {
 }
 
 export function clearLocalUserData(): void {
+  const prevUid = currentStatus.user?.uid ?? auth.currentUser?.uid ?? null;
   isApplyingRemoteData = true;
-  suppressPushUntil = Date.now() + 3_000;
+  suppressPushUntil = Date.now() + 5_000;
   try {
     for (const key of SYNC_DATA_KEYS) {
       try {
@@ -702,6 +989,10 @@ export function clearLocalUserData(): void {
       localStorage.removeItem(LAST_SYNCED_KEY);
       localStorage.removeItem(LOCAL_PREFS_MODIFIED_KEY);
       localStorage.removeItem('auralis_made_for_you');
+      if (prevUid) {
+        localStorage.removeItem(`${LAST_PAYLOAD_HASH_KEY}:${prevUid}`);
+        localStorage.removeItem(`${LAST_ACCOUNT_SIG_KEY}:${prevUid}`);
+      }
     } catch {
       // ignore
     }
