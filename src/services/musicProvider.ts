@@ -253,8 +253,59 @@ export async function unifiedSearch(
   return dedupeTracks(interleaveSmartMix(saavnTracks, ytTracks));
 }
 
-let homeFeedCache: { key: string; sections: HomeSection[]; fetchedAt: number } | null = null;
-const HOME_CACHE_TTL_MS = 5 * 60 * 1000;
+const HOME_FEED_CACHE_KEY = 'auralis_home_feed_cache_v1';
+const ENGLISH_PICKS_CACHE_KEY = 'auralis_english_picks_v1';
+const HOME_CACHE_TTL_MS = 10 * 60 * 1000;
+
+interface CachedHomeFeed {
+  key: string;
+  sections: HomeSection[];
+  fetchedAt: number;
+}
+
+let homeFeedCache: CachedHomeFeed | null = null;
+
+function readHomeFeedCache(): CachedHomeFeed | null {
+  if (homeFeedCache) return homeFeedCache;
+  try {
+    const raw = localStorage.getItem(HOME_FEED_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedHomeFeed;
+    if (parsed && typeof parsed.key === 'string' && Array.isArray(parsed.sections)) {
+      homeFeedCache = parsed;
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function writeHomeFeedCache(entry: CachedHomeFeed): void {
+  homeFeedCache = entry;
+  try {
+    const compact: CachedHomeFeed = {
+      ...entry,
+      sections: entry.sections.map((s) => ({
+        ...s,
+        tracks: s.tracks.map((t) => ({ ...t, streamUrl: '' })),
+      })),
+    };
+    localStorage.setItem(HOME_FEED_CACHE_KEY, JSON.stringify(compact));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function clearHomeFeedCache(): void {
+  homeFeedCache = null;
+  try {
+    localStorage.removeItem(HOME_FEED_CACHE_KEY);
+    localStorage.removeItem(ENGLISH_PICKS_CACHE_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 export interface HomeFeedResult {
   sections: HomeSection[];
@@ -262,31 +313,47 @@ export interface HomeFeedResult {
 }
 
 const HOME_QUERIES: { id: string; title: string; subtitle: string; query: string }[] = [
-  { id: 'arijit', title: 'Trending · Arijit Singh', subtitle: 'Popular picks', query: 'Arijit Singh' },
-  { id: 'darshan', title: 'Darshan Raval', subtitle: 'Latest romantic picks', query: 'Darshan Raval' },
-  { id: 'acoustic', title: 'Bollywood Acoustic', subtitle: 'Warm chill sessions', query: 'Bollywood Acoustic' },
-  { id: 'english', title: 'Top English Hits', subtitle: 'Global favorites', query: 'Top English Hits' },
+  { id: 'trending', title: 'Trending Now', subtitle: 'Popular tracks right now', query: 'Top Trending Songs India' },
+  { id: 'fresh', title: 'Fresh Releases', subtitle: 'Latest drops to discover', query: 'New Music Releases 2026' },
+  { id: 'acoustic', title: 'Acoustic & Chill', subtitle: 'Easy listening sessions', query: 'Acoustic Chill Songs' },
+  { id: 'global', title: 'Global Charts', subtitle: 'Worldwide favorites', query: 'Global Top Pop Hits' },
 ];
+
+function homeCacheKey(settings: AppSettings): string {
+  const sourceMode = settings.sourceMode || 'both';
+  return `${sourceMode}|${settings.preferredQuality}|${settings.saavnApiOverride.trim()}|${settings.pipedInstances.trim()}`;
+}
+
+export function getCachedHomeFeed(settings: AppSettings): HomeSection[] {
+  const cached = readHomeFeedCache();
+  if (!cached || cached.key !== homeCacheKey(settings) || cached.sections.length === 0) {
+    return [];
+  }
+  return cached.sections
+    .map((sec) => ({ ...sec, tracks: filterAndRankTracks(sec.tracks) }))
+    .filter((sec) => sec.tracks.length > 0);
+}
 
 export async function loadHomeFeed(
   settings: AppSettings,
   options: { forceRefresh?: boolean } = {},
 ): Promise<HomeFeedResult> {
   const sourceMode = settings.sourceMode || 'both';
-  const cacheKey = `${sourceMode}|${settings.preferredQuality}|${settings.saavnApiOverride.trim()}|${settings.pipedInstances.trim()}`;
+  const cacheKey = homeCacheKey(settings);
   const filterSections = (secs: HomeSection[]): HomeSection[] =>
     secs
       .map((sec) => ({ ...sec, tracks: filterAndRankTracks(sec.tracks) }))
       .filter((sec) => sec.tracks.length > 0);
 
+  const cached = readHomeFeedCache();
   if (
     !options.forceRefresh &&
-    homeFeedCache &&
-    homeFeedCache.key === cacheKey &&
-    homeFeedCache.sections.length > 0 &&
-    Date.now() - homeFeedCache.fetchedAt < HOME_CACHE_TTL_MS
+    cached &&
+    cached.key === cacheKey &&
+    cached.sections.length > 0 &&
+    Date.now() - cached.fetchedAt < HOME_CACHE_TTL_MS
   ) {
-    return { sections: filterSections(homeFeedCache.sections) };
+    return { sections: filterSections(cached.sections) };
   }
 
   const eligibleQueries = HOME_QUERIES.filter((cfg) => !isArtistBlockedAsSeed(cfg.query));
@@ -328,18 +395,137 @@ export async function loadHomeFeed(
   });
 
   if (sections.length > 0) {
-    homeFeedCache = { key: cacheKey, sections, fetchedAt: Date.now() };
+    writeHomeFeedCache({ key: cacheKey, sections, fetchedAt: Date.now() });
     return { sections: filterSections(sections) };
   }
 
-  if (homeFeedCache && homeFeedCache.key === cacheKey && homeFeedCache.sections.length > 0) {
-    return { sections: filterSections(homeFeedCache.sections), error: firstError || 'Refresh failed' };
+  if (cached && cached.key === cacheKey && cached.sections.length > 0) {
+    return { sections: filterSections(cached.sections), error: firstError || 'Refresh failed' };
   }
 
   return {
     sections: [],
     error: firstError || (sourceMode === 'youtube' ? 'Unable to reach YouTube' : 'Unable to reach JioSaavn'),
   };
+}
+
+interface CachedEnglishPicks {
+  key: string;
+  section: HomeSection;
+  fetchedAt: number;
+}
+
+const ASCII_ENGLISH_RE = /^[A-Za-z0-9\s'".,!?()\-&/]+$/;
+const HINDI_HINT_RE =
+  /\b(bollywood|hindi|punjabi|haryanvi|bhojpuri|tamil|telugu|arijit|darshan|shreya|pritam|jubin|atif|vishal|badshah|diljit|ap dhillon|karan aujla)\b/i;
+
+function isLikelyEnglishTrack(t: Track): boolean {
+  if (!t?.title || !t?.artist) return false;
+  if (!ASCII_ENGLISH_RE.test(t.title)) return false;
+  if (HINDI_HINT_RE.test(`${t.title} ${t.artist} ${t.album || ''}`)) return false;
+  return true;
+}
+
+export function getCachedEnglishPicks(settings: AppSettings): HomeSection | null {
+  try {
+    const raw = localStorage.getItem(ENGLISH_PICKS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedEnglishPicks;
+    if (parsed && parsed.key === (settings.sourceMode || 'both') && parsed.section?.tracks?.length) {
+      return {
+        ...parsed.section,
+        tracks: filterAndRankTracks(parsed.section.tracks),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export async function loadEnglishPicksShelf(
+  settings: AppSettings,
+  seedTracks: Track[] = [],
+  options: { forceRefresh?: boolean } = {},
+): Promise<HomeSection | null> {
+  const sourceMode = settings.sourceMode || 'both';
+  if (!options.forceRefresh) {
+    try {
+      const raw = localStorage.getItem(ENGLISH_PICKS_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as CachedEnglishPicks;
+        if (
+          parsed &&
+          parsed.key === sourceMode &&
+          parsed.section?.tracks?.length > 0 &&
+          Date.now() - parsed.fetchedAt < HOME_CACHE_TTL_MS
+        ) {
+          return {
+            ...parsed.section,
+            tracks: filterAndRankTracks(parsed.section.tracks),
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const englishArtists = Array.from(
+    new Set(
+      seedTracks
+        .filter(isLikelyEnglishTrack)
+        .map((t) => (t.artist.split(',')[0] || '').trim())
+        .filter((a) => a && a.length > 2 && !isArtistBlockedAsSeed(a)),
+    ),
+  ).slice(0, 2);
+
+  const queries =
+    englishArtists.length > 0
+      ? [`${englishArtists[0]} best songs`, 'Top English Hits']
+      : ['Top English Pop Hits', 'English Indie Chill Songs'];
+
+  const settled = await Promise.allSettled(
+    queries.map((q) =>
+      sourceMode === 'youtube'
+        ? searchYouTube(q, { customInstances: settings.pipedInstances, limit: 10 })
+        : searchSaavn(q, {
+            preferredQuality: settings.preferredQuality,
+            apiOverride: settings.saavnApiOverride,
+            limit: 10,
+          }),
+    ),
+  );
+
+  const collected: Track[] = [];
+  for (const res of settled) {
+    if (res.status === 'fulfilled') collected.push(...res.value);
+  }
+  const tracks = filterAndRankTracks(dedupeTracks(collected)).slice(0, 14);
+  if (tracks.length === 0) return null;
+
+  const section: HomeSection = {
+    id: 'english-picks',
+    title: 'English Picks',
+    subtitle:
+      englishArtists.length > 0
+        ? `Inspired by ${englishArtists.join(' & ')}`
+        : 'Pop, indie & global favorites',
+    tracks,
+  };
+
+  try {
+    const payload: CachedEnglishPicks = {
+      key: sourceMode,
+      section: { ...section, tracks: tracks.map((t) => ({ ...t, streamUrl: '' })) },
+      fetchedAt: Date.now(),
+    };
+    localStorage.setItem(ENGLISH_PICKS_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore
+  }
+
+  return section;
 }
 
 /**

@@ -1,11 +1,15 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, Heart, MoreVertical, Pin, Play, Radio, RefreshCw, Sparkles } from 'lucide-react';
 import type { HomeSection, Track } from '../types/music';
-import { loadHomeFeed } from '../services/musicProvider';
+import {
+  getCachedEnglishPicks,
+  getCachedHomeFeed,
+  loadEnglishPicksShelf,
+  loadHomeFeed,
+} from '../services/musicProvider';
 import {
   fetchMoodChipTracks,
   getCachedMoodChipTracks,
-  MOOD_CHIPS,
   type MoodChipConfig,
 } from '../data/moodChips';
 import {
@@ -15,11 +19,15 @@ import {
   subscribeNotInterested,
 } from '../services/notInterestedStore';
 import {
+  buildBottomRecommendationShelves,
   buildMadeForYouMix,
   buildSmartSpeedDialTracks,
+  getCachedBottomRecShelves,
   getCachedMadeForYou,
   getFavoriteSong,
   getTopTracks,
+  hasPersonalHistory,
+  type BottomRecShelf,
   type MadeForYouMix,
 } from '../services/statsStore';
 import { useLibrary } from '../context/LibraryContext';
@@ -33,6 +41,95 @@ import { AuralisLogo } from '../components/AuralisLogo';
 import { UserAvatar } from '../components/UserAvatar';
 import { WrappedModal } from '../components/WrappedModal';
 import { AiDjModal } from '../components/AiDjModal';
+
+const ENGLISH_CAPSULES: readonly (MoodChipConfig | { id: 'all'; label: 'All'; query: '' })[] = [
+  { id: 'all', label: 'All', query: '' },
+  { id: 'en-pop', label: 'Pop', query: 'English pop hits songs' },
+  { id: 'en-indie', label: 'Indie', query: 'English indie chill songs' },
+  { id: 'en-chill', label: 'Chill', query: 'English chill acoustic songs' },
+  { id: 'en-hip-hop', label: 'Hip-Hop', query: 'English hip hop rap hits' },
+  { id: 'en-workout', label: 'Workout', query: 'English workout gym hype songs' },
+];
+
+interface CarouselCardProps {
+  track: Track;
+  active: boolean;
+  isPlaying: boolean;
+  isVinylStyle: boolean;
+  onPlay: (track: Track) => void;
+  onOptions: (track: Track) => void;
+}
+
+const CarouselCard = memo(function CarouselCard({
+  track,
+  active,
+  isPlaying,
+  isVinylStyle,
+  onPlay,
+  onOptions,
+}: CarouselCardProps) {
+  return (
+    <article
+      className="w-[128px] shrink-0 snap-start group cursor-pointer"
+      onClick={() => onPlay(track)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onOptions(track);
+      }}
+    >
+      <div className={`relative mb-2 w-[128px] h-[128px] ${isVinylStyle ? 'vinyl-sleeve-card mr-1.5' : ''}`}>
+        <TrackArtwork
+          src={track.localArtwork || track.artworkUrl}
+          fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
+          trackId={track.id}
+          source={track.source}
+          alt={track.title}
+          className="w-[128px] h-[128px] aspect-square rounded-xl shadow-lg border border-white/10"
+          imgClassName="group-hover:scale-[1.04] transition-transform duration-300"
+          isActive={active}
+          isPlaying={isPlaying}
+        />
+
+        <button
+          type="button"
+          aria-label={`Options for ${track.title}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOptions(track);
+          }}
+          className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/65 flex items-center justify-center text-white/90 hover:text-white active:scale-90 transition-transform"
+        >
+          <MoreVertical className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          aria-label={`Play ${track.title}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onPlay(track);
+          }}
+          className={`absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full flex items-center justify-center bg-accent shadow-lg transition-opacity transition-transform duration-200 ${
+            active
+              ? 'opacity-100 scale-100'
+              : 'opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0'
+          }`}
+        >
+          <Play className="w-3.5 h-3.5 translate-x-[1px]" fill="currentColor" />
+        </button>
+      </div>
+
+      <p
+        className={`truncate text-[13px] font-medium leading-snug ${
+          active ? 'text-[var(--accent-primary)]' : 'text-white/95'
+        }`}
+      >
+        {track.title}
+      </p>
+      <p className="truncate text-[11px] text-white/65 mt-0.5 min-h-[15px]">{track.artist}</p>
+    </article>
+  );
+});
 
 interface SpeedDialTileProps {
   track: Track;
@@ -122,8 +219,15 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const { playTrack, currentTrack, isPlaying, isNowPlayingOpen } = usePlayer();
   const { appStyle } = useTheme();
 
-  const [sections, setSections] = useState<HomeSection[]>([]);
-  const [loading, setLoading] = useState(true);
+  const sourceMode = settings.sourceMode || 'both';
+  const [sections, setSections] = useState<HomeSection[]>(() => getCachedHomeFeed(settings));
+  const [englishPicks, setEnglishPicks] = useState<HomeSection | null>(() =>
+    getCachedEnglishPicks(settings),
+  );
+  const [bottomShelves, setBottomShelves] = useState<BottomRecShelf[]>(() =>
+    getCachedBottomRecShelves(sourceMode),
+  );
+  const [loading, setLoading] = useState<boolean>(() => getCachedHomeFeed(settings).length === 0);
   const [refreshing, setRefreshing] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [madeForYou, setMadeForYou] = useState<MadeForYouMix | null>(() => getCachedMadeForYou());
@@ -131,7 +235,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const [aiDjOpen, setAiDjOpen] = useState(false);
   const [dialPage, setDialPage] = useState(0);
   const [niRev, setNiRev] = useState<number>(() => getNotInterestedRevision());
-  const [selectedChipId, setSelectedChipId] = useState<string | null>(null);
+  const [selectedChipId, setSelectedChipId] = useState<string>('all');
   const [chipTracks, setChipTracks] = useState<Track[]>([]);
   const [chipLoading, setChipLoading] = useState(false);
   const [chipError, setChipError] = useState<string | null>(null);
@@ -165,9 +269,12 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
 
-  const sourceMode = settings.sourceMode || 'both';
   const selectedChip = useMemo(
-    () => MOOD_CHIPS.find((c) => c.id === selectedChipId) || null,
+    () =>
+      selectedChipId !== 'all'
+        ? (ENGLISH_CAPSULES.find((c) => c.id === selectedChipId) as MoodChipConfig | undefined) ||
+          null
+        : null,
     [selectedChipId],
   );
   const visibleChipTracks = useMemo(
@@ -209,18 +316,18 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       });
   };
 
-  const handleSelectChip = (chip: MoodChipConfig) => {
+  const handleSelectChip = (chip: (typeof ENGLISH_CAPSULES)[number]) => {
     triggerHaptic('light');
-    if (selectedChipId === chip.id) {
-      // Returning to default Home never refetches it
+    if (chip.id === 'all' || selectedChipId === chip.id) {
+      // Returning to All Home never refetches it
       chipRequestSeqRef.current += 1;
-      setSelectedChipId(null);
+      setSelectedChipId('all');
       setChipLoading(false);
       setChipError(null);
       return;
     }
     setSelectedChipId(chip.id);
-    loadChipFeed(chip);
+    loadChipFeed(chip as MoodChipConfig);
   };
 
   // Re-load active chip automatically if sourceMode changes while a chip is active
@@ -235,6 +342,12 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     triggerHaptic('medium');
     playTrack(visibleChipTracks[0], visibleChipTracks);
   };
+
+  const hasPersonalData = useMemo(
+    () => hasPersonalHistory(pinnedTracks, likedSongs, recentlyPlayed),
+    [pinnedTracks, likedSongs, recentlyPlayed, statsRevision],
+  );
+
   const favoriteStat = useMemo(() => {
     const top = getFavoriteSong();
     return top && !isTrackDismissed(top.track) ? top : null;
@@ -245,10 +358,13 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   );
 
   const fetchFeed = async (isRefresh = false) => {
+    const cachedNow = getCachedHomeFeed(settings);
     if (isRefresh) {
       triggerHaptic('light');
       setRefreshing(true);
-    } else setLoading(true);
+    } else if (cachedNow.length === 0) {
+      setLoading(true);
+    }
     try {
       const result = await loadHomeFeed(settings, { forceRefresh: isRefresh });
       if (result.sections.length > 0) {
@@ -257,11 +373,13 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         );
         setFeedError(null);
       } else {
-        setSections((prev) => (isRefresh && prev.length > 0 ? prev : []));
+        setSections((prev) => (prev.length > 0 && (isRefresh || cachedNow.length > 0) ? prev : []));
         setFeedError(result.error || 'Could not load songs right now');
       }
     } catch (err) {
-      setFeedError(err instanceof Error ? err.message : String(err));
+      if (cachedNow.length === 0) {
+        setFeedError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -271,6 +389,15 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   useEffect(() => {
     fetchFeed();
   }, [sourceMode, settings.preferredQuality, settings.saavnApiOverride, settings.pipedInstances]);
+
+  useEffect(() => {
+    const seedTracks = hasPersonalData ? [...topTracks, ...likedSongs, ...recentlyPlayed] : [];
+    loadEnglishPicksShelf(settings, seedTracks, { forceRefresh: refreshing })
+      .then((sec) => {
+        if (sec && sec.tracks.length > 0) setEnglishPicks(sec);
+      })
+      .catch(() => {});
+  }, [sourceMode, hasPersonalData, statsRevision, refreshing]);
 
   useEffect(() => {
     if (sections.length === 0) return;
@@ -290,6 +417,12 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     [sections, niRev],
   );
 
+  const visibleEnglishPicks = useMemo(() => {
+    if (!englishPicks) return null;
+    const tracks = filterAndRankTracks(englishPicks.tracks);
+    return tracks.length > 0 ? { ...englishPicks, tracks } : null;
+  }, [englishPicks, niRev]);
+
   const visibleMadeForYouTracks = useMemo(
     () => filterAndRankTracks(madeForYou?.tracks || []),
     [madeForYou, niRev],
@@ -300,8 +433,41 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     [visibleSections],
   );
 
-  // Smart deduplicated Speed Dial list obeying active sourceMode & instant Not Interested backfill
+  // Deduplicate bottom "Recommended for you" shelves against tracks already shown above
+  const shownAboveIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const s of visibleSections) for (const t of s.tracks) ids.add(t.id);
+    if (visibleEnglishPicks) for (const t of visibleEnglishPicks.tracks) ids.add(t.id);
+    return ids;
+  }, [visibleSections, visibleEnglishPicks]);
+
+  useEffect(() => {
+    if (sections.length === 0) return;
+    buildBottomRecommendationShelves(settings, {
+      excludeIds: shownAboveIds,
+      fallbackTracks: allFeedTracks,
+      forceRefresh: refreshing,
+    })
+      .then((list) => {
+        if (list.length > 0) setBottomShelves(list);
+      })
+      .catch(() => {});
+  }, [sections.length, sourceMode, hasPersonalData, statsRevision, refreshing]);
+
+  const visibleBottomShelves = useMemo(
+    () =>
+      bottomShelves
+        .map((s) => ({
+          ...s,
+          tracks: filterAndRankTracks(s.tracks).filter((t) => !shownAboveIds.has(t.id)),
+        }))
+        .filter((s) => s.tracks.length > 0),
+    [bottomShelves, shownAboveIds, niRev],
+  );
+
+  // Cold-start Explore mode: only build/show personal Speed Dial when real user history/pins/likes exist
   const speedDialTracks = useMemo(() => {
+    if (!hasPersonalData) return [];
     const allowed = (t: Track) =>
       !isTrackDismissed(t) &&
       (sourceMode === 'both' ||
@@ -312,11 +478,11 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         pinnedTracks: pinnedTracks.filter(allowed),
         likedSongs: likedSongs.filter(allowed),
         recentlyPlayed: recentlyPlayed.filter(allowed),
-        fallbackTracks: allFeedTracks.filter(allowed),
+        fallbackTracks: [],
         limit: 27,
       }),
     );
-  }, [pinnedTracks, likedSongs, recentlyPlayed, allFeedTracks, statsRevision, sourceMode, niRev]);
+  }, [hasPersonalData, pinnedTracks, likedSongs, recentlyPlayed, statsRevision, sourceMode, niRev]);
 
   // Split into up to 3 pages of 9 tiles (3×3)
   const speedDialPages = useMemo(() => {
@@ -589,16 +755,21 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         </div>
       </header>
 
-      {/* Taste & Mood Chips Row (no per-chip backdrop-filter, isolated from parent swipe gestures) */}
+      {/* English Mood & Genre Capsules (no backdrop-filter, smooth horizontal touch scroll) */}
       <div
-        className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 py-0.5"
-        style={{ WebkitOverflowScrolling: 'touch' }}
+        className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 py-0.5 min-h-[38px]"
+        style={{
+          overflowX: 'auto',
+          scrollbarWidth: 'none',
+          WebkitOverflowScrolling: 'touch',
+          touchAction: 'manipulation',
+        }}
         onTouchStart={(e) => e.stopPropagation()}
         onTouchMove={(e) => e.stopPropagation()}
         role="tablist"
-        aria-label="Taste and mood filters"
+        aria-label="English mood and genre filters"
       >
-        {MOOD_CHIPS.map((chip) => {
+        {ENGLISH_CAPSULES.map((chip) => {
           const active = selectedChipId === chip.id;
           return (
             <button
@@ -607,6 +778,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
               role="tab"
               aria-selected={active}
               onClick={() => handleSelectChip(chip)}
+              style={{ touchAction: 'manipulation' }}
               className={`h-[34px] shrink-0 whitespace-nowrap rounded-full px-3.5 text-[12.5px] transition-colors active:scale-95 border ${
                 active
                   ? 'bg-[var(--accent-primary)] text-[var(--accent-on-primary)] border-transparent font-semibold'
@@ -684,8 +856,8 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         </section>
       ) : (
       <>
-      {/* Top Quick Picks: Spotify 2×3 mini-tiles OR YouTube Music 3×3 swipeable Speed Dial */}
-      {(speedDialTracks.length > 0 || loading) && (
+      {/* Personal Speed Dial / Quick Picks: hidden on fresh install (Explore mode) until user history exists */}
+      {hasPersonalData && speedDialTracks.length > 0 && (
         <section aria-label="Speed dial">
           <div className="flex items-center justify-between mb-2.5">
             <h2 className="font-display text-[17px] font-bold tracking-tight text-white">
@@ -978,7 +1150,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         </div>
       )}
 
-      {/* Compact Premium Horizontal Carousels (~2.7 cards visible) */}
+      {/* Compact Premium Horizontal Carousels (~2.7 cards visible, zero backdrop-filter) */}
       <div className="space-y-6">
         {visibleSections.map((section) => (
           <section key={section.id} aria-labelledby={`sec-${section.id}`}>
@@ -998,79 +1170,107 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
               </div>
             </div>
 
-            <div className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1">
-              {section.tracks.map((track) => {
-                const active = currentTrack?.id === track.id;
-                return (
-                  <article
-                    key={track.id}
-                    className="w-[128px] shrink-0 snap-start group cursor-pointer"
-                    onClick={() => playTrack(track)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      openActionSheet(track);
-                    }}
-                  >
-                    <div
-                      className={`relative mb-2 ${
-                        isVinylStyle ? 'vinyl-sleeve-card mr-1.5' : ''
-                      }`}
-                    >
-                      <TrackArtwork
-                        src={track.localArtwork || track.artworkUrl}
-                        fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
-                        trackId={track.id}
-                        source={track.source}
-                        alt={track.title}
-                        className="w-[128px] aspect-square rounded-xl shadow-lg border border-white/10"
-                        imgClassName="group-hover:scale-[1.04] transition-transform duration-300"
-                        isActive={active}
-                        isPlaying={isPlaying}
-                      />
-
-                      <button
-                        type="button"
-                        aria-label={`Options for ${track.title}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openActionSheet(track);
-                        }}
-                        className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/55 backdrop-blur-sm flex items-center justify-center text-white/85 hover:text-white active:scale-90 transition-transform"
-                      >
-                        <MoreVertical className="w-3.5 h-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
-                        aria-label={`Play ${track.title}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          playTrack(track);
-                        }}
-                        className={`absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full flex items-center justify-center bg-accent shadow-lg transition-opacity transition-transform duration-200 ${
-                          active
-                            ? 'opacity-100 scale-100'
-                            : 'opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0'
-                        }`}
-                      >
-                        <Play className="w-3.5 h-3.5 translate-x-[1px]" fill="currentColor" />
-                      </button>
-                    </div>
-
-                    <p
-                      className={`truncate text-[13px] font-medium leading-snug ${
-                        active ? 'text-[var(--accent-primary)]' : 'text-white/95'
-                      }`}
-                    >
-                      {track.title}
-                    </p>
-                    <p className="truncate text-[11px] text-white/65 mt-0.5">{track.artist}</p>
-                  </article>
-                );
-              })}
+            <div
+              className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1 min-h-[178px]"
+              style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+            >
+              {section.tracks.map((track) => (
+                <CarouselCard
+                  key={track.id}
+                  track={track}
+                  active={currentTrack?.id === track.id}
+                  isPlaying={isPlaying}
+                  isVinylStyle={isVinylStyle}
+                  onPlay={playTrack}
+                  onOptions={openActionSheet}
+                />
+              ))}
             </div>
           </section>
         ))}
+
+        {/* Dedicated English Picks Shelf (neutral on fresh install, adapts to English plays/likes) */}
+        {visibleEnglishPicks && (
+          <section key={visibleEnglishPicks.id} aria-labelledby="sec-english-picks">
+            <div className="flex items-baseline justify-between mb-2.5">
+              <div className="min-w-0">
+                <h2
+                  id="sec-english-picks"
+                  className={`font-display font-bold tracking-tight text-white leading-tight truncate ${
+                    isYtmStyle ? 'text-[19px]' : 'text-[17px]'
+                  }`}
+                >
+                  {visibleEnglishPicks.title}
+                </h2>
+                {visibleEnglishPicks.subtitle && (
+                  <p className="text-[11px] text-white/65 mt-0.5 truncate">
+                    {visibleEnglishPicks.subtitle}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div
+              className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1 min-h-[178px]"
+              style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+            >
+              {visibleEnglishPicks.tracks.map((track) => (
+                <CarouselCard
+                  key={track.id}
+                  track={track}
+                  active={currentTrack?.id === track.id}
+                  isPlaying={isPlaying}
+                  isVinylStyle={isVinylStyle}
+                  onPlay={playTrack}
+                  onOptions={openActionSheet}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Spotify-Style Lower Recommendations Feed */}
+        {visibleBottomShelves.length > 0 && (
+          <div className="space-y-6 pt-2">
+            <h2 className="font-display text-[19px] font-extrabold tracking-tight text-white">
+              {hasPersonalData ? 'Recommended for you' : 'More to explore'}
+            </h2>
+            {visibleBottomShelves.map((shelf) => (
+              <section key={shelf.id} aria-labelledby={`sec-rec-${shelf.id}`}>
+                <div className="flex items-baseline justify-between mb-2.5">
+                  <div className="min-w-0">
+                    <h3
+                      id={`sec-rec-${shelf.id}`}
+                      className="font-display text-[16px] font-bold tracking-tight text-white leading-tight truncate"
+                    >
+                      {shelf.title}
+                    </h3>
+                    {shelf.subtitle && (
+                      <p className="text-[11px] text-white/65 mt-0.5 truncate">{shelf.subtitle}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1 min-h-[178px]"
+                  style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+                >
+                  {shelf.tracks.map((track) => (
+                    <CarouselCard
+                      key={track.id}
+                      track={track}
+                      active={currentTrack?.id === track.id}
+                      isPlaying={isPlaying}
+                      isVinylStyle={isVinylStyle}
+                      onPlay={playTrack}
+                      onOptions={openActionSheet}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
       </div>
       </>
       )}

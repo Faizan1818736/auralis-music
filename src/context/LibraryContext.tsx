@@ -34,11 +34,14 @@ import {
   subscribeCloudSync,
   type CloudSyncStatus,
 } from '../services/cloudSyncService';
+import { clearListeningStats, recordTrackSignal } from '../services/statsStore';
+import { clearHomeFeedCache } from '../services/musicProvider';
 import { generateId, safeStorageGet, safeStorageSet } from '../utils/format';
 import { setHapticsEnabledCache, triggerHaptic } from '../utils/haptics';
 
 const LIKED_KEY = 'auralis_liked_songs';
 const PINNED_KEY = 'auralis_pinned_tracks';
+const PINNED_SPEED_DIAL_KEY = 'auralis_pinned_speed_dial';
 const PLAYLISTS_KEY = 'auralis_playlists';
 const RECENTS_KEY = 'auralis_recently_played';
 const SEARCHES_KEY = 'auralis_recent_searches';
@@ -89,6 +92,7 @@ interface LibraryContextValue {
   addRecentSearch: (query: string) => void;
   removeRecentSearch: (query: string) => void;
   clearRecentSearches: () => void;
+  clearAllHistory: () => void;
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
   toast: string | null;
@@ -153,11 +157,15 @@ const LibraryContext = createContext<LibraryContextValue | null>(null);
 
 export function LibraryProvider({ children }: { children: ReactNode }) {
   const [likedSongs, setLikedSongs] = useState<Track[]>(() => safeStorageGet<Track[]>(LIKED_KEY, []));
-  const [pinnedTracks, setPinnedTracks] = useState<Track[]>(() => safeStorageGet<Track[]>(PINNED_KEY, []));
+  const [pinnedTracks, setPinnedTracks] = useState<Track[]>(() => {
+    const primary = safeStorageGet<Track[]>(PINNED_KEY, []);
+    if (primary.length > 0) return primary;
+    return safeStorageGet<Track[]>(PINNED_SPEED_DIAL_KEY, []);
+  });
   const [playlists, setPlaylists] = useState<Playlist[]>(() => safeStorageGet<Playlist[]>(PLAYLISTS_KEY, []));
   const [recentlyPlayed, setRecentlyPlayed] = useState<Track[]>(() => safeStorageGet<Track[]>(RECENTS_KEY, []));
   const [recentSearches, setRecentSearches] = useState<string[]>(() =>
-    safeStorageGet<string[]>(SEARCHES_KEY, ['Arijit Singh', 'Blinding Lights', 'Darshan Raval', 'Lo-fi Chill']),
+    safeStorageGet<string[]>(SEARCHES_KEY, []),
   );
   const [settings, setSettings] = useState<AppSettings>(() => {
     const stored = safeStorageGet<Partial<AppSettings>>(SETTINGS_KEY, {});
@@ -278,6 +286,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   }, [likedSongs]);
   useEffect(() => {
     safeStorageSet(PINNED_KEY, pinnedTracks);
+    safeStorageSet(PINNED_SPEED_DIAL_KEY, pinnedTracks);
     if (!didHydratePinnedRef.current) {
       didHydratePinnedRef.current = true;
       return;
@@ -388,6 +397,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       triggerHaptic('light');
       setLikedSongs((prev) => {
         const exists = prev.some((t) => t.id === track.id);
+        recordTrackSignal(track, { liked: !exists });
         if (exists) {
           showToast('Removed from Liked Songs');
           return prev.filter((t) => t.id !== track.id);
@@ -547,6 +557,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
             makeYtRefresher(playable),
           );
           setDownloads((prev) => [record, ...prev.filter((d) => d.trackId !== record.trackId)]);
+          recordTrackSignal(record.track, { downloaded: true });
 
           if (phonePath) {
             showToast(`Saved to ${phonePath}`);
@@ -682,6 +693,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
             return p;
           }
           showToast(`Added to "${p.name}"`);
+          recordTrackSignal(track, { playlistAdded: true });
           return {
             ...p,
             tracks: [...p.tracks, track],
@@ -735,6 +747,26 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     setRecentSearches([]);
   }, []);
 
+  const clearAllHistory = useCallback(() => {
+    triggerHaptic('medium');
+    setRecentSearches([]);
+    setRecentlyPlayed([]);
+    setPinnedTracks([]);
+    try {
+      localStorage.removeItem(SEARCHES_KEY);
+      localStorage.removeItem(RECENTS_KEY);
+      localStorage.removeItem(PINNED_KEY);
+      localStorage.removeItem(PINNED_SPEED_DIAL_KEY);
+    } catch {
+      // ignore
+    }
+    clearListeningStats();
+    clearHomeFeedCache();
+    notifyStatsChanged();
+    scheduleCloudPush();
+    showToast('Cleared search & listening history');
+  }, [notifyStatsChanged, showToast]);
+
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -771,6 +803,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       addRecentSearch,
       removeRecentSearch,
       clearRecentSearches,
+      clearAllHistory,
       settings,
       updateSettings,
       toast,
@@ -833,6 +866,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       addRecentSearch,
       removeRecentSearch,
       clearRecentSearches,
+      clearAllHistory,
       settings,
       updateSettings,
       toast,

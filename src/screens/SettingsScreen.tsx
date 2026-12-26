@@ -259,7 +259,7 @@ export function SettingsScreen() {
     lightsStyle,
     setLightsStyle,
   } = useTheme();
-  const { settings, updateSettings, showToast, openEq, downloads, totalDownloadBytes } =
+  const { settings, updateSettings, showToast, openEq, downloads, totalDownloadBytes, clearAllHistory } =
     useLibrary();
 
   const [openSections, setOpenSections] = useState<Record<SettingsSectionId, boolean>>(
@@ -1339,6 +1339,35 @@ export function SettingsScreen() {
             className="shrink-0 min-h-[40px] rounded-full px-4 py-2 text-[12px] font-bold ios-glass-tile text-white active:scale-95 transition-transform"
           >
             Manage ({dismissedTracks.length})
+          </button>
+        </div>
+
+        {/* Clear Search & Listening History */}
+        <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/10">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Trash2 className="w-4 h-4 text-rose-300 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-semibold text-white">Clear Search & Listening History</p>
+              <p className="text-[11.5px] text-white/65 truncate">
+                Resets searches, play stats, pinned Speed Dial & cached shelves
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            id="clear-all-history-btn"
+            onClick={() => {
+              if (
+                window.confirm(
+                  'Clear all recent searches, listening stats, pinned Speed Dial items, and cached Home shelves? Your playlists, likes, and downloads will stay safe.',
+                )
+              ) {
+                clearAllHistory();
+              }
+            }}
+            className="shrink-0 min-h-[40px] rounded-full px-4 py-2 text-[12px] font-bold bg-rose-500/18 border border-rose-400/30 text-rose-100 hover:bg-rose-500/28 active:scale-95 transition-transform"
+          >
+            Clear
           </button>
         </div>
       </AccordionSection>

@@ -20,14 +20,25 @@ import { scheduleCloudPush } from './cloudSyncService';
 const STATS_KEY = 'auralis_play_stats';
 const HISTORY_KEY = 'auralis_play_history';
 const MIX_CACHE_KEY = 'auralis_made_for_you';
+const BOTTOM_RECS_CACHE_KEY = 'auralis_bottom_recs_v1';
+const HOME_FEED_CACHE_KEY = 'auralis_home_feed_cache_v1';
+const ENGLISH_PICKS_CACHE_KEY = 'auralis_english_picks_v1';
 const MAX_STAT_ENTRIES = 120;
 const MAX_HISTORY_ENTRIES = 2500;
+
+export type TimeBucket = 'morning' | 'afternoon' | 'evening' | 'night';
 
 export interface TrackPlayStat {
   track: Track;
   playCount: number;
   totalListenSec: number;
   lastPlayedAt: number;
+  earlySkips?: number;
+  completionSum?: number;
+  liked?: boolean;
+  downloaded?: boolean;
+  playlistAdded?: boolean;
+  timeBuckets?: Partial<Record<TimeBucket, number>>;
 }
 
 export interface PlayHistoryEntry {
@@ -193,35 +204,56 @@ function writePlayHistory(entries: PlayHistoryEntry[]): void {
   scheduleCloudPush();
 }
 
-/**
- * Records a valid play once a track plays >= 25 seconds (or >= 50% for short tracks).
- * Updates both all-time stats map AND timestamped Wrapped play history.
- */
-export function recordValidPlay(track: Track, listenedSec: number): TrackPlayStat | null {
-  if (!track?.id) return null;
-  const minRequired =
-    track.durationSec > 0 && track.durationSec < 50 ? Math.max(8, track.durationSec * 0.5) : 25;
-  if (listenedSec < minRequired) return null;
+export function getCurrentTimeBucket(hour = new Date().getHours()): TimeBucket {
+  if (hour >= 5 && hour <= 11) return 'morning';
+  if (hour >= 12 && hour <= 16) return 'afternoon';
+  if (hour >= 17 && hour <= 21) return 'evening';
+  return 'night';
+}
 
-  const now = Date.now();
-  const roundedSec = Math.round(listenedSec);
-
-  const map = readStatsMap();
-  const existing = map[track.id];
+function sanitizeStatTrack(track: Track): Track {
   const { localArtwork: _dropArt, ...statTrack } = track;
   const safeArt =
     statTrack.artworkUrl?.startsWith('data:image/jpeg')
       ? statTrack.originalArtworkUrl || ''
       : statTrack.artworkUrl;
+  return {
+    ...statTrack,
+    artworkUrl: safeArt,
+    streamUrl: '',
+  };
+}
+
+/**
+ * Records a valid play once a track reaches >= 30 seconds (or >= 50% for tracks under 60s).
+ * Updates behavioral signals (completionSum, timeBuckets) AND timestamped Wrapped history.
+ */
+export function recordValidPlay(track: Track, listenedSec: number): TrackPlayStat | null {
+  if (!track?.id) return null;
+  const dur = Number.isFinite(track.durationSec) ? track.durationSec : 0;
+  const minRequired = dur > 0 && dur < 60 ? Math.max(8, dur * 0.5) : 30;
+  if (listenedSec < minRequired) return null;
+
+  const now = Date.now();
+  const roundedSec = Math.round(listenedSec);
+  const bucket = getCurrentTimeBucket(new Date(now).getHours());
+  const frac = dur > 0 ? Math.min(1, Math.max(0.1, listenedSec / dur)) : 0.35;
+
+  const map = readStatsMap();
+  const existing = map[track.id];
+  const safeTrack = sanitizeStatTrack(track);
+  const prevBuckets = existing?.timeBuckets || {};
   const updated: TrackPlayStat = {
-    track: {
-      ...statTrack,
-      artworkUrl: safeArt,
-      streamUrl: track.source === 'local' ? '' : track.streamUrl,
-    },
+    ...existing,
+    track: safeTrack,
     playCount: (existing?.playCount || 0) + 1,
     totalListenSec: (existing?.totalListenSec || 0) + roundedSec,
+    completionSum: (existing?.completionSum || 0) + frac,
     lastPlayedAt: now,
+    timeBuckets: {
+      ...prevBuckets,
+      [bucket]: (prevBuckets[bucket] || 0) + 1,
+    },
   };
   map[track.id] = updated;
   writeStatsMap(map);
@@ -231,8 +263,8 @@ export function recordValidPlay(track: Track, listenedSec: number): TrackPlaySta
     trackId: track.id,
     title: track.title,
     artist: track.artist,
-    artwork: safeArt,
-    durationSec: track.durationSec || roundedSec,
+    artwork: safeTrack.artworkUrl,
+    durationSec: dur || roundedSec,
     listenedSec: roundedSec,
     source: track.source || 'saavn',
     timestamp: now,
@@ -243,14 +275,64 @@ export function recordValidPlay(track: Track, listenedSec: number): TrackPlaySta
 }
 
 /**
- * Adds incremental listening seconds to an already-counted play (and latest matching history entry).
+ * Penalizes tracks manually skipped before reaching 30s (or 50% for <60s tracks).
  */
-export function addListenSeconds(trackId: string, extraSec: number): void {
+export function recordEarlySkip(track: Track): void {
+  if (!track?.id) return;
+  const map = readStatsMap();
+  const existing = map[track.id];
+  const safeTrack = sanitizeStatTrack(track);
+  map[track.id] = {
+    ...existing,
+    track: existing?.track || safeTrack,
+    playCount: existing?.playCount || 0,
+    totalListenSec: existing?.totalListenSec || 0,
+    earlySkips: (existing?.earlySkips || 0) + 1,
+    lastPlayedAt: existing?.lastPlayedAt || Date.now(),
+  };
+  writeStatsMap(map);
+}
+
+/**
+ * Records explicit positive affinity signals: liked (+5), downloaded (+4), playlistAdded (+3).
+ */
+export function recordTrackSignal(
+  track: Track,
+  signals: { liked?: boolean; downloaded?: boolean; playlistAdded?: boolean },
+): void {
+  if (!track?.id) return;
+  const map = readStatsMap();
+  const existing = map[track.id];
+  const safeTrack = sanitizeStatTrack(track);
+  map[track.id] = {
+    ...existing,
+    track: safeTrack,
+    playCount: existing?.playCount || 0,
+    totalListenSec: existing?.totalListenSec || 0,
+    lastPlayedAt: existing?.lastPlayedAt || Date.now(),
+    ...(typeof signals.liked === 'boolean' ? { liked: signals.liked } : {}),
+    ...(typeof signals.downloaded === 'boolean' ? { downloaded: signals.downloaded } : {}),
+    ...(typeof signals.playlistAdded === 'boolean'
+      ? { playlistAdded: signals.playlistAdded }
+      : {}),
+  };
+  writeStatsMap(map);
+}
+
+/**
+ * Adds incremental listening seconds & completion fraction to an already-counted play.
+ */
+export function addListenSeconds(trackId: string, extraSec: number, durationSec = 0): void {
   if (!trackId || extraSec <= 0) return;
   const rounded = Math.round(extraSec);
   const map = readStatsMap();
   if (!map[trackId]) return;
   map[trackId].totalListenSec += rounded;
+  const dur = durationSec > 0 ? durationSec : map[trackId].track.durationSec || 0;
+  if (dur > 0) {
+    const extraFrac = Math.min(0.6, extraSec / dur);
+    map[trackId].completionSum = (map[trackId].completionSum || 0) + extraFrac;
+  }
   map[trackId].lastPlayedAt = Date.now();
   writeStatsMap(map);
 
@@ -264,9 +346,38 @@ export function addListenSeconds(trackId: string, extraSec: number): void {
   }
 }
 
+export function clearListeningStats(): void {
+  try {
+    localStorage.removeItem(STATS_KEY);
+    localStorage.removeItem(HISTORY_KEY);
+    localStorage.removeItem(MIX_CACHE_KEY);
+    localStorage.removeItem(BOTTOM_RECS_CACHE_KEY);
+    localStorage.removeItem(HOME_FEED_CACHE_KEY);
+    localStorage.removeItem(ENGLISH_PICKS_CACHE_KEY);
+  } catch {
+    // ignore
+  }
+  scheduleCloudPush();
+}
+
+export function hasPersonalHistory(
+  pinnedTracks: Track[],
+  likedSongs: Track[],
+  recentlyPlayed: Track[],
+): boolean {
+  if (pinnedTracks.length > 0 || likedSongs.length > 0 || recentlyPlayed.length > 0) {
+    return true;
+  }
+  const stats = readStatsMap();
+  return Object.values(stats).some(
+    (s) => (s.playCount || 0) > 0 || s.liked || s.downloaded || s.playlistAdded,
+  );
+}
+
 export function getTopTracks(limit = 25): TrackPlayStat[] {
   const map = readStatsMap();
   return Object.values(map)
+    .filter((s) => (s.playCount || 0) > 0 || s.liked || s.downloaded || s.playlistAdded)
     .sort((a, b) => {
       if (b.playCount !== a.playCount) return b.playCount - a.playCount;
       if (b.totalListenSec !== a.totalListenSec) return b.totalListenSec - a.totalListenSec;
@@ -280,12 +391,52 @@ export function getFavoriteSong(): TrackPlayStat | null {
 }
 
 /**
+ * Computes the Spotify-inspired 7-day exponentially decayed affinity score for a track:
+ *   base = (plays * 2.0) + (completionSum * 1.5) + (liked ? 5.0 : 0) + (downloaded ? 4.0 : 0)
+ *          + (playlistAdded ? 3.0 : 0) - (earlySkips * 1.5)
+ *   score = Math.max(0, base) * Math.exp(-hoursSinceLastPlay / 168) + timeOfDayBoost
+ */
+export function computeTrackAffinityScore(
+  entry: TrackPlayStat,
+  likedOverride?: boolean,
+  nowMs = Date.now(),
+  currentBucket = getCurrentTimeBucket(new Date(nowMs).getHours()),
+): number {
+  const plays = entry.playCount || 0;
+  const completionSum = entry.completionSum || 0;
+  const liked = typeof likedOverride === 'boolean' ? likedOverride : Boolean(entry.liked);
+  const downloaded = Boolean(entry.downloaded);
+  const playlistAdded = Boolean(entry.playlistAdded);
+  const earlySkips = entry.earlySkips || 0;
+
+  const base =
+    plays * 2.0 +
+    completionSum * 1.5 +
+    (liked ? 5.0 : 0) +
+    (downloaded ? 4.0 : 0) +
+    (playlistAdded ? 3.0 : 0) -
+    earlySkips * 1.5;
+
+  const hoursSinceLastPlay = Math.max(0, (nowMs - (entry.lastPlayedAt || nowMs)) / 3_600_000);
+  const decay = Math.exp(-hoursSinceLastPlay / 168);
+
+  const buckets = entry.timeBuckets || {};
+  const totalBucketPlays =
+    (buckets.morning || 0) +
+    (buckets.afternoon || 0) +
+    (buckets.evening || 0) +
+    (buckets.night || 0);
+  const bucketPlays = buckets[currentBucket] || 0;
+  const timeOfDayBoost = totalBucketPlays > 0 ? Math.min(2.0, (bucketPlays / totalBucketPlays) * 2.0) : 0;
+
+  return Math.max(0, base) * decay + timeOfDayBoost;
+}
+
+/**
  * Builds up to `limit` (default 27 = 3×3×3 pages) deduplicated Speed Dial tracks:
- * 1) Pinned tracks always appear first (in pinned order).
- * 2) Unpinned tracks are ranked by frequency + recency (plays in the last 14 days
- *    weighted 3× higher than older plays, plus a small boost for Liked songs).
- * 3) Remaining slots are filled from recentlyPlayed / likedSongs / fallbackTracks
- *    (e.g. YouTube recommendations), deduplicated via shared dedupeTracks.
+ * 1) Pinned tracks always occupy the first slots (in pinned order).
+ * 2) Unpinned tracks are ranked by time-decayed affinity score (30s rule + signals - early skips).
+ * 3) Remaining slots are filled from recentlyPlayed / likedSongs / optional fallbackTracks.
  */
 export function buildSmartSpeedDialTracks(options: {
   pinnedTracks: Track[];
@@ -295,24 +446,10 @@ export function buildSmartSpeedDialTracks(options: {
   limit?: number;
 }): Track[] {
   const limit = options.limit ?? 27;
-
-  // 1) Score unpinned tracks from statsStore using 14-day 3× recency weighting + Liked boost
   const now = Date.now();
-  const fourteenDaysMs = 14 * 24 * 60 * 60 * 1000;
-  const cutoff = now - fourteenDaysMs;
+  const currentBucket = getCurrentTimeBucket(new Date(now).getHours());
   const likedIds = new Set(options.likedSongs.map((t) => t.id));
   const pinnedIds = new Set(options.pinnedTracks.map((t) => t.id));
-
-  const recentCounts = new Map<string, number>();
-  const olderCounts = new Map<string, number>();
-  const history = readPlayHistory();
-  for (const h of history) {
-    if (h.timestamp >= cutoff) {
-      recentCounts.set(h.trackId, (recentCounts.get(h.trackId) || 0) + 1);
-    } else {
-      olderCounts.set(h.trackId, (olderCounts.get(h.trackId) || 0) + 1);
-    }
-  }
 
   const statsMap = readStatsMap();
   const scored: Array<{ track: Track; score: number; lastPlayedAt: number }> = [];
@@ -320,20 +457,11 @@ export function buildSmartSpeedDialTracks(options: {
   for (const entry of Object.values(statsMap)) {
     const t = entry.track;
     if (!t?.id || pinnedIds.has(t.id)) continue;
-    const recent = recentCounts.get(t.id) || 0;
-    const older = olderCounts.get(t.id) || 0;
-    // Fallback to entry.playCount if history wasn't migrated yet
-    const baseScore =
-      recent + older > 0
-        ? recent * 3 + older * 1
-        : entry.lastPlayedAt >= cutoff
-          ? entry.playCount * 3
-          : entry.playCount * 1;
-    const likeBoost = likedIds.has(t.id) ? 2 : 0;
-    const recencyBonus = entry.lastPlayedAt >= cutoff ? 1.5 : 0;
+    const score = computeTrackAffinityScore(entry, likedIds.has(t.id), now, currentBucket);
+    if (score <= 0 && !likedIds.has(t.id) && (entry.playCount || 0) === 0) continue;
     scored.push({
       track: t,
-      score: baseScore + likeBoost + recencyBonus,
+      score,
       lastPlayedAt: entry.lastPlayedAt || 0,
     });
   }
@@ -615,7 +743,7 @@ export async function buildMadeForYouMix(
     ),
   ).slice(0, 4);
 
-  const fallbackSeeds = ['Arijit Singh', 'Darshan Raval', 'Bollywood Acoustic'].filter(
+  const fallbackSeeds = ['Top Trending Hits', 'Global Pop Hits', 'New Releases'].filter(
     (a) => !isArtistBlockedAsSeed(a),
   );
   const queries = seedArtists.length > 0 ? seedArtists : fallbackSeeds.length > 0 ? fallbackSeeds : ['Trending Songs'];
@@ -692,4 +820,183 @@ export async function buildMadeForYouMix(
     safeStorageSet(MIX_CACHE_KEY, mix);
   }
   return mix;
+}
+
+export interface BottomRecShelf {
+  id: string;
+  title: string;
+  subtitle?: string;
+  tracks: Track[];
+}
+
+interface CachedBottomRecs {
+  key: string;
+  shelves: BottomRecShelf[];
+  fetchedAt: number;
+}
+
+export function getCachedBottomRecShelves(sourceMode: string): BottomRecShelf[] {
+  const cached = safeStorageGet<CachedBottomRecs | null>(BOTTOM_RECS_CACHE_KEY, null);
+  if (!cached || cached.key !== sourceMode || !Array.isArray(cached.shelves)) {
+    return [];
+  }
+  return cached.shelves
+    .map((s) => ({ ...s, tracks: filterAndRankTracks(s.tracks || []) }))
+    .filter((s) => s.tracks.length > 0);
+}
+
+/**
+ * Builds the Spotify-style lower "Recommended for you" shelves:
+ * - With listening history: "Because you played <track>", "More from <artist>", and "Daily Mix picks".
+ * - Fresh install (no history): neutral discovery mixes without faking user history.
+ */
+export async function buildBottomRecommendationShelves(
+  settings: AppSettings,
+  options: {
+    excludeIds?: Set<string>;
+    fallbackTracks?: Track[];
+    forceRefresh?: boolean;
+  } = {},
+): Promise<BottomRecShelf[]> {
+  const sourceMode = settings.sourceMode || 'both';
+  const excludeIds = options.excludeIds || new Set<string>();
+
+  const stripExcluded = (list: Track[]) =>
+    filterAndRankTracks(dedupeTracks(list)).filter((t) => !excludeIds.has(t.id));
+
+  if (!options.forceRefresh) {
+    const cached = safeStorageGet<CachedBottomRecs | null>(BOTTOM_RECS_CACHE_KEY, null);
+    if (
+      cached &&
+      cached.key === sourceMode &&
+      Array.isArray(cached.shelves) &&
+      cached.shelves.length > 0 &&
+      Date.now() - cached.fetchedAt < 10 * 60 * 1000
+    ) {
+      return cached.shelves
+        .map((s) => ({ ...s, tracks: stripExcluded(s.tracks || []) }))
+        .filter((s) => s.tracks.length > 0);
+    }
+  }
+
+  const runSearch = (query: string, limit = 12) =>
+    sourceMode === 'youtube'
+      ? searchYouTube(query, { customInstances: settings.pipedInstances, limit })
+      : searchSaavn(query, {
+          preferredQuality: settings.preferredQuality,
+          apiOverride: settings.saavnApiOverride,
+          limit,
+        });
+
+  const topStats = getTopTracks(8).filter((s) => !isTrackDismissed(s.track));
+  const seedTrack = topStats[0]?.track || null;
+  const favArtist = getFavoriteArtists(3).find((a) => !isArtistBlockedAsSeed(a.artist))?.artist || '';
+
+  const shelves: BottomRecShelf[] = [];
+
+  if (seedTrack) {
+    const [relatedRes, artistRes, mixRes] = await Promise.allSettled([
+      buildRecommendations(seedTrack, topStats.slice(1, 4).map((s) => s.track), settings, {
+        mode: getAlgoMode(),
+      }),
+      favArtist ? runSearch(`${favArtist} top songs`, 12) : Promise.resolve([] as Track[]),
+      runSearch('Daily Mix Feel Good Hits', 12),
+    ]);
+
+    const seenInBottom = new Set<string>(excludeIds);
+    const takeUnique = (items: Track[], cap = 10) => {
+      const cleaned = filterAndRankTracks(dedupeTracks(items)).filter((t) => !seenInBottom.has(t.id));
+      const picked = cleaned.slice(0, cap);
+      for (const t of picked) seenInBottom.add(t.id);
+      return picked;
+    };
+
+    if (relatedRes.status === 'fulfilled' && relatedRes.value.length > 0) {
+      const tracks = takeUnique(relatedRes.value, 10);
+      if (tracks.length > 0) {
+        shelves.push({
+          id: 'because-played',
+          title: `Because you played ${seedTrack.title}`,
+          subtitle: seedTrack.artist,
+          tracks,
+        });
+      }
+    }
+
+    if (favArtist && artistRes.status === 'fulfilled' && artistRes.value.length > 0) {
+      const tracks = takeUnique(artistRes.value, 10);
+      if (tracks.length > 0) {
+        shelves.push({
+          id: 'more-from-artist',
+          title: `More from ${favArtist}`,
+          subtitle: 'Based on your listens',
+          tracks,
+        });
+      }
+    }
+
+    const dailyPool =
+      mixRes.status === 'fulfilled' && mixRes.value.length > 0
+        ? mixRes.value
+        : options.fallbackTracks || [];
+    const dailyTracks = takeUnique(dailyPool, 10);
+    if (dailyTracks.length > 0) {
+      shelves.push({
+        id: 'daily-mix',
+        title: 'Daily Mix picks',
+        subtitle: 'Fresh blend to keep exploring',
+        tracks: dailyTracks,
+      });
+    }
+  } else {
+    // Fresh install: neutral discovery mixes with zero fake history
+    const [globalRes, chillRes] = await Promise.allSettled([
+      runSearch('Viral Hits Discovery', 12),
+      runSearch('Late Night Chill Vibes', 12),
+    ]);
+    const seenInBottom = new Set<string>(excludeIds);
+    const takeUnique = (items: Track[], cap = 10) => {
+      const cleaned = filterAndRankTracks(dedupeTracks(items)).filter((t) => !seenInBottom.has(t.id));
+      const picked = cleaned.slice(0, cap);
+      for (const t of picked) seenInBottom.add(t.id);
+      return picked;
+    };
+
+    if (globalRes.status === 'fulfilled') {
+      const tracks = takeUnique(globalRes.value, 10);
+      if (tracks.length > 0) {
+        shelves.push({
+          id: 'discover-mix',
+          title: 'Trending Discovery Mix',
+          subtitle: 'Popular songs to start exploring',
+          tracks,
+        });
+      }
+    }
+    if (chillRes.status === 'fulfilled') {
+      const tracks = takeUnique(chillRes.value, 10);
+      if (tracks.length > 0) {
+        shelves.push({
+          id: 'chill-mix',
+          title: 'Chill Vibes Mix',
+          subtitle: 'Smooth tracks for any time',
+          tracks,
+        });
+      }
+    }
+  }
+
+  if (shelves.length > 0) {
+    const compact: CachedBottomRecs = {
+      key: sourceMode,
+      shelves: shelves.map((s) => ({
+        ...s,
+        tracks: s.tracks.map((t) => ({ ...t, streamUrl: '' })),
+      })),
+      fetchedAt: Date.now(),
+    };
+    safeStorageSet(BOTTOM_RECS_CACHE_KEY, compact);
+  }
+
+  return shelves;
 }

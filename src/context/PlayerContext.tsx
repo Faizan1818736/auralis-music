@@ -28,7 +28,11 @@ import {
   NativeAudio,
   type NativeQueueTrackInput,
 } from '../services/nativePlugins';
-import { addListenSeconds, recordValidPlay } from '../services/statsStore';
+import {
+  addListenSeconds,
+  recordEarlySkip as recordStatEarlySkip,
+  recordValidPlay,
+} from '../services/statsStore';
 import { isStreamUrlExpired, resetYouTubeSessionState } from '../services/youtubeApi';
 import {
   clearEarlySkip,
@@ -488,7 +492,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (delta > 0 && delta < 3) {
         tracker.accumulatedSec += delta;
         const dur = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : active.durationSec;
-        const threshold = dur > 0 && dur < 50 ? Math.max(8, dur * 0.5) : 25;
+        const threshold = dur > 0 && dur < 60 ? Math.max(8, dur * 0.5) : 30;
 
         if (!tracker.recordedPlay && tracker.accumulatedSec >= threshold) {
           tracker.recordedPlay = true;
@@ -501,7 +505,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         } else if (tracker.recordedPlay && tracker.accumulatedSec - tracker.flushedExtraSec >= 10) {
           const extra = tracker.accumulatedSec - tracker.flushedExtraSec;
           tracker.flushedExtraSec = tracker.accumulatedSec;
-          addListenSeconds(active.id, extra);
+          addListenSeconds(active.id, extra, dur || active.durationSec);
           notifyStatsChanged();
         }
       }
@@ -1048,6 +1052,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   );
 
   const playNextTrack = useCallback(() => {
+    const active = stateRef.current.currentTrack;
+    const tracker = listenTrackerRef.current;
+    if (
+      active &&
+      tracker.trackId === active.id &&
+      !tracker.recordedPlay &&
+      tracker.accumulatedSec >= 1
+    ) {
+      recordEarlySkip(active);
+      recordStatEarlySkip(active);
+      notifyStatsChanged();
+    }
+
     const q = queueRef.current;
     const idx = currentIndexRef.current;
     const rep = repeatModeRef.current;
@@ -1094,7 +1111,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       }
       setIsPlaying(false);
     }
-  }, [getActiveTime, playIndex]);
+  }, [getActiveTime, notifyStatsChanged, playIndex]);
 
   const handleTrackEnded = useCallback(() => {
     // End of Current Track Sleep Timer pauses cleanly right when the active song finishes
