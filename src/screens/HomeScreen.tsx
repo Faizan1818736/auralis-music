@@ -1,17 +1,27 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Heart, MoreVertical, Pin, Play, Radio, RefreshCw, Sparkles } from 'lucide-react';
-import type { HomeSection, Track } from '../types/music';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  getCachedEnglishPicks,
-  getCachedHomeFeed,
-  loadEnglishPicksShelf,
-  loadHomeFeed,
-} from '../services/musicProvider';
+  Flame,
+  Heart,
+  Pin,
+  Play,
+  Radio,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react';
+import type { Track } from '../types/music';
 import {
-  fetchMoodChipTracks,
-  getCachedMoodChipTracks,
-  type MoodChipConfig,
-} from '../data/moodChips';
+  detectTrackLanguage,
+  fetchCapsuleShelves,
+  fetchHomeDiscovery,
+  getCachedCapsuleShelves,
+  getCachedHomeDiscovery,
+  HOME_CAPSULES,
+  isStrictlyEnglishTrack,
+  type BrowseCard,
+  type BrowseShelf,
+  type HomeCapsuleId,
+  type HomeDiscoveryBundle,
+} from '../services/ytMusicBrowse';
 import {
   filterAndRankTracks,
   getNotInterestedRevision,
@@ -19,16 +29,11 @@ import {
   subscribeNotInterested,
 } from '../services/notInterestedStore';
 import {
-  buildBottomRecommendationShelves,
-  buildMadeForYouMix,
   buildSmartSpeedDialTracks,
-  getCachedBottomRecShelves,
-  getCachedMadeForYou,
+  getFavoriteArtists,
   getFavoriteSong,
   getTopTracks,
   hasPersonalHistory,
-  type BottomRecShelf,
-  type MadeForYouMix,
 } from '../services/statsStore';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
@@ -41,93 +46,181 @@ import { AuralisLogo } from '../components/AuralisLogo';
 import { UserAvatar } from '../components/UserAvatar';
 import { WrappedModal } from '../components/WrappedModal';
 import { AiDjModal } from '../components/AiDjModal';
+import { HomeCollectionView } from '../components/HomeCollectionView';
 
-const ENGLISH_CAPSULES: readonly (MoodChipConfig | { id: 'all'; label: 'All'; query: '' })[] = [
-  { id: 'all', label: 'All', query: '' },
-  { id: 'en-pop', label: 'Pop', query: 'English pop hits songs' },
-  { id: 'en-indie', label: 'Indie', query: 'English indie chill songs' },
-  { id: 'en-chill', label: 'Chill', query: 'English chill acoustic songs' },
-  { id: 'en-hip-hop', label: 'Hip-Hop', query: 'English hip hop rap hits' },
-  { id: 'en-workout', label: 'Workout', query: 'English workout gym hype songs' },
+const MIX_GRADIENTS = [
+  'linear-gradient(135deg, #2563eb 0%, #4f46e5 55%, #0f172a 100%)',
+  'linear-gradient(135deg, #db2777 0%, #9333ea 55%, #111827 100%)',
+  'linear-gradient(135deg, #059669 0%, #0d9488 55%, #0f172a 100%)',
+  'linear-gradient(135deg, #ea580c 0%, #d97706 55%, #111827 100%)',
 ];
 
-interface CarouselCardProps {
-  track: Track;
-  active: boolean;
-  isPlaying: boolean;
-  isVinylStyle: boolean;
-  onPlay: (track: Track) => void;
-  onOptions: (track: Track) => void;
-}
-
-const CarouselCard = memo(function CarouselCard({
-  track,
-  active,
-  isPlaying,
+const SquareBrowseCard = memo(function SquareBrowseCard({
+  card,
+  onOpen,
   isVinylStyle,
-  onPlay,
-  onOptions,
-}: CarouselCardProps) {
+}: {
+  card: BrowseCard;
+  onOpen: (c: BrowseCard) => void;
+  isVinylStyle?: boolean;
+}) {
   return (
-    <article
-      className="w-[128px] shrink-0 snap-start group cursor-pointer"
-      onClick={() => onPlay(track)}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onOptions(track);
-      }}
+    <button
+      type="button"
+      onClick={() => onOpen(card)}
+      className="w-[144px] shrink-0 snap-start text-left active:scale-[0.97] transition-transform"
     >
-      <div className={`relative mb-2 w-[128px] h-[128px] ${isVinylStyle ? 'vinyl-sleeve-card mr-1.5' : ''}`}>
-        <TrackArtwork
-          src={track.localArtwork || track.artworkUrl}
-          fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
-          trackId={track.id}
-          source={track.source}
-          alt={track.title}
-          className="w-[128px] h-[128px] aspect-square rounded-xl shadow-lg border border-white/10"
-          imgClassName="group-hover:scale-[1.04] transition-transform duration-300"
-          isActive={active}
-          isPlaying={isPlaying}
-        />
-
-        <button
-          type="button"
-          aria-label={`Options for ${track.title}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onOptions(track);
-          }}
-          className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/65 flex items-center justify-center text-white/90 hover:text-white active:scale-90 transition-transform"
-        >
-          <MoreVertical className="w-3.5 h-3.5" />
-        </button>
-
-        <button
-          type="button"
-          aria-label={`Play ${track.title}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onPlay(track);
-          }}
-          className={`absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full flex items-center justify-center bg-accent shadow-lg transition-opacity transition-transform duration-200 ${
-            active
-              ? 'opacity-100 scale-100'
-              : 'opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0'
-          }`}
-        >
-          <Play className="w-3.5 h-3.5 translate-x-[1px]" fill="currentColor" />
-        </button>
-      </div>
-
-      <p
-        className={`truncate text-[13px] font-medium leading-snug ${
-          active ? 'text-[var(--accent-primary)]' : 'text-white/95'
+      <div
+        className={`relative w-[144px] h-[144px] aspect-square rounded-xl overflow-hidden bg-white/[0.06] border border-white/[0.08] mb-2 ${
+          isVinylStyle ? 'vinyl-sleeve-card mr-1.5' : ''
         }`}
       >
-        {track.title}
+        <img
+          src={card.artworkUrl}
+          alt={card.title}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover"
+        />
+        {card.badge && (
+          <span
+            className="absolute top-2 left-2 rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white bg-black/70"
+          >
+            {card.badge}
+          </span>
+        )}
+      </div>
+      <p className="text-[13px] font-bold text-white leading-snug truncate">{card.title}</p>
+      <p className="text-[11.5px] text-white/60 leading-snug line-clamp-2 min-h-[30px] mt-0.5">
+        {card.subtitle || 'Curated playlist'}
       </p>
-      <p className="truncate text-[11px] text-white/65 mt-0.5 min-h-[15px]">{track.artist}</p>
-    </article>
+    </button>
+  );
+});
+
+const MixBrowseCard = memo(function MixBrowseCard({
+  card,
+  gradient,
+  onOpen,
+}: {
+  card: BrowseCard;
+  gradient: string;
+  onOpen: (c: BrowseCard) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(card)}
+      className="w-[144px] shrink-0 snap-start text-left active:scale-[0.97] transition-transform"
+    >
+      <div
+        className="relative w-[144px] h-[144px] aspect-square rounded-xl overflow-hidden border border-white/10 mb-2"
+        style={{ background: gradient }}
+      >
+        {card.artworkUrl && (
+          <img
+            src={card.artworkUrl}
+            alt={card.title}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover opacity-80"
+          />
+        )}
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'linear-gradient(to top, rgba(0,0,0,0.82) 0%, rgba(0,0,0,0.18) 55%, rgba(0,0,0,0.35) 100%)',
+          }}
+        />
+        <span className="absolute top-2 left-2 rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white bg-black/65">
+          {card.badge || 'Mix'}
+        </span>
+        <p className="absolute inset-x-2.5 bottom-2.5 font-display text-[15px] font-extrabold text-white leading-tight drop-shadow">
+          {card.title}
+        </p>
+      </div>
+      <p className="text-[11.5px] text-white/65 leading-snug line-clamp-2 min-h-[30px]">
+        {card.subtitle}
+      </p>
+    </button>
+  );
+});
+
+const StationBrowseCard = memo(function StationBrowseCard({
+  card,
+  onOpen,
+}: {
+  card: BrowseCard;
+  onOpen: (c: BrowseCard) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(card)}
+      className="w-[144px] shrink-0 snap-start text-left active:scale-[0.97] transition-transform"
+    >
+      <div className="relative w-[144px] h-[144px] mb-2">
+        {/* Layered backing plates for Spotify Radio / Station look */}
+        <div className="absolute inset-x-3 top-0 bottom-3 rounded-xl bg-white/[0.08]" />
+        <div className="absolute inset-x-1.5 top-1.5 bottom-1.5 rounded-xl bg-white/[0.12]" />
+        <div className="relative w-full h-full top-3 aspect-square rounded-xl overflow-hidden bg-white/[0.06] border border-white/10">
+          <img
+            src={card.artworkUrl}
+            alt={card.title}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover"
+          />
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(to top, rgba(0,0,0,0.80) 0%, transparent 60%)',
+            }}
+          />
+          <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-bold text-white">
+            <Radio className="w-2.5 h-2.5 text-[var(--accent-primary)]" />
+            Radio
+          </span>
+        </div>
+      </div>
+      <p className="text-[13px] font-bold text-white truncate mt-3">{card.title}</p>
+      <p className="text-[11.5px] text-white/60 truncate mt-0.5">{card.subtitle}</p>
+    </button>
+  );
+});
+
+const CircularArtistCard = memo(function CircularArtistCard({
+  card,
+  onOpen,
+}: {
+  card: BrowseCard;
+  onOpen: (c: BrowseCard) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(card)}
+      className="w-[104px] shrink-0 snap-start flex flex-col items-center text-center active:scale-[0.96] transition-transform"
+    >
+      <div className="w-[96px] h-[96px] aspect-square rounded-full overflow-hidden bg-white/[0.07] border border-white/10 mb-2">
+        <img
+          src={card.artworkUrl}
+          alt={card.title}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover"
+        />
+      </div>
+      <p className="w-full text-[12px] font-semibold text-white truncate leading-tight">
+        {card.title}
+      </p>
+    </button>
   );
 });
 
@@ -186,7 +279,7 @@ const SpeedDialTile = memo(function SpeedDialTile({
       />
       {pinned && (
         <span
-          className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/55 flex items-center justify-center"
+          className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/60 flex items-center justify-center"
           aria-label="Pinned"
         >
           <Pin className="w-3 h-3 text-white rotate-45" fill="currentColor" />
@@ -198,6 +291,9 @@ const SpeedDialTile = memo(function SpeedDialTile({
     </button>
   );
 });
+
+const PTR_THRESHOLD_PX = 72;
+const PTR_MAX_PULL_PX = 128;
 
 interface HomeScreenProps {
   onGoToSearch: () => void;
@@ -220,31 +316,30 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const { appStyle } = useTheme();
 
   const sourceMode = settings.sourceMode || 'both';
-  const [sections, setSections] = useState<HomeSection[]>(() => getCachedHomeFeed(settings));
-  const [englishPicks, setEnglishPicks] = useState<HomeSection | null>(() =>
-    getCachedEnglishPicks(settings),
+  const [discovery, setDiscovery] = useState<HomeDiscoveryBundle | null>(() =>
+    getCachedHomeDiscovery(),
   );
-  const [bottomShelves, setBottomShelves] = useState<BottomRecShelf[]>(() =>
-    getCachedBottomRecShelves(sourceMode),
-  );
-  const [loading, setLoading] = useState<boolean>(() => getCachedHomeFeed(settings).length === 0);
+  const [loading, setLoading] = useState<boolean>(() => !getCachedHomeDiscovery());
   const [refreshing, setRefreshing] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
-  const [madeForYou, setMadeForYou] = useState<MadeForYouMix | null>(() => getCachedMadeForYou());
+
+  const [selectedCapsule, setSelectedCapsule] = useState<HomeCapsuleId>('all');
+  const [capsuleShelves, setCapsuleShelves] = useState<BrowseShelf[]>([]);
+  const [capsuleLoading, setCapsuleLoading] = useState(false);
+  const [capsuleError, setCapsuleError] = useState<string | null>(null);
+  const capsuleSeqRef = useRef(0);
+
+  const [openCard, setOpenCard] = useState<BrowseCard | null>(null);
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [aiDjOpen, setAiDjOpen] = useState(false);
   const [dialPage, setDialPage] = useState(0);
   const [niRev, setNiRev] = useState<number>(() => getNotInterestedRevision());
-  const [selectedChipId, setSelectedChipId] = useState<string>('all');
-  const [chipTracks, setChipTracks] = useState<Track[]>([]);
-  const [chipLoading, setChipLoading] = useState(false);
-  const [chipError, setChipError] = useState<string | null>(null);
-  const chipRequestSeqRef = useRef(0);
 
-  // Pull-down-to-refresh direct DOM refs (zero React re-renders per pixel for 60 FPS)
+  // Pull-to-refresh refs (zero React re-renders during drag)
   const containerRef = useRef<HTMLDivElement | null>(null);
   const ptrBadgeRef = useRef<HTMLDivElement | null>(null);
-  const ptrIconRef = useRef<SVGSVGElement | null>(null);
+  const ptrIconRef = useRef<HTMLDivElement | null>(null);
+  const ptrSafetyTimerRef = useRef<number | null>(null);
   const ptrStateRef = useRef({
     armed: false,
     dragging: false,
@@ -254,93 +349,94 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     crossedThreshold: false,
     refreshing: false,
   });
-  const ptrSafetyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (ptrSafetyTimerRef.current !== null) {
-        window.clearTimeout(ptrSafetyTimerRef.current);
-      }
-    };
-  }, []);
 
   useEffect(() => subscribeNotInterested(setNiRev), []);
 
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
 
-  const selectedChip = useMemo(
-    () =>
-      selectedChipId !== 'all'
-        ? (ENGLISH_CAPSULES.find((c) => c.id === selectedChipId) as MoodChipConfig | undefined) ||
-          null
-        : null,
-    [selectedChipId],
-  );
-  const visibleChipTracks = useMemo(
-    () => filterAndRankTracks(chipTracks),
-    [chipTracks, niRev],
-  );
-
-  const loadChipFeed = (chip: MoodChipConfig, forceRefresh = false): Promise<void> => {
-    const reqId = ++chipRequestSeqRef.current;
-    if (!forceRefresh) {
-      const cached = getCachedMoodChipTracks(chip.id, sourceMode);
-      if (cached) {
-        setChipTracks(cached);
-        setChipLoading(false);
-        setChipError(null);
-        return Promise.resolve();
-      }
-      setChipTracks([]);
+  const loadDiscovery = useCallback(async (isRefresh = false) => {
+    const cached = getCachedHomeDiscovery();
+    if (isRefresh) {
+      triggerHaptic('light');
+      setRefreshing(true);
+    } else if (!cached) {
+      setLoading(true);
     }
-    setChipLoading(true);
-    setChipError(null);
-    return fetchMoodChipTracks(chip, settings, { forceRefresh })
-      .then((tracks) => {
-        if (chipRequestSeqRef.current !== reqId) return;
-        if (tracks.length === 0) {
-          setChipError('No songs found for this mood. Try again.');
-        } else {
-          setChipTracks(tracks);
-        }
-      })
-      .catch((err) => {
-        if (chipRequestSeqRef.current !== reqId) return;
-        setChipError(err instanceof Error ? err.message : 'Failed to load picks.');
-      })
-      .finally(() => {
-        if (chipRequestSeqRef.current === reqId) {
-          setChipLoading(false);
-        }
-      });
-  };
+    try {
+      const bundle = await fetchHomeDiscovery({ forceRefresh: isRefresh });
+      const hasAny =
+        bundle.charts.length +
+          bundle.englishCharts.length +
+          bundle.explorePlaylists.length +
+          bundle.newReleases.length >
+        0;
+      if (hasAny) {
+        setDiscovery(bundle);
+        setFeedError(null);
+      } else if (!cached) {
+        setFeedError('Could not reach YouTube Music right now.');
+      }
+    } catch (err) {
+      if (!cached) {
+        setFeedError(err instanceof Error ? err.message : 'Failed to load discovery.');
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
-  const handleSelectChip = (chip: (typeof ENGLISH_CAPSULES)[number]) => {
+  useEffect(() => {
+    void loadDiscovery(false);
+  }, [loadDiscovery]);
+
+  const loadCapsule = useCallback(
+    async (capsuleId: Exclude<HomeCapsuleId, 'all'>, forceRefresh = false) => {
+      const seq = ++capsuleSeqRef.current;
+      if (!forceRefresh) {
+        const cached = getCachedCapsuleShelves(capsuleId);
+        if (cached && cached.length > 0) {
+          setCapsuleShelves(cached);
+          setCapsuleLoading(false);
+          setCapsuleError(null);
+          return;
+        }
+      }
+      setCapsuleShelves([]);
+      setCapsuleLoading(true);
+      setCapsuleError(null);
+      try {
+        const shelves = await fetchCapsuleShelves(capsuleId, { forceRefresh });
+        if (capsuleSeqRef.current !== seq) return;
+        if (shelves.length === 0) {
+          setCapsuleError('No playlists found for this category. Try again.');
+        } else {
+          setCapsuleShelves(shelves);
+        }
+      } catch (err) {
+        if (capsuleSeqRef.current !== seq) return;
+        setCapsuleError(err instanceof Error ? err.message : 'Failed to load category.');
+      } finally {
+        if (capsuleSeqRef.current === seq) {
+          setCapsuleLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleSelectCapsule = (id: HomeCapsuleId) => {
     triggerHaptic('light');
-    if (chip.id === 'all' || selectedChipId === chip.id) {
-      // Returning to All Home never refetches it
-      chipRequestSeqRef.current += 1;
-      setSelectedChipId('all');
-      setChipLoading(false);
-      setChipError(null);
+    if (id === 'all' || selectedCapsule === id) {
+      capsuleSeqRef.current += 1;
+      setSelectedCapsule('all');
+      setCapsuleLoading(false);
+      setCapsuleError(null);
       return;
     }
-    setSelectedChipId(chip.id);
-    loadChipFeed(chip as MoodChipConfig);
-  };
-
-  // Re-load active chip automatically if sourceMode changes while a chip is active
-  useEffect(() => {
-    if (!selectedChip) return;
-    loadChipFeed(selectedChip);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceMode]);
-
-  const handlePlayChipRadio = () => {
-    if (visibleChipTracks.length === 0) return;
-    triggerHaptic('medium');
-    playTrack(visibleChipTracks[0], visibleChipTracks);
+    setSelectedCapsule(id);
+    void loadCapsule(id, false);
   };
 
   const hasPersonalData = useMemo(
@@ -348,124 +444,17 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     [pinnedTracks, likedSongs, recentlyPlayed, statsRevision],
   );
 
+  const topTracks = useMemo(
+    () => filterAndRankTracks(getTopTracks(24).map((s) => s.track)),
+    [statsRevision, niRev],
+  );
+
   const favoriteStat = useMemo(() => {
     const top = getFavoriteSong();
     return top && !isTrackDismissed(top.track) ? top : null;
   }, [statsRevision, niRev]);
-  const topTracks = useMemo(
-    () => filterAndRankTracks(getTopTracks(20).map((s) => s.track)),
-    [statsRevision, niRev],
-  );
 
-  const fetchFeed = async (isRefresh = false) => {
-    const cachedNow = getCachedHomeFeed(settings);
-    if (isRefresh) {
-      triggerHaptic('light');
-      setRefreshing(true);
-    } else if (cachedNow.length === 0) {
-      setLoading(true);
-    }
-    try {
-      const result = await loadHomeFeed(settings, { forceRefresh: isRefresh });
-      if (result.sections.length > 0) {
-        setSections(
-          result.sections.map((sec) => ({ ...sec, tracks: dedupeTracks(sec.tracks) })),
-        );
-        setFeedError(null);
-      } else {
-        setSections((prev) => (prev.length > 0 && (isRefresh || cachedNow.length > 0) ? prev : []));
-        setFeedError(result.error || 'Could not load songs right now');
-      }
-    } catch (err) {
-      if (cachedNow.length === 0) {
-        setFeedError(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchFeed();
-  }, [sourceMode, settings.preferredQuality, settings.saavnApiOverride, settings.pipedInstances]);
-
-  useEffect(() => {
-    const seedTracks = hasPersonalData ? [...topTracks, ...likedSongs, ...recentlyPlayed] : [];
-    loadEnglishPicksShelf(settings, seedTracks, { forceRefresh: refreshing })
-      .then((sec) => {
-        if (sec && sec.tracks.length > 0) setEnglishPicks(sec);
-      })
-      .catch(() => {});
-  }, [sourceMode, hasPersonalData, statsRevision, refreshing]);
-
-  useEffect(() => {
-    if (sections.length === 0) return;
-    const fallbackPool = sections.flatMap((s) => s.tracks);
-    buildMadeForYouMix(settings, { fallbackTracks: fallbackPool })
-      .then((mix) => {
-        if (mix.tracks.length > 0) setMadeForYou(mix);
-      })
-      .catch(() => {});
-  }, [sections.length, sourceMode, settings.preferredQuality, settings.saavnApiOverride, settings.pipedInstances]);
-
-  const visibleSections = useMemo(
-    () =>
-      sections
-        .map((sec) => ({ ...sec, tracks: filterAndRankTracks(sec.tracks) }))
-        .filter((sec) => sec.tracks.length > 0),
-    [sections, niRev],
-  );
-
-  const visibleEnglishPicks = useMemo(() => {
-    if (!englishPicks) return null;
-    const tracks = filterAndRankTracks(englishPicks.tracks);
-    return tracks.length > 0 ? { ...englishPicks, tracks } : null;
-  }, [englishPicks, niRev]);
-
-  const visibleMadeForYouTracks = useMemo(
-    () => filterAndRankTracks(madeForYou?.tracks || []),
-    [madeForYou, niRev],
-  );
-
-  const allFeedTracks = useMemo(
-    () => visibleSections.flatMap((s) => s.tracks),
-    [visibleSections],
-  );
-
-  // Deduplicate bottom "Recommended for you" shelves against tracks already shown above
-  const shownAboveIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const s of visibleSections) for (const t of s.tracks) ids.add(t.id);
-    if (visibleEnglishPicks) for (const t of visibleEnglishPicks.tracks) ids.add(t.id);
-    return ids;
-  }, [visibleSections, visibleEnglishPicks]);
-
-  useEffect(() => {
-    if (sections.length === 0) return;
-    buildBottomRecommendationShelves(settings, {
-      excludeIds: shownAboveIds,
-      fallbackTracks: allFeedTracks,
-      forceRefresh: refreshing,
-    })
-      .then((list) => {
-        if (list.length > 0) setBottomShelves(list);
-      })
-      .catch(() => {});
-  }, [sections.length, sourceMode, hasPersonalData, statsRevision, refreshing]);
-
-  const visibleBottomShelves = useMemo(
-    () =>
-      bottomShelves
-        .map((s) => ({
-          ...s,
-          tracks: filterAndRankTracks(s.tracks).filter((t) => !shownAboveIds.has(t.id)),
-        }))
-        .filter((s) => s.tracks.length > 0),
-    [bottomShelves, shownAboveIds, niRev],
-  );
-
-  // Cold-start Explore mode: only build/show personal Speed Dial when real user history/pins/likes exist
+  // Personal 3×3 Swipeable Speed Dial (hidden on fresh cold-start install)
   const speedDialTracks = useMemo(() => {
     if (!hasPersonalData) return [];
     const allowed = (t: Track) =>
@@ -484,7 +473,6 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     );
   }, [hasPersonalData, pinnedTracks, likedSongs, recentlyPlayed, statsRevision, sourceMode, niRev]);
 
-  // Split into up to 3 pages of 9 tiles (3×3)
   const speedDialPages = useMemo(() => {
     const pages: Track[][] = [];
     for (let i = 0; i < speedDialTracks.length && pages.length < 3; i += 9) {
@@ -493,9 +481,167 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     return pages;
   }, [speedDialTracks]);
 
-  const favoriteMinutes = favoriteStat
-    ? Math.max(1, Math.round(favoriteStat.totalListenSec / 60))
-    : 0;
+  // Build "Made For You & Your Top Mixes" cards (Daily Mix 01, Daily Mix 02, Indie/Hip-Hop, On Repeat)
+  const mixCards = useMemo<BrowseCard[]>(() => {
+    const cards: BrowseCard[] = [];
+    const indiaPool = filterAndRankTracks(discovery?.indiaTopSongs || []);
+    const usPool = filterAndRankTracks(discovery?.usTopSongs || []);
+    const personalPool = dedupeTracks([...topTracks, ...likedSongs, ...recentlyPlayed]).filter(
+      (t) => !isTrackDismissed(t),
+    );
+    const joinArtists = (list: Track[], fallback: string) => {
+      const names = Array.from(
+        new Set(
+          list
+            .map((t) => (t.artist.split(',')[0] || '').trim())
+            .filter((n) => n && n !== 'YouTube Music' && n !== 'Local Device Audio'),
+        ),
+      ).slice(0, 3);
+      return names.length > 0 ? names.join(', ') : fallback;
+    };
+
+    const daily1 = personalPool.length >= 4 ? personalPool.slice(0, 15) : indiaPool.slice(0, 15);
+    if (daily1.length > 0) {
+      cards.push({
+        id: 'mix-daily-01',
+        browseId: 'mix_daily_01',
+        kind: 'mix',
+        title: 'Daily Mix 01',
+        badge: 'Mix 01',
+        subtitle: joinArtists(daily1, 'Your top hits & favorites'),
+        artworkUrl: daily1[0].artworkUrl,
+        inlineTracks: daily1,
+      });
+    }
+
+    const daily2 = usPool.length >= 4 ? usPool.slice(0, 15) : indiaPool.slice(5, 20);
+    if (daily2.length > 0) {
+      cards.push({
+        id: 'mix-daily-02',
+        browseId: 'mix_daily_02',
+        kind: 'mix',
+        title: 'Daily Mix 02',
+        badge: 'Mix 02',
+        subtitle: joinArtists(daily2, 'Global & English blend'),
+        artworkUrl: daily2[0].artworkUrl,
+        inlineTracks: daily2,
+        language: usPool.length >= 4 ? 'english' : 'other',
+      });
+    }
+
+    const indiePool = dedupeTracks([
+      ...discovery?.explorePlaylists.slice(0, 1).flatMap(() => []) || [],
+      ...personalPool.filter((t) => /indie|hip|rap|chill|pop/i.test(`${t.title} ${t.artist} ${t.album}`)),
+      ...usPool.slice(3, 18),
+    ]);
+    if (indiePool.length > 0) {
+      cards.push({
+        id: 'mix-indie-hiphop',
+        browseId: 'mix_indie_hiphop',
+        kind: 'mix',
+        title: 'Indie & Hip-Hop Mix',
+        badge: 'Vibe',
+        subtitle: joinArtists(indiePool, 'Fresh sounds & beats'),
+        artworkUrl: indiePool[0].artworkUrl,
+        inlineTracks: indiePool,
+      });
+    }
+
+    const repeatPool = topTracks.length >= 3 ? topTracks.slice(0, 20) : likedSongs.slice(0, 20);
+    if (repeatPool.length > 0) {
+      cards.push({
+        id: 'mix-on-repeat',
+        browseId: 'mix_on_repeat',
+        kind: 'mix',
+        title: 'On Repeat',
+        badge: 'Yours',
+        subtitle: joinArtists(repeatPool, 'Songs you cannot skip'),
+        artworkUrl: repeatPool[0].artworkUrl,
+        inlineTracks: repeatPool,
+      });
+    }
+
+    return cards;
+  }, [discovery, topTracks, likedSongs, recentlyPlayed]);
+
+  // "Your Favourite Artists" (top listened artists if history exists, else YT Music India Top Artists)
+  const favouriteArtistCards = useMemo<BrowseCard[]>(() => {
+    const ytmArtists = discovery?.indiaArtists || [];
+    if (hasPersonalData) {
+      const topArts = getFavoriteArtists(10);
+      const userCards: BrowseCard[] = [];
+      for (const stat of topArts) {
+        if (!stat.artist || !stat.artworkUrl) continue;
+        const match = ytmArtists.find(
+          (a) => a.title.toLowerCase() === stat.artist.toLowerCase(),
+        );
+        const relatedTracks = topTracks.filter(
+          (t) => t.artist.toLowerCase().includes(stat.artist.toLowerCase()),
+        );
+        userCards.push({
+          id: `fav-art-${stat.artist.toLowerCase()}`,
+          browseId: match?.browseId || `artist_${stat.artist.toLowerCase()}`,
+          kind: 'artist',
+          title: stat.artist,
+          subtitle: `${stat.playCount} plays`,
+          artworkUrl: match?.artworkUrl || stat.artworkUrl,
+          inlineTracks: match ? undefined : relatedTracks.length > 0 ? relatedTracks : undefined,
+        });
+      }
+      if (userCards.length >= 4) {
+        const seen = new Set(userCards.map((c) => c.title.toLowerCase()));
+        return [
+          ...userCards,
+          ...ytmArtists.filter((a) => !seen.has(a.title.toLowerCase())),
+        ].slice(0, 14);
+      }
+    }
+    return ytmArtists.slice(0, 14);
+  }, [discovery?.indiaArtists, hasPersonalData, topTracks, statsRevision]);
+
+  // "Recommended Stations" (Artist Radio cards using real YT Music artists / top songs)
+  const stationCards = useMemo<BrowseCard[]>(() => {
+    const pool = [
+      ...(discovery?.indiaArtists || []).slice(0, 6),
+      ...(discovery?.globalArtists || []).slice(0, 4),
+    ];
+    const seen = new Set<string>();
+    return pool
+      .filter((a) => {
+        if (seen.has(a.browseId)) return false;
+        seen.add(a.browseId);
+        return true;
+      })
+      .map((artist) => ({
+        id: `station-${artist.browseId}`,
+        browseId: artist.browseId,
+        kind: 'station' as const,
+        title: `${artist.title} Radio`,
+        subtitle: `With ${artist.title} & similar artists`,
+        artworkUrl: artist.artworkUrl,
+        language: artist.language,
+      }));
+  }, [discovery?.indiaArtists, discovery?.globalArtists]);
+
+  // Strictly English Picks & Global Hits (never seeded with Hindi/Haryanvi/Punjabi)
+  const englishPicksSection = useMemo(() => {
+    const strictEnglishUserTracks = [...topTracks, ...likedSongs].filter(
+      (t) => detectTrackLanguage(`${t.title} ${t.artist} ${t.album}`) === 'english' && isStrictlyEnglishTrack(t),
+    );
+    const englishSeedName =
+      strictEnglishUserTracks.length > 0
+        ? (strictEnglishUserTracks[0].artist.split(',')[0] || '').trim()
+        : '';
+    const cards = (discovery?.englishCharts || []).slice(0, 12);
+    const songs = (discovery?.usTopSongs || []).filter(isStrictlyEnglishTrack).slice(0, 12);
+    return {
+      cards,
+      songs,
+      subtitle: englishSeedName
+        ? `US Charts • Inspired by ${englishSeedName}`
+        : 'Strictly English charts & global hits',
+    };
+  }, [discovery?.englishCharts, discovery?.usTopSongs, topTracks, likedSongs]);
 
   const cancelLongPress = () => {
     if (longPressTimerRef.current !== null) {
@@ -519,9 +665,10 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       longPressTriggeredRef.current = false;
       return;
     }
-    playTrack(track);
+    void playTrack(track);
   };
 
+  // Pull-to-refresh handlers (zero-state GPU transform)
   const collapsePtrBadge = () => {
     const st = ptrStateRef.current;
     st.armed = false;
@@ -551,11 +698,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       badge.style.transform = 'translate3d(-50%, 64px, 0) scale(1)';
       badge.style.opacity = '1';
     }
-
-    // Safety cap: spinner can never get stuck longer than 10s
-    if (ptrSafetyTimerRef.current !== null) {
-      window.clearTimeout(ptrSafetyTimerRef.current);
-    }
+    if (ptrSafetyTimerRef.current !== null) window.clearTimeout(ptrSafetyTimerRef.current);
     ptrSafetyTimerRef.current = window.setTimeout(() => {
       collapsePtrBadge();
       setRefreshing(false);
@@ -563,10 +706,8 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
 
     triggerGlobalArtworkRetry();
     try {
-      const tasks: Promise<unknown>[] = [fetchFeed(true)];
-      if (selectedChip) {
-        tasks.push(loadChipFeed(selectedChip, true));
-      }
+      const tasks: Promise<unknown>[] = [loadDiscovery(true)];
+      if (selectedCapsule !== 'all') tasks.push(loadCapsule(selectedCapsule, true));
       await Promise.allSettled(tasks);
     } finally {
       collapsePtrBadge();
@@ -575,104 +716,65 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
 
   const handlePtrTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     const st = ptrStateRef.current;
-    if (st.refreshing || isNowPlayingOpen) {
+    if (st.refreshing || isNowPlayingOpen || openCard) {
       st.armed = false;
       return;
     }
-    const scrollEl = containerRef.current;
-    const atTop =
-      (window.scrollY || document.documentElement.scrollTop || 0) <= 0 &&
-      (!scrollEl || scrollEl.scrollTop <= 0);
+    const atTop = (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
     if (!atTop || e.touches.length !== 1) {
       st.armed = false;
       return;
     }
-    const t = e.touches[0];
     st.armed = true;
     st.dragging = false;
-    st.startX = t.clientX;
-    st.startY = t.clientY;
+    st.startX = e.touches[0].clientX;
+    st.startY = e.touches[0].clientY;
     st.pullPx = 0;
     st.crossedThreshold = false;
   };
 
   const handlePtrTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     const st = ptrStateRef.current;
-    if (!st.armed || st.refreshing || isNowPlayingOpen || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const deltaX = t.clientX - st.startX;
-    const deltaY = t.clientY - st.startY;
-
+    if (!st.armed || st.refreshing || e.touches.length !== 1) return;
+    const deltaX = e.touches[0].clientX - st.startX;
+    const deltaY = e.touches[0].clientY - st.startY;
     if (!st.dragging) {
-      // Cancel cleanly if user is scrolling horizontally (carousels, Taste Chips, Speed Dial) or scrolling up
       if (Math.abs(deltaX) > 10 && Math.abs(deltaX) >= deltaY) {
         st.armed = false;
         return;
       }
-      if (deltaY < -6) {
-        st.armed = false;
-        return;
-      }
       if (deltaY > 10 && deltaY > Math.abs(deltaX) * 1.5) {
-        const atTop = (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
-        if (!atTop) {
-          st.armed = false;
-          return;
-        }
         st.dragging = true;
       } else {
         return;
       }
     }
-
-    if (deltaY <= 0) {
-      st.pullPx = 0;
-      const badge = ptrBadgeRef.current;
-      if (badge) {
-        badge.style.transition = 'none';
-        badge.style.transform = 'translate3d(-50%, -18px, 0) scale(0.75)';
-        badge.style.opacity = '0';
-      }
-      return;
-    }
-
-    // Damped rubber-band resistance directly on DOM transform (zero React setState per pixel)
-    const pull = Math.min(88, deltaY * 0.45);
-    st.pullPx = pull;
-    const progress = Math.min(1, pull / 64);
-    const crossed = pull >= 64;
-    if (crossed && !st.crossedThreshold) {
+    const damped = Math.min(PTR_MAX_PULL_PX, Math.max(0, deltaY * 0.52));
+    st.pullPx = damped;
+    const progress = Math.min(1, damped / PTR_THRESHOLD_PX);
+    if (progress >= 1 && !st.crossedThreshold) {
       st.crossedThreshold = true;
-      try {
-        navigator.vibrate?.(10);
-      } catch {
-        // ignore unsupported vibration
-      }
-    } else if (!crossed && st.crossedThreshold) {
+      triggerHaptic('light');
+    } else if (progress < 1 && st.crossedThreshold) {
       st.crossedThreshold = false;
     }
-
     const badge = ptrBadgeRef.current;
     if (badge) {
-      const scale = crossed ? 1.12 : 0.78 + progress * 0.24;
       badge.style.transition = 'none';
-      badge.style.transform = `translate3d(-50%, ${Math.round(pull - 10)}px, 0) scale(${scale.toFixed(3)})`;
-      badge.style.opacity = String(Math.min(1, progress * 1.25));
+      badge.style.transform = `translate3d(-50%, ${-18 + damped * 0.85}px, 0) scale(${0.75 + progress * 0.25})`;
+      badge.style.opacity = String(Math.min(1, progress * 1.15));
     }
-    const icon = ptrIconRef.current;
-    if (icon) {
-      icon.style.transform = `rotate(${Math.round(progress * 300)}deg)`;
+    if (ptrIconRef.current) {
+      ptrIconRef.current.style.transform = `rotate(${progress * 260}deg)`;
     }
   };
 
   const handlePtrTouchEnd = () => {
     const st = ptrStateRef.current;
     if (!st.armed && !st.dragging) return;
-    if (st.dragging && st.pullPx >= 64 && !st.refreshing) {
+    if (st.dragging && st.pullPx >= PTR_THRESHOLD_PX && !st.refreshing) {
       void runPullRefresh();
-      return;
-    }
-    if (!st.refreshing) {
+    } else if (!st.refreshing) {
       collapsePtrBadge();
     }
   };
@@ -688,24 +790,23 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       onTouchMove={handlePtrTouchMove}
       onTouchEnd={handlePtrTouchEnd}
       onTouchCancel={handlePtrTouchEnd}
-      style={{ overscrollBehaviorY: 'contain' }}
-      className="relative pt-safe px-4 pb-dock space-y-6"
+      className="pt-safe px-4 pb-dock space-y-6 relative"
     >
-      {/* Floating YouTube Music-style Material Pull-to-Refresh Spinner Badge */}
+      {/* Floating Pull-To-Refresh Indicator */}
       <div
         ref={ptrBadgeRef}
-        aria-hidden={!refreshing}
+        aria-hidden="true"
+        className="pointer-events-none fixed left-1/2 top-0 z-40 h-10 w-10 rounded-full bg-[#1a1a1f] border border-white/15 shadow-xl flex items-center justify-center"
         style={{
-          top: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 0.5rem)',
           transform: 'translate3d(-50%, -18px, 0) scale(0.75)',
           opacity: 0,
         }}
-        className="pointer-events-none fixed left-1/2 z-[60] w-10 h-10 rounded-full bg-[#1a1a22]/95 border border-white/15 shadow-2xl flex items-center justify-center will-change-transform"
       >
-        <RefreshCw
-          ref={ptrIconRef}
-          className={`w-4 h-4 text-[var(--accent-primary)] ${refreshing ? 'animate-spin' : ''}`}
-        />
+        <div ref={ptrIconRef} className="flex items-center justify-center">
+          <RefreshCw
+            className={`w-4 h-4 text-[var(--accent-primary)] ${refreshing ? 'animate-spin' : ''}`}
+          />
+        </div>
       </div>
 
       {/* Compact Single-Line Header Row */}
@@ -729,11 +830,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
           </button>
           <button
             type="button"
-            onClick={() => {
-              triggerGlobalArtworkRetry();
-              void fetchFeed(true);
-              if (selectedChip) void loadChipFeed(selectedChip, true);
-            }}
+            onClick={() => void loadDiscovery(true)}
             aria-label="Refresh home feed"
             className="ios-glass-tile h-9 w-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center text-white/80 hover:text-white active:scale-95 transition-transform shrink-0"
           >
@@ -747,7 +844,6 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
               else openAccountModal();
             }}
             aria-label={currentUser ? 'Account & sync settings' : 'Sign in for cloud sync'}
-            title={currentUser ? currentUser.displayName || currentUser.email || 'Account' : 'Sign in'}
             className="p-0 h-9 w-9 min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center active:scale-95 transition-transform shrink-0"
           >
             <UserAvatar user={currentUser} size={36} />
@@ -755,7 +851,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         </div>
       </header>
 
-      {/* English Mood & Genre Capsules (no backdrop-filter, smooth horizontal touch scroll) */}
+      {/* Top Capsules Above Speed Dial (Exact Order, Zero backdrop-filter) */}
       <div
         className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 py-0.5 min-h-[38px]"
         style={{
@@ -767,17 +863,17 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         onTouchStart={(e) => e.stopPropagation()}
         onTouchMove={(e) => e.stopPropagation()}
         role="tablist"
-        aria-label="English mood and genre filters"
+        aria-label="Language and mood filters"
       >
-        {ENGLISH_CAPSULES.map((chip) => {
-          const active = selectedChipId === chip.id;
+        {HOME_CAPSULES.map((chip) => {
+          const active = selectedCapsule === chip.id;
           return (
             <button
               key={chip.id}
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => handleSelectChip(chip)}
+              onClick={() => handleSelectCapsule(chip.id)}
               style={{ touchAction: 'manipulation' }}
               className={`h-[34px] shrink-0 whitespace-nowrap rounded-full px-3.5 text-[12.5px] transition-colors active:scale-95 border ${
                 active
@@ -791,118 +887,131 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         })}
       </div>
 
-      {selectedChip ? (
-        <section aria-label={`Top Picks for ${selectedChip.label}`} className="space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="font-display text-[19px] font-extrabold tracking-tight text-white truncate">
-              Top Picks for {selectedChip.label}
-            </h2>
-            <button
-              type="button"
-              disabled={visibleChipTracks.length === 0}
-              onClick={handlePlayChipRadio}
-              className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-accent px-3.5 h-9 text-[12px] font-bold active:scale-95 transition-transform disabled:opacity-45 whitespace-nowrap"
-            >
-              <Radio className="w-3.5 h-3.5 shrink-0" />
-              <span>Play {selectedChip.label} Radio</span>
-            </button>
-          </div>
-
-          {chipLoading ? (
-            <div className="space-y-2.5">
-              {Array.from({ length: 8 }).map((_, i) => (
-                <div
-                  key={i}
-                  className="flex items-center gap-3 rounded-2xl bg-white/[0.05] p-2.5 animate-pulse"
-                >
-                  <div className="w-12 h-12 rounded-xl bg-white/10 shrink-0" />
-                  <div className="flex-1 space-y-2 min-w-0">
-                    <div className="h-3.5 w-3/4 rounded-full bg-white/12" />
-                    <div className="h-3 w-1/2 rounded-full bg-white/8" />
+      {/* Selected Language / Mood Capsule View */}
+      {selectedCapsule !== 'all' ? (
+        <section className="space-y-6" aria-label={`${selectedCapsule} discovery`}>
+          {capsuleLoading ? (
+            <div className="space-y-6">
+              {[0, 1].map((idx) => (
+                <div key={idx}>
+                  <div className="h-5 w-44 rounded-lg bg-white/10 animate-pulse mb-3" />
+                  <div className="flex gap-3 overflow-hidden">
+                    {[0, 1, 2].map((c) => (
+                      <div key={c} className="w-[144px] shrink-0 space-y-2">
+                        <div className="w-[144px] h-[144px] rounded-xl bg-white/[0.07] animate-pulse" />
+                        <div className="h-3.5 w-28 rounded bg-white/10 animate-pulse" />
+                        <div className="h-3 w-20 rounded bg-white/[0.06] animate-pulse" />
+                      </div>
+                    ))}
                   </div>
                 </div>
               ))}
             </div>
-          ) : chipError ? (
-            <div className="ios-surface rounded-2xl p-5 text-center space-y-3">
-              <p className="text-[13px] text-white/75">{chipError}</p>
+          ) : capsuleError ? (
+            <div className="ios-surface rounded-2xl p-6 text-center space-y-3">
+              <p className="text-[13px] text-white/75">{capsuleError}</p>
               <button
                 type="button"
-                onClick={() => loadChipFeed(selectedChip)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white/12 hover:bg-white/20 px-4 py-2 text-[12.5px] font-bold text-white active:scale-95 transition-transform"
+                onClick={() => void loadCapsule(selectedCapsule, true)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-4 py-2 text-[12.5px] font-bold text-white active:scale-95 transition-transform"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 Retry
               </button>
             </div>
-          ) : visibleChipTracks.length === 0 ? (
-            <div className="ios-surface rounded-2xl p-5 text-center text-[13px] text-white/65">
-              No songs available after filtering hidden tracks.
-            </div>
           ) : (
-            <div className="space-y-1">
-              {visibleChipTracks.map((track) => (
-                <TrackRow
-                  key={track.id}
-                  track={track}
-                  isActive={currentTrack?.id === track.id}
-                  isPlaying={isPlaying}
-                  onPlay={() => void playTrack(track, visibleChipTracks)}
-                  onMore={() => openActionSheet(track)}
-                />
-              ))}
-            </div>
+            capsuleShelves.map((shelf) => (
+              <section key={shelf.id} className="space-y-2.5">
+                <div className="min-w-0">
+                  <h2 className="font-display text-[18px] font-bold tracking-tight text-white truncate">
+                    {shelf.title}
+                  </h2>
+                  {shelf.subtitle && (
+                    <p className="text-[11.5px] text-white/60 mt-0.5 truncate">{shelf.subtitle}</p>
+                  )}
+                </div>
+
+                {shelf.layout === 'artists' && shelf.cards ? (
+                  <div
+                    className="flex gap-3.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-1"
+                    style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+                  >
+                    {shelf.cards.map((card) => (
+                      <CircularArtistCard key={card.id} card={card} onOpen={setOpenCard} />
+                    ))}
+                  </div>
+                ) : shelf.layout === 'songs' && shelf.tracks ? (
+                  <div className="space-y-1">
+                    {shelf.tracks.map((track) => (
+                      <TrackRow
+                        key={track.id}
+                        track={track}
+                        isActive={currentTrack?.id === track.id}
+                        isPlaying={isPlaying}
+                        onPlay={() => void playTrack(track, shelf.tracks!)}
+                        onMore={() => openActionSheet(track)}
+                      />
+                    ))}
+                  </div>
+                ) : shelf.cards ? (
+                  <div
+                    className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1"
+                    style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+                  >
+                    {shelf.cards.map((card) => (
+                      <SquareBrowseCard
+                        key={card.id}
+                        card={card}
+                        onOpen={setOpenCard}
+                        isVinylStyle={isVinylStyle}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+              </section>
+            ))
           )}
         </section>
       ) : (
-      <>
-      {/* Personal Speed Dial / Quick Picks: hidden on fresh install (Explore mode) until user history exists */}
-      {hasPersonalData && speedDialTracks.length > 0 && (
-        <section aria-label="Speed dial">
-          <div className="flex items-center justify-between mb-2.5">
-            <h2 className="font-display text-[17px] font-bold tracking-tight text-white">
-              {isSpotifyStyle ? 'Quick picks' : 'Speed dial'}
-            </h2>
-            {!isSpotifyStyle && speedDialPages.length > 1 && (
-              <span className="text-[11px] text-white/65 font-medium">Hold to pin</span>
-            )}
-          </div>
+        <>
+          {/* Personal 3×3 Swipeable Speed Dial (hidden on fresh cold-start install) */}
+          {hasPersonalData && speedDialTracks.length > 0 && (
+            <section aria-label="Speed dial">
+              <div className="flex items-center justify-between mb-2.5">
+                <h2 className="font-display text-[17px] font-bold tracking-tight text-white">
+                  {isSpotifyStyle ? 'Quick picks' : 'Speed dial'}
+                </h2>
+                {!isSpotifyStyle && speedDialPages.length > 1 && (
+                  <span className="text-[11px] text-white/65 font-medium">Hold to pin</span>
+                )}
+              </div>
 
-          {isSpotifyStyle ? (
-            <div className="grid grid-cols-2 gap-2">
-              {likedSongs.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => playTrack(likedSongs[0], likedSongs)}
-                  className="ios-glass-tile rounded-lg overflow-hidden flex items-center gap-2.5 pr-2 text-left h-[54px]"
-                >
-                  <div
-                    className="h-full w-[54px] shrink-0 flex items-center justify-center"
-                    style={{
-                      background:
-                        'linear-gradient(135deg, var(--accent-primary), rgba(var(--accent-tertiary-rgb), 0.9))',
-                    }}
-                  >
-                    <Heart className="w-4 h-4 text-white" fill="currentColor" />
-                  </div>
-                  <p className="truncate text-[12px] font-semibold text-white leading-tight flex-1">
-                    Liked Songs
-                  </p>
-                </button>
-              )}
-
-              {loading && speedDialTracks.length === 0
-                ? Array.from({ length: 6 }).map((_, i) => (
-                    <div
-                      key={i}
-                      className="ios-glass-tile h-[54px] rounded-lg animate-pulse bg-white/[0.05]"
-                    />
-                  ))
-                : speedDialTracks
+              {isSpotifyStyle ? (
+                <div className="grid grid-cols-2 gap-2">
+                  {likedSongs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void playTrack(likedSongs[0], likedSongs)}
+                      className="rounded-lg overflow-hidden flex items-center gap-2.5 pr-2 text-left h-[54px] bg-white/[0.08]"
+                    >
+                      <div
+                        className="h-full w-[54px] shrink-0 flex items-center justify-center"
+                        style={{
+                          background:
+                            'linear-gradient(135deg, var(--accent-primary), rgba(var(--accent-tertiary-rgb), 0.9))',
+                        }}
+                      >
+                        <Heart className="w-4 h-4 text-white" fill="currentColor" />
+                      </div>
+                      <p className="truncate text-[12px] font-semibold text-white leading-tight flex-1">
+                        Liked Songs
+                      </p>
+                    </button>
+                  )}
+                  {speedDialTracks
                     .slice(0, likedSongs.length > 0 ? 5 : 6)
                     .map((track) => {
                       const active = currentTrack?.id === track.id;
-                      const pinned = isPinned(track.id);
                       return (
                         <button
                           key={track.id}
@@ -915,13 +1024,13 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                             e.preventDefault();
                             openActionSheet(track);
                           }}
-                          className={`ios-glass-tile rounded-lg overflow-hidden flex items-center gap-2.5 pr-2 text-left h-[54px] relative ${
+                          className={`rounded-lg overflow-hidden flex items-center gap-2.5 pr-2 text-left h-[54px] bg-white/[0.08] relative ${
                             active ? 'speed-dial-active' : ''
                           }`}
                         >
                           <TrackArtwork
-                            src={track.localArtwork || track.artworkUrl}
-                            fallbackSrc={track.localArtwork ? track.artworkUrl : track.originalArtworkUrl}
+                            src={track.artworkUrl}
+                            fallbackSrc={track.originalArtworkUrl}
                             trackId={track.id}
                             source={track.source}
                             alt={track.title}
@@ -936,344 +1045,411 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                           >
                             {track.title}
                           </p>
-                          {pinned && (
-                            <Pin className="w-3 h-3 text-white/85 rotate-45 shrink-0" fill="currentColor" />
-                          )}
                         </button>
                       );
                     })}
-            </div>
-          ) : (
-            <div>
-              {loading && speedDialPages.length === 0 ? (
-                <div className="grid grid-cols-3 gap-2.5">
-                  {Array.from({ length: 9 }).map((_, i) => (
-                    <div
-                      key={i}
-                      className="aspect-square rounded-xl bg-white/[0.07] animate-pulse"
-                    />
-                  ))}
                 </div>
               ) : (
-                <div
-                  className="flex overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 py-2 -my-2 gap-3"
-                  onScroll={(e) => {
-                    const el = e.currentTarget;
-                    if (el.clientWidth > 0) {
-                      const nextPage = Math.round(el.scrollLeft / el.clientWidth);
-                      if (nextPage !== dialPage) setDialPage(nextPage);
-                    }
-                  }}
-                >
-                  {speedDialPages.map((pageTracks, pIdx) => (
-                    <div
-                      key={pIdx}
-                      className="w-full shrink-0 snap-center grid grid-cols-3 gap-2.5"
-                    >
-                      {pageTracks.map((track) => (
-                        <SpeedDialTile
-                          key={track.id}
-                          track={track}
-                          active={currentTrack?.id === track.id}
-                          isPlaying={isPlaying}
-                          pinned={isPinned(track.id)}
-                          onClick={handleTileClick}
-                          onTouchStart={handleTileTouchStart}
-                          onTouchEnd={cancelLongPress}
-                          onContextMenu={openActionSheet}
+                <div>
+                  <div
+                    className="flex overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 py-2 -my-2 gap-3"
+                    style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+                    onScroll={(e) => {
+                      const el = e.currentTarget;
+                      if (el.clientWidth > 0) {
+                        const nextPage = Math.round(el.scrollLeft / el.clientWidth);
+                        if (nextPage !== dialPage) setDialPage(nextPage);
+                      }
+                    }}
+                  >
+                    {speedDialPages.map((pageTracks, pIdx) => (
+                      <div
+                        key={pIdx}
+                        className="w-full shrink-0 snap-center grid grid-cols-3 gap-2.5"
+                      >
+                        {pageTracks.map((track) => (
+                          <SpeedDialTile
+                            key={track.id}
+                            track={track}
+                            active={currentTrack?.id === track.id}
+                            isPlaying={isPlaying}
+                            pinned={isPinned(track.id)}
+                            onClick={handleTileClick}
+                            onTouchStart={handleTileTouchStart}
+                            onTouchEnd={cancelLongPress}
+                            onContextMenu={openActionSheet}
+                          />
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+
+                  {speedDialPages.length > 1 && (
+                    <div className="flex items-center justify-center gap-1.5 mt-3">
+                      {speedDialPages.map((_, i) => (
+                        <span
+                          key={i}
+                          className={`h-1.5 rounded-full transition-[width,background-color] duration-200 ${
+                            i === dialPage ? 'w-4 bg-white' : 'w-1.5 bg-white/30'
+                          }`}
                         />
                       ))}
                     </div>
-                  ))}
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* #1 Favorite & Wrapped strip (only show #1 On Repeat when user actually has plays) */}
+          {(favoriteStat || hasPersonalData) && (
+            <section className="space-y-2.5">
+              {favoriteStat && (
+                <div
+                  className="rounded-2xl p-3 flex items-center gap-3 border border-white/10"
+                  style={{
+                    background: isYtmStyle
+                      ? '#141414'
+                      : 'linear-gradient(125deg, rgba(var(--accent-rgb), 0.22) 0%, rgba(255,255,255,0.04) 72%)',
+                  }}
+                >
+                  <TrackArtwork
+                    src={favoriteStat.track.artworkUrl}
+                    fallbackSrc={favoriteStat.track.originalArtworkUrl}
+                    trackId={favoriteStat.track.id}
+                    source={favoriteStat.track.source}
+                    alt={favoriteStat.track.title}
+                    className="w-12 h-12 rounded-xl shadow-lg border border-white/10 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[var(--accent-primary)]">
+                      <Flame className="w-3 h-3" />
+                      #1 On Repeat
+                    </span>
+                    <p className="truncate text-[14px] font-bold text-white leading-tight mt-0.5">
+                      {favoriteStat.track.title}
+                    </p>
+                    <p className="truncate text-[11px] text-white/60">
+                      {favoriteStat.playCount} {favoriteStat.playCount === 1 ? 'play' : 'plays'} ·{' '}
+                      {Math.max(1, Math.round(favoriteStat.totalListenSec / 60))} min
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Play ${favoriteStat.track.title}`}
+                    onClick={() => void playTrack(favoriteStat.track)}
+                    className="w-9 h-9 rounded-full flex items-center justify-center bg-accent shadow-md active:scale-90 transition-transform shrink-0"
+                  >
+                    <Play className="w-4 h-4 translate-x-[1px]" fill="currentColor" />
+                  </button>
                 </div>
               )}
 
-              {/* Pagination Dots */}
-              {speedDialPages.length > 1 && (
-                <div className="flex items-center justify-center gap-1.5 mt-3">
-                  {speedDialPages.map((_, i) => (
-                    <span
-                      key={i}
-                      className={`h-1.5 rounded-full transition-[width,background-color] duration-200 ${
-                        i === dialPage ? 'w-4 bg-white' : 'w-1.5 bg-white/30'
-                      }`}
-                    />
-                  ))}
+              <button
+                type="button"
+                onClick={() => setWrappedOpen(true)}
+                className="w-full rounded-2xl p-3 text-left flex items-center gap-3 bg-white/[0.06] border border-white/[0.08] active:scale-[0.98] transition-transform"
+              >
+                <div className="w-9 h-9 rounded-xl bg-[rgba(var(--accent-rgb),0.18)] flex items-center justify-center shrink-0">
+                  <Flame className="w-4 h-4 text-[var(--accent-primary)]" />
                 </div>
-              )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13.5px] font-bold text-white leading-tight">
+                    Auralis Wrapped
+                  </p>
+                  <p className="text-[11px] text-white/60 mt-0.5">Your listening recap</p>
+                </div>
+              </button>
+            </section>
+          )}
+
+          {/* Loading Skeleton */}
+          {loading && !discovery && (
+            <div className="space-y-6">
+              {[0, 1].map((idx) => (
+                <div key={idx}>
+                  <div className="h-5 w-48 rounded-lg bg-white/10 animate-pulse mb-3" />
+                  <div className="flex gap-3 overflow-hidden">
+                    {[0, 1, 2].map((card) => (
+                      <div key={card} className="w-[144px] shrink-0 space-y-2">
+                        <div className="w-[144px] h-[144px] rounded-xl bg-white/[0.07] animate-pulse" />
+                        <div className="h-3.5 w-28 rounded bg-white/10 animate-pulse" />
+                        <div className="h-3 w-20 rounded bg-white/[0.06] animate-pulse" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
-        </section>
-      )}
 
-      {/* Your Top Rotation: #1 Favorite + Side-by-Side Made For You & Auralis Wrapped */}
-      <section aria-label="Your Top Rotation" className="space-y-2.5">
-        {favoriteStat && (
-          <div
-            className="ios-surface rounded-2xl p-3 flex items-center gap-3"
-            style={{
-              background: isYtmStyle
-                ? '#141414'
-                : 'linear-gradient(125deg, rgba(var(--accent-rgb), 0.20) 0%, rgba(255,255,255,0.03) 72%)',
-            }}
-          >
-            <TrackArtwork
-              src={favoriteStat.track.localArtwork || favoriteStat.track.artworkUrl}
-              fallbackSrc={favoriteStat.track.localArtwork ? favoriteStat.track.artworkUrl : favoriteStat.track.originalArtworkUrl}
-              trackId={favoriteStat.track.id}
-              source={favoriteStat.track.source}
-              alt={favoriteStat.track.title}
-              className="w-12 h-12 rounded-xl shadow-lg border border-white/10 shrink-0"
-            />
-            <div className="min-w-0 flex-1">
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[var(--accent-primary)]">
-                <Flame className="w-3 h-3" />
-                #1 On Repeat
-              </span>
-              <p className="truncate text-[14px] font-bold text-white leading-tight mt-0.5">
-                {favoriteStat.track.title}
+          {/* Error State */}
+          {!loading && !discovery && feedError && (
+            <div className="ios-surface rounded-2xl p-6 text-center space-y-3">
+              <p className="font-display text-base font-bold text-white">
+                YouTube Music unreachable
               </p>
-              <p className="truncate text-[11px] text-white/60">
-                {favoriteStat.playCount} {favoriteStat.playCount === 1 ? 'play' : 'plays'} · {favoriteMinutes} min
-              </p>
+              <p className="text-xs text-white/60">{feedError}</p>
+              <div className="flex items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void loadDiscovery(true)}
+                  className="rounded-full bg-white/12 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={onGoToSearch}
+                  className="rounded-full bg-accent px-4 py-2 text-xs font-semibold"
+                >
+                  Search Music
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              aria-label={`Play favorite song ${favoriteStat.track.title}`}
-              onClick={() => playTrack(favoriteStat.track)}
-              className="w-9 h-9 rounded-full flex items-center justify-center bg-accent shadow-md active:scale-90 transition-transform shrink-0"
-            >
-              <Play className="w-4 h-4 translate-x-[1px]" fill="currentColor" />
-            </button>
-          </div>
-        )}
+          )}
 
-        {/* Balanced 2-Column Side-by-Side Row: Made For You | Auralis Wrapped */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              const pool = visibleMadeForYouTracks.length
-                ? visibleMadeForYouTracks
-                : topTracks.length
-                  ? topTracks
-                  : allFeedTracks;
-              if (pool.length > 0) playTrack(pool[0], pool);
-            }}
-            className="ios-glass-tile rounded-2xl p-3 text-left flex items-center gap-2.5 active:scale-[0.97] transition-transform min-w-0"
-          >
-            <div className="w-9 h-9 rounded-xl bg-[rgba(var(--accent-rgb),0.18)] flex items-center justify-center text-[var(--accent-primary)] shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <p className="truncate text-[13px] font-bold text-white leading-tight">
-                Made For You
-              </p>
-              <p className="truncate text-[11px] text-white/65 mt-0.5">
-                {visibleMadeForYouTracks.length
-                  ? `${visibleMadeForYouTracks.length} mix`
-                  : 'Smart mix'}
-              </p>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setWrappedOpen(true)}
-            className="ios-glass-tile rounded-2xl p-3 text-left flex items-center gap-2.5 active:scale-[0.97] transition-transform min-w-0"
-            style={{
-              background: isYtmStyle
-                ? '#141414'
-                : 'linear-gradient(125deg, rgba(var(--accent-secondary-rgb), 0.16) 0%, rgba(255,255,255,0.03) 75%)',
-            }}
-          >
-            <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center text-white shrink-0">
-              <Flame className="w-4 h-4 text-[var(--accent-primary)]" />
-            </div>
-            <div className="min-w-0">
-              <p className="truncate text-[13px] font-bold text-white leading-tight">
-                Wrapped
-              </p>
-              <p className="truncate text-[11px] text-white/65 mt-0.5">
-                Your recap
-              </p>
-            </div>
-          </button>
-        </div>
-      </section>
-
-      {/* Loading Skeleton Carousels */}
-      {loading && visibleSections.length === 0 && (
-        <div className="space-y-6">
-          {[0, 1].map((idx) => (
-            <div key={idx}>
-              <div className="h-5 w-40 rounded-lg bg-white/10 animate-pulse mb-3" />
-              <div className="flex gap-3 overflow-hidden">
-                {[0, 1, 2].map((card) => (
-                  <div key={card} className="w-[128px] shrink-0 space-y-2">
-                    <div className="w-[128px] h-[128px] rounded-xl bg-white/[0.07] animate-pulse" />
-                    <div className="h-3.5 w-24 rounded bg-white/10 animate-pulse" />
-                    <div className="h-3 w-16 rounded bg-white/[0.06] animate-pulse" />
-                  </div>
+          {/* 1. Charts & Today's Biggest Hits */}
+          {discovery && discovery.charts.length > 0 && (
+            <section aria-labelledby="sec-charts" className="space-y-2.5">
+              <div>
+                <h2
+                  id="sec-charts"
+                  className={`font-display font-bold tracking-tight text-white leading-tight ${
+                    isYtmStyle ? 'text-[19px]' : 'text-[18px]'
+                  }`}
+                >
+                  Charts & Today&apos;s Biggest Hits
+                </h2>
+                <p className="text-[11.5px] text-white/60 mt-0.5">
+                  Official India & global chart playlists
+                </p>
+              </div>
+              <div
+                className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1"
+                style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+              >
+                {discovery.charts.map((card) => (
+                  <SquareBrowseCard
+                    key={card.id}
+                    card={card}
+                    onOpen={setOpenCard}
+                    isVinylStyle={isVinylStyle}
+                  />
                 ))}
               </div>
-            </div>
-          ))}
-        </div>
-      )}
+            </section>
+          )}
 
-      {/* API Unreachable State */}
-      {!loading && visibleSections.length === 0 && (
-        <div className="ios-surface rounded-2xl p-6 text-center">
-          <p className="font-display text-base font-bold text-white mb-1">
-            Feed unreachable — Retry
-          </p>
-          <p className="text-xs text-white/60 mb-4">
-            {feedError || 'Could not load music right now.'}
-          </p>
-          <div className="flex items-center justify-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => fetchFeed(true)}
-              className="ios-glass-tile rounded-full px-4 py-2 text-xs font-semibold text-white"
-            >
-              Retry
-            </button>
-            <button
-              type="button"
-              onClick={onGoToSearch}
-              className="rounded-full px-4 py-2 text-xs font-semibold bg-accent active:scale-95 transition-transform"
-            >
-              Search Music
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Compact Premium Horizontal Carousels (~2.7 cards visible, zero backdrop-filter) */}
-      <div className="space-y-6">
-        {visibleSections.map((section) => (
-          <section key={section.id} aria-labelledby={`sec-${section.id}`}>
-            <div className="flex items-baseline justify-between mb-2.5">
-              <div className="min-w-0">
+          {/* 2. Made For You & Your Top Mixes */}
+          {mixCards.length > 0 && (
+            <section aria-labelledby="sec-mixes" className="space-y-2.5">
+              <div>
                 <h2
-                  id={`sec-${section.id}`}
-                  className={`font-display font-bold tracking-tight text-white leading-tight truncate ${
-                    isYtmStyle ? 'text-[19px]' : 'text-[17px]'
+                  id="sec-mixes"
+                  className={`font-display font-bold tracking-tight text-white leading-tight ${
+                    isYtmStyle ? 'text-[19px]' : 'text-[18px]'
                   }`}
                 >
-                  {section.title}
+                  Made For You & Your Top Mixes
                 </h2>
-                {section.subtitle && (
-                  <p className="text-[11px] text-white/65 mt-0.5 truncate">{section.subtitle}</p>
-                )}
+                <p className="text-[11.5px] text-white/60 mt-0.5">
+                  {hasPersonalData
+                    ? 'Personalized blends updated as you listen'
+                    : 'Starter mixes to jump right in'}
+                </p>
               </div>
-            </div>
+              <div
+                className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1"
+                style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+              >
+                {mixCards.map((card, i) => (
+                  <MixBrowseCard
+                    key={card.id}
+                    card={card}
+                    gradient={MIX_GRADIENTS[i % MIX_GRADIENTS.length]}
+                    onOpen={setOpenCard}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
 
-            <div
-              className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1 min-h-[178px]"
-              style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
-            >
-              {section.tracks.map((track) => (
-                <CarouselCard
-                  key={track.id}
-                  track={track}
-                  active={currentTrack?.id === track.id}
-                  isPlaying={isPlaying}
-                  isVinylStyle={isVinylStyle}
-                  onPlay={playTrack}
-                  onOptions={openActionSheet}
-                />
-              ))}
-            </div>
-          </section>
-        ))}
-
-        {/* Dedicated English Picks Shelf (neutral on fresh install, adapts to English plays/likes) */}
-        {visibleEnglishPicks && (
-          <section key={visibleEnglishPicks.id} aria-labelledby="sec-english-picks">
-            <div className="flex items-baseline justify-between mb-2.5">
-              <div className="min-w-0">
+          {/* 3. Your Favourite Artists (Circular Portraits) */}
+          {favouriteArtistCards.length > 0 && (
+            <section aria-labelledby="sec-artists" className="space-y-2.5">
+              <div>
                 <h2
-                  id="sec-english-picks"
-                  className={`font-display font-bold tracking-tight text-white leading-tight truncate ${
-                    isYtmStyle ? 'text-[19px]' : 'text-[17px]'
+                  id="sec-artists"
+                  className={`font-display font-bold tracking-tight text-white leading-tight ${
+                    isYtmStyle ? 'text-[19px]' : 'text-[18px]'
                   }`}
                 >
-                  {visibleEnglishPicks.title}
+                  {hasPersonalData ? 'Your Favourite Artists' : 'Top Artists on Charts'}
                 </h2>
-                {visibleEnglishPicks.subtitle && (
-                  <p className="text-[11px] text-white/65 mt-0.5 truncate">
-                    {visibleEnglishPicks.subtitle}
-                  </p>
-                )}
+                <p className="text-[11.5px] text-white/60 mt-0.5">
+                  Tap an artist to explore top songs & releases
+                </p>
               </div>
-            </div>
+              <div
+                className="flex gap-3.5 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1"
+                style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+              >
+                {favouriteArtistCards.map((card) => (
+                  <CircularArtistCard key={card.id} card={card} onOpen={setOpenCard} />
+                ))}
+              </div>
+            </section>
+          )}
 
-            <div
-              className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1 min-h-[178px]"
-              style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
-            >
-              {visibleEnglishPicks.tracks.map((track) => (
-                <CarouselCard
-                  key={track.id}
-                  track={track}
-                  active={currentTrack?.id === track.id}
-                  isPlaying={isPlaying}
-                  isVinylStyle={isVinylStyle}
-                  onPlay={playTrack}
-                  onOptions={openActionSheet}
-                />
-              ))}
-            </div>
-          </section>
-        )}
+          {/* 4. Recommended Stations */}
+          {stationCards.length > 0 && (
+            <section aria-labelledby="sec-stations" className="space-y-2.5">
+              <div>
+                <h2
+                  id="sec-stations"
+                  className={`font-display font-bold tracking-tight text-white leading-tight ${
+                    isYtmStyle ? 'text-[19px]' : 'text-[18px]'
+                  }`}
+                >
+                  Recommended Stations
+                </h2>
+                <p className="text-[11.5px] text-white/60 mt-0.5">
+                  Artist radio mixes ready to play
+                </p>
+              </div>
+              <div
+                className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1"
+                style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+              >
+                {stationCards.map((card) => (
+                  <StationBrowseCard key={card.id} card={card} onOpen={setOpenCard} />
+                ))}
+              </div>
+            </section>
+          )}
 
-        {/* Spotify-Style Lower Recommendations Feed */}
-        {visibleBottomShelves.length > 0 && (
-          <div className="space-y-6 pt-2">
-            <h2 className="font-display text-[19px] font-extrabold tracking-tight text-white">
-              {hasPersonalData ? 'Recommended for you' : 'More to explore'}
-            </h2>
-            {visibleBottomShelves.map((shelf) => (
-              <section key={shelf.id} aria-labelledby={`sec-rec-${shelf.id}`}>
-                <div className="flex items-baseline justify-between mb-2.5">
-                  <div className="min-w-0">
-                    <h3
-                      id={`sec-rec-${shelf.id}`}
-                      className="font-display text-[16px] font-bold tracking-tight text-white leading-tight truncate"
-                    >
-                      {shelf.title}
-                    </h3>
-                    {shelf.subtitle && (
-                      <p className="text-[11px] text-white/65 mt-0.5 truncate">{shelf.subtitle}</p>
-                    )}
-                  </div>
-                </div>
+          {/* 5. English Picks & Global Hits (Strictly US / English) */}
+          {(englishPicksSection.cards.length > 0 || englishPicksSection.songs.length > 0) && (
+            <section aria-labelledby="sec-english-global" className="space-y-3">
+              <div>
+                <h2
+                  id="sec-english-global"
+                  className={`font-display font-bold tracking-tight text-white leading-tight ${
+                    isYtmStyle ? 'text-[19px]' : 'text-[18px]'
+                  }`}
+                >
+                  English Picks & Global Hits
+                </h2>
+                <p className="text-[11.5px] text-white/60 mt-0.5">
+                  {englishPicksSection.subtitle}
+                </p>
+              </div>
 
+              {englishPicksSection.cards.length > 0 && (
                 <div
-                  className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1 min-h-[178px]"
+                  className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1"
                   style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
                 >
-                  {shelf.tracks.map((track) => (
-                    <CarouselCard
-                      key={track.id}
-                      track={track}
-                      active={currentTrack?.id === track.id}
-                      isPlaying={isPlaying}
+                  {englishPicksSection.cards.map((card) => (
+                    <SquareBrowseCard
+                      key={card.id}
+                      card={card}
+                      onOpen={setOpenCard}
                       isVinylStyle={isVinylStyle}
-                      onPlay={playTrack}
-                      onOptions={openActionSheet}
                     />
                   ))}
                 </div>
-              </section>
-            ))}
-          </div>
-        )}
-      </div>
-      </>
+              )}
+
+              {englishPicksSection.songs.length > 0 && (
+                <div className="space-y-1">
+                  {englishPicksSection.songs.slice(0, 6).map((track) => (
+                    <TrackRow
+                      key={track.id}
+                      track={track}
+                      isActive={currentTrack?.id === track.id}
+                      isPlaying={isPlaying}
+                      onPlay={() => void playTrack(track, englishPicksSection.songs)}
+                      onMore={() => openActionSheet(track)}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 6. Party, Chill & Fresh Releases */}
+          {discovery && discovery.explorePlaylists.length > 0 && (
+            <section aria-labelledby="sec-explore" className="space-y-2.5">
+              <div>
+                <h2
+                  id="sec-explore"
+                  className={`font-display font-bold tracking-tight text-white leading-tight ${
+                    isYtmStyle ? 'text-[19px]' : 'text-[18px]'
+                  }`}
+                >
+                  Party, Chill & Mood Playlists
+                </h2>
+                <p className="text-[11.5px] text-white/60 mt-0.5">
+                  Curated mixes straight from YouTube Music
+                </p>
+              </div>
+              <div
+                className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1"
+                style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+              >
+                {discovery.explorePlaylists.map((card) => (
+                  <SquareBrowseCard
+                    key={card.id}
+                    card={card}
+                    onOpen={setOpenCard}
+                    isVinylStyle={isVinylStyle}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {discovery && discovery.newReleases.length > 0 && (
+            <section aria-labelledby="sec-releases" className="space-y-2.5">
+              <div>
+                <h2
+                  id="sec-releases"
+                  className={`font-display font-bold tracking-tight text-white leading-tight ${
+                    isYtmStyle ? 'text-[19px]' : 'text-[18px]'
+                  }`}
+                >
+                  Fresh Releases
+                </h2>
+                <p className="text-[11.5px] text-white/60 mt-0.5">
+                  Latest albums & singles
+                </p>
+              </div>
+              <div
+                className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1"
+                style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
+              >
+                {discovery.newReleases.map((card) => (
+                  <SquareBrowseCard
+                    key={card.id}
+                    card={card}
+                    onOpen={setOpenCard}
+                    isVinylStyle={isVinylStyle}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </>
       )}
+
+      {/* In-Home Detail View (Priority 40 Back Handler) */}
+      <HomeCollectionView
+        card={openCard}
+        onClose={() => setOpenCard(null)}
+        onOpenCard={(next) => setOpenCard(next)}
+      />
 
       <WrappedModal isOpen={wrappedOpen} onClose={() => setWrappedOpen(false)} />
       <AiDjModal
