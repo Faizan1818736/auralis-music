@@ -152,14 +152,16 @@ export function ImportPlaylistModal({
 
   return (
     <div
-      className="fixed inset-0 z-[135] flex items-center justify-center bg-black/72 p-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] animate-fade-in"
+      className="fixed inset-0 z-[135] flex items-center justify-center bg-black/72 px-4 pt-4 animate-fade-in"
+      style={{ paddingBottom: 'calc(max(env(safe-area-inset-bottom, 0px), 56px) + 16px)' }}
       onClick={handleClose}
       role="dialog"
       aria-modal="true"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[420px] max-h-[88dvh] overflow-y-auto overscroll-contain ios-glass-strong rounded-[28px] p-5"
+        className="w-full max-w-[420px] overflow-y-auto overscroll-contain ios-glass-strong rounded-[28px] p-5 no-scrollbar"
+        style={{ maxHeight: '82dvh' }}
       >
         {/* Header */}
         <div className="flex items-center justify-between mb-4">

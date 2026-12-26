@@ -31,6 +31,18 @@ async function ensureSocialLoginInitialized(): Promise<void> {
   await socialInitPromise;
 }
 
+export function isAuthCancelledError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return true;
+  }
+  return /cancel|dismiss|no credential|user closed/i.test(msg);
+}
+
 export function formatAuthError(err: unknown): string {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
@@ -65,9 +77,9 @@ export function formatAuthError(err: unknown): string {
     case 'auth/unauthorized-domain':
       return 'This domain is not authorized for Google Sign-In.';
     default:
-      if (/cancel/i.test(msg)) return 'Sign-in was canceled.';
-      if (/DEVELOPER_ERROR|10:|sha-?1/i.test(msg)) {
-        return 'Google Sign-In SHA-1 fingerprint is not registered in Firebase yet.';
+      if (/cancel|dismiss/i.test(msg)) return 'Sign-in was canceled.';
+      if (/28444|DEVELOPER_ERROR|\b10:|sha-?1|reauth|misconfigured/i.test(msg)) {
+        return 'Google Sign-In config mismatch: verify Release APK SHA-1 & Web Client ID in Firebase.';
       }
       return msg || 'Authentication failed. Please try again.';
   }
@@ -84,18 +96,17 @@ export function getCurrentUser(): User | null {
 export async function signInWithGoogle(): Promise<User> {
   if (Capacitor.isNativePlatform()) {
     await ensureSocialLoginInitialized();
+    // Do NOT pass `scopes` (even []) — @capgo/capacitor-social-login rejects scopes
+    // unless MainActivity is modified. Default Google Sign-In returns email/profile/idToken.
     const res = await SocialLogin.login({
       provider: 'google',
-      options: {
-        scopes: ['email', 'profile'],
-        style: 'standard',
-      },
+      options: {},
     });
-    const result = res.result;
+    const raw = res as { result?: { idToken?: unknown }; idToken?: unknown } | null | undefined;
     const idToken =
-      result && 'idToken' in result && typeof result.idToken === 'string'
-        ? result.idToken
-        : null;
+      (typeof raw?.result?.idToken === 'string' && raw.result.idToken) ||
+      (typeof raw?.idToken === 'string' && raw.idToken) ||
+      null;
     if (!idToken) {
       throw new Error('Google Sign-In did not return an ID token.');
     }

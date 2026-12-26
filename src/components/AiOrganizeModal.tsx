@@ -89,8 +89,12 @@ export function AiOrganizeModal({ isOpen, onClose, onGoToSettings }: AiOrganizeM
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[460px] ios-glass-strong rounded-t-3xl sm:rounded-3xl p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] max-h-[88dvh] overflow-y-auto overscroll-contain no-scrollbar animate-slide-up space-y-4"
-        style={{ WebkitOverflowScrolling: 'touch' }}
+        className="w-full max-w-[460px] ios-glass-strong rounded-t-3xl sm:rounded-3xl p-5 overflow-y-auto overscroll-contain no-scrollbar animate-slide-up space-y-4"
+        style={{
+          WebkitOverflowScrolling: 'touch',
+          maxHeight: '82dvh',
+          paddingBottom: 'calc(max(env(safe-area-inset-bottom, 0px), 56px) + 16px)',
+        }}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"

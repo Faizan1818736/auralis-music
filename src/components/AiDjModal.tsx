@@ -278,7 +278,10 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
 
         {/* Pinned Bottom Action Bar when Results Exist */}
         {tracks.length > 0 && (
-          <div className="shrink-0 px-5 pt-3 pb-[calc(env(safe-area-inset-bottom)+1rem)] border-t border-white/10 bg-[#0d0f15]/95 flex items-center gap-2.5">
+          <div
+            className="shrink-0 px-5 pt-3 border-t border-white/10 bg-[#0d0f15]/95 flex items-center gap-2.5"
+            style={{ paddingBottom: 'calc(max(env(safe-area-inset-bottom, 0px), 56px) + 16px)' }}
+          >
             <button
               type="button"
               onClick={handlePlayAll}

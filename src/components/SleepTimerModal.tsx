@@ -32,7 +32,8 @@ export function SleepTimerModal({ isOpen, onClose, onToast }: SleepTimerModalPro
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[420px] ios-glass-strong rounded-t-3xl sm:rounded-3xl p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] animate-slide-up"
+        className="w-full max-w-[420px] ios-glass-strong rounded-t-3xl sm:rounded-3xl p-5 max-h-[82dvh] overflow-y-auto overscroll-contain animate-slide-up"
+        style={{ paddingBottom: 'calc(max(env(safe-area-inset-bottom, 0px), 56px) + 16px)' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/25 sm:hidden" />

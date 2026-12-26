@@ -102,8 +102,12 @@ export function ActionSheet() {
           onClick={closeActionSheet}
         >
           <div
-            className="w-full max-w-[480px] ios-glass-strong rounded-t-3xl p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] animate-slide-up max-h-[88dvh] overflow-y-auto overscroll-contain no-scrollbar"
-            style={{ WebkitOverflowScrolling: 'touch' }}
+            className="w-full max-w-[480px] ios-glass-strong rounded-t-3xl p-5 animate-slide-up overflow-y-auto overscroll-contain no-scrollbar"
+            style={{
+              WebkitOverflowScrolling: 'touch',
+              maxHeight: '82dvh',
+              paddingBottom: 'calc(max(env(safe-area-inset-bottom, 0px), 56px) + 16px)',
+            }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/25" />
@@ -325,8 +329,12 @@ export function ActionSheet() {
           onClick={closePlaylistPicker}
         >
           <div
-            className="w-full max-w-[440px] max-h-[88dvh] overflow-y-auto overscroll-contain ios-glass-strong rounded-t-3xl sm:rounded-3xl p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] animate-slide-up"
-            style={{ WebkitOverflowScrolling: 'touch' }}
+            className="w-full max-w-[440px] overflow-y-auto overscroll-contain ios-glass-strong rounded-t-3xl sm:rounded-3xl p-5 animate-slide-up"
+            style={{
+              WebkitOverflowScrolling: 'touch',
+              maxHeight: '82dvh',
+              paddingBottom: 'calc(max(env(safe-area-inset-bottom, 0px), 56px) + 16px)',
+            }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/25 sm:hidden" />

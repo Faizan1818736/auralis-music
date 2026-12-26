@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Cloud, Loader2, LogIn, Mail, UserPlus, X } from 'lucide-react';
 import {
   formatAuthError,
+  isAuthCancelledError,
   sendPasswordReset,
   signInWithEmail,
   signInWithGoogle,
@@ -44,7 +45,9 @@ export function AccountModal({ isOpen, onClose, onSuccess }: AccountModalProps) 
       onSuccess?.(`Signed in as ${user.displayName || user.email || 'Auralis Listener'}`);
       onClose();
     } catch (err) {
-      setError(formatAuthError(err));
+      if (!isAuthCancelledError(err)) {
+        setError(formatAuthError(err));
+      }
     } finally {
       setBusy(null);
     }
@@ -96,14 +99,18 @@ export function AccountModal({ isOpen, onClose, onSuccess }: AccountModalProps) 
 
   return (
     <div
-      className="fixed inset-0 z-[148] flex items-end sm:items-center justify-center bg-black/70 p-3 sm:p-4 animate-fade-in"
+      className="fixed inset-0 z-[148] flex items-center justify-center bg-black/72 px-3 pt-4 animate-fade-in"
+      style={{
+        paddingBottom: 'calc(max(env(safe-area-inset-bottom, 0px), 56px) + 16px)',
+      }}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Auralis Cloud Account"
     >
       <div
-        className="ios-glass-strong w-full max-w-[420px] rounded-[28px] border border-white/15 p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto no-scrollbar"
+        className="ios-glass-strong w-full max-w-[420px] rounded-[28px] border border-white/15 p-5 shadow-2xl space-y-4 overflow-y-auto overscroll-contain no-scrollbar"
+        style={{ maxHeight: '82dvh' }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
