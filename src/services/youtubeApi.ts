@@ -16,6 +16,7 @@ import {
   YouTubeCipher,
   type YouTubeCipherStatus,
 } from './nativePlugins';
+import { filterAndRankTracks } from './notInterestedStore';
 
 // Last-resort fallback only (pipedapi.kavin.rocks intentionally removed)
 export const DEFAULT_PIPED_INSTANCES = [
@@ -29,8 +30,24 @@ export const DEFAULT_PIPED_INSTANCES = [
 const WEB_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+const VISIONOS_USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+
+const IOS_USER_AGENT =
+  'com.google.ios.youtube/21.03.2 (iPhone16,2; U; CPU iOS 18_7_2 like Mac OS X)';
+
 const INNERTUBE_SEARCH_URL = 'https://www.youtube.com/youtubei/v1/search?prettyPrint=false';
 const VISITOR_ID_URL = 'https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false';
+const GOOGLEAPIS_VISITOR_ID_URL = 'https://youtubei.googleapis.com/youtubei/v1/visitor_id?prettyPrint=false';
+const GOOGLEAPIS_PLAYER_URL = 'https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false';
+
+const VISIONOS_VISITOR_TTL_MS = 12 * 60 * 60 * 1000;
+const DEGRADED_CLIENT_TTL_MS = 30 * 60 * 1000;
+const DEEP_PROBE_RANGE = 'bytes=1572864-1573887';
+
+type StreamClientId = 'VISIONOS' | 'IOS' | 'WEB_REMIX';
+
+const STREAM_CLIENT_ORDER: StreamClientId[] = ['VISIONOS', 'IOS', 'WEB_REMIX'];
 
 const WEB_CLIENTS = [
   {
@@ -65,8 +82,13 @@ const WEB_CLIENTS = [
   },
 ] as const;
 
-// In-memory session visitorData cache (shared with PoTokenGenerator sessionId)
+// In-memory session caches (paired visitorData/poToken reset on 403 or Reset YouTube Session)
 let cachedVisitorData = '';
+let cachedVisionOsVisitor: { value: string; fetchedAt: number } | null = null;
+let cachedIosVisitor: { value: string; fetchedAt: number } | null = null;
+let workingStreamClient: StreamClientId | null = null;
+const degradedClients = new Map<string, number>();
+let sessionDeepProbePassed = false;
 
 export interface ResolvedYouTubeStream {
   url: string;
@@ -170,6 +192,47 @@ function appendPoToken(streamUrl: string, poToken?: string): { url: string; appl
   };
 }
 
+const CPN_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_';
+
+function generateCpn(): string {
+  let out = '';
+  for (let i = 0; i < 16; i += 1) {
+    out += CPN_CHARS[Math.floor(Math.random() * CPN_CHARS.length)];
+  }
+  return out;
+}
+
+function appendCpn(streamUrl: string, cpn: string): string {
+  if (!cpn || /[?&]cpn=/.test(streamUrl)) return streamUrl;
+  const sep = streamUrl.includes('?') ? '&' : '?';
+  return `${streamUrl}${sep}cpn=${encodeURIComponent(cpn)}`;
+}
+
+function isClientDegraded(clientKey: string): boolean {
+  const until = degradedClients.get(clientKey);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    degradedClients.delete(clientKey);
+    return false;
+  }
+  return true;
+}
+
+function markClientDegraded(clientKey: string): void {
+  degradedClients.set(clientKey, Date.now() + DEGRADED_CLIENT_TTL_MS);
+  if (workingStreamClient === clientKey) {
+    workingStreamClient = null;
+  }
+}
+
+function shouldSkipClient(skipResolvers: string[], id: string, fullLabel?: string): boolean {
+  if (skipResolvers.length === 0) return false;
+  return skipResolvers.some((entry) => {
+    if (entry === id || (fullLabel && entry === fullLabel)) return true;
+    return entry.toUpperCase().startsWith(id.toUpperCase());
+  });
+}
+
 function parseDurationText(text?: string): number {
   if (!text) return 0;
   const parts = text.split(':').map((p) => Number(p.trim()));
@@ -204,11 +267,21 @@ function isDrcFormat(f: AudioFormat): boolean {
   return false;
 }
 
+function isOriginalAudioTrack(f: AudioFormat): boolean {
+  if (!f.audioTrack) return true;
+  if (f.audioTrack.audioIsDefault === true) return true;
+  const id = (f.audioTrack.id || '').toLowerCase();
+  const name = (f.audioTrack.displayName || '').toLowerCase();
+  if (name.includes('original') || /\.4$/.test(id)) return true;
+  return false;
+}
+
 export type YouTubeContainerPreference = 'mp4' | 'auto';
 
 /**
- * Selects the best adaptive audio format (accepts direct url OR signatureCipher):
+ * Selects the best adaptive audio format (accepts direct url OR signatureCipher unless directUrlOnly):
  * - Filters out DRC-compressed variants (isDrc / xtags / audioTrack) whenever non-DRC formats exist.
+ * - Prefers original/default audio track when multi-language audio tracks are present.
  * - When preferContainer === 'mp4' (downloads / MediaStore export): strictly prefers non-DRC audio/mp4 (itag 140).
  * - When preferContainer === 'auto' (live playback):
  *   - On Android native (ExoPlayer): prefers non-DRC Opus (itag 251, audio/webm), falling back to non-DRC AAC (itag 140, audio/mp4).
@@ -217,6 +290,7 @@ export type YouTubeContainerPreference = 'mp4' | 'auto';
 function pickBestAudioFormat(
   formats: AudioFormat[] = [],
   preferContainer: YouTubeContainerPreference = 'auto',
+  options: { directUrlOnly?: boolean } = {},
 ): {
   url?: string;
   signatureCipher?: string;
@@ -226,6 +300,7 @@ function pickBestAudioFormat(
 } | null {
   const valid = formats.filter((f) => {
     const hasUrl = Boolean(f.url && f.url.startsWith('http'));
+    if (options.directUrlOnly) return hasUrl;
     const hasCipher = Boolean(
       (f.signatureCipher && f.signatureCipher.trim()) || (f.cipher && f.cipher.trim()),
     );
@@ -234,7 +309,9 @@ function pickBestAudioFormat(
   if (valid.length === 0) return null;
 
   const nonDrc = valid.filter((f) => !isDrcFormat(f));
-  const pool = nonDrc.length > 0 ? nonDrc : valid;
+  const afterDrc = nonDrc.length > 0 ? nonDrc : valid;
+  const origLang = afterDrc.filter(isOriginalAudioTrack);
+  const pool = origLang.length > 0 ? origLang : afterDrc;
 
   const isMp4Audio = (f: AudioFormat) => {
     const mime = (f.mimeType || '').toLowerCase();
@@ -485,6 +562,11 @@ export async function resetYouTubeSession(options: { refreshVisitor?: boolean } 
   visitorDataRefreshed: boolean;
 }> {
   cachedVisitorData = '';
+  cachedVisionOsVisitor = null;
+  cachedIosVisitor = null;
+  workingStreamClient = null;
+  degradedClients.clear();
+  sessionDeepProbePassed = false;
   stripStaleYouTubeStreamUrlsFromStorage();
 
   if (isPluginAvailable('YouTubeCipher')) {
@@ -498,13 +580,310 @@ export async function resetYouTubeSession(options: { refreshVisitor?: boolean } 
   let visitorDataRefreshed = false;
   if (options.refreshVisitor !== false && Capacitor.isNativePlatform()) {
     try {
-      const vd = await ensureVisitorData(true);
-      visitorDataRefreshed = Boolean(vd);
+      const [vdWeb, vdVision] = await Promise.all([
+        ensureVisitorData(true).catch(() => ''),
+        ensureVisionOsVisitorData(true).catch(() => ''),
+      ]);
+      visitorDataRefreshed = Boolean(vdWeb || vdVision);
     } catch {
       visitorDataRefreshed = false;
     }
   }
   return { ok: true, visitorDataRefreshed };
+}
+
+/**
+ * Fetches/reuses a VISIONOS visitorData token from `youtubei.googleapis.com/youtubei/v1/visitor_id`
+ * cached for 12 hours and discarded immediately on any HTTP 403.
+ */
+async function ensureVisionOsVisitorData(forceRefresh = false): Promise<string> {
+  if (
+    cachedVisionOsVisitor &&
+    !forceRefresh &&
+    Date.now() - cachedVisionOsVisitor.fetchedAt < VISIONOS_VISITOR_TTL_MS
+  ) {
+    return cachedVisionOsVisitor.value;
+  }
+
+  try {
+    const res = await CapacitorHttp.post({
+      url: GOOGLEAPIS_VISITOR_ID_URL,
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': VISIONOS_USER_AGENT,
+        'Accept-Language': 'en-IN,en;q=0.9',
+        'X-YouTube-Client-Name': '101',
+        'X-YouTube-Client-Version': '1.02',
+      },
+      data: {
+        context: {
+          client: {
+            clientName: 'VISIONOS',
+            clientVersion: '1.02',
+            deviceMake: 'Apple',
+            deviceModel: 'RealityDevice14,1',
+            osName: 'visionOS',
+            osVersion: '1.3.21O771',
+            hl: 'en',
+            gl: 'IN',
+          },
+        },
+      },
+      connectTimeout: 7000,
+      readTimeout: 7000,
+    });
+    if (res.status >= 200 && res.status < 300) {
+      const json = parseJsonSafe<{ responseContext?: { visitorData?: string } }>(res.data);
+      const vd = json?.responseContext?.visitorData;
+      if (vd) {
+        cachedVisionOsVisitor = { value: vd, fetchedAt: Date.now() };
+        return vd;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return cachedVisionOsVisitor?.value || '';
+}
+
+async function ensureIosVisitorData(forceRefresh = false): Promise<string> {
+  if (
+    cachedIosVisitor &&
+    !forceRefresh &&
+    Date.now() - cachedIosVisitor.fetchedAt < VISIONOS_VISITOR_TTL_MS
+  ) {
+    return cachedIosVisitor.value;
+  }
+
+  try {
+    const res = await CapacitorHttp.post({
+      url: GOOGLEAPIS_VISITOR_ID_URL,
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': IOS_USER_AGENT,
+        'Accept-Language': 'en-IN,en;q=0.9',
+        'X-YouTube-Client-Name': '5',
+        'X-YouTube-Client-Version': '21.03.2',
+      },
+      data: {
+        context: {
+          client: {
+            clientName: 'IOS',
+            clientVersion: '21.03.2',
+            deviceMake: 'Apple',
+            deviceModel: 'iPhone16,2',
+            osName: 'iPhone',
+            osVersion: '18.7.2',
+            hl: 'en',
+            gl: 'IN',
+          },
+        },
+      },
+      connectTimeout: 7000,
+      readTimeout: 7000,
+    });
+    if (res.status >= 200 && res.status < 300) {
+      const json = parseJsonSafe<{ responseContext?: { visitorData?: string } }>(res.data);
+      const vd = json?.responseContext?.visitorData;
+      if (vd) {
+        cachedIosVisitor = { value: vd, fetchedAt: Date.now() };
+        return vd;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return cachedIosVisitor?.value || '';
+}
+
+async function resolveViaVisionOS(
+  videoId: string,
+  preferContainer: YouTubeContainerPreference,
+  forceRefreshVisitor = false,
+): Promise<{ stream: ResolvedYouTubeStream | null; error?: string; status?: number }> {
+  const cpn = generateCpn();
+  const visitorData = await ensureVisionOsVisitorData(forceRefreshVisitor);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'User-Agent': VISIONOS_USER_AGENT,
+    'Accept-Language': 'en-IN,en;q=0.9',
+    'X-YouTube-Client-Name': '101',
+    'X-YouTube-Client-Version': '1.02',
+  };
+  if (visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
+
+  try {
+    const res = await CapacitorHttp.post({
+      url: GOOGLEAPIS_PLAYER_URL,
+      headers,
+      data: {
+        context: {
+          client: {
+            clientName: 'VISIONOS',
+            clientVersion: '1.02',
+            deviceMake: 'Apple',
+            deviceModel: 'RealityDevice14,1',
+            osName: 'visionOS',
+            osVersion: '1.3.21O771',
+            hl: 'en',
+            gl: 'IN',
+            ...(visitorData ? { visitorData } : {}),
+          },
+        },
+        videoId,
+        contentCheckOk: true,
+        racyCheckOk: true,
+        cpn,
+      },
+      connectTimeout: 8500,
+      readTimeout: 8500,
+    });
+
+    if (res.status === 403 || res.status === 400) {
+      cachedVisionOsVisitor = null;
+      return { stream: null, status: res.status, error: `VISIONOS: HTTP ${res.status}` };
+    }
+    if (res.status < 200 || res.status >= 300) {
+      return { stream: null, status: res.status, error: `VISIONOS: HTTP ${res.status}` };
+    }
+
+    const json = parseJsonSafe<InnerTubePlayerResponse>(res.data);
+    if (json.responseContext?.visitorData && !visitorData) {
+      cachedVisionOsVisitor = { value: json.responseContext.visitorData, fetchedAt: Date.now() };
+    }
+    if (json.playabilityStatus?.status !== 'OK') {
+      return {
+        stream: null,
+        error: `VISIONOS: ${json.playabilityStatus?.reason || json.playabilityStatus?.status || 'Not playable'}`,
+      };
+    }
+
+    const audioOnly = (json.streamingData?.adaptiveFormats || []).filter((f) =>
+      (f.mimeType || '').startsWith('audio/'),
+    );
+    const picked = pickBestAudioFormat(audioOnly, preferContainer, { directUrlOnly: true });
+    if (!picked?.url) {
+      return { stream: null, error: 'VISIONOS: no direct audio URL returned' };
+    }
+    const finalUrl = appendCpn(picked.url, cpn);
+    if (isStreamUrlExpired(finalUrl)) {
+      return { stream: null, error: 'VISIONOS: stream URL expired' };
+    }
+    return {
+      stream: {
+        url: finalUrl,
+        userAgent: VISIONOS_USER_AGENT,
+        bitrateLabel: picked.bitrateLabel,
+        mimeType: picked.mimeType,
+        itag: picked.itag,
+        resolver: 'VISIONOS 1.02',
+        expiresAt: extractStreamExpireMs(finalUrl),
+        poTokenApplied: false,
+        ciphered: false,
+        nTransformed: false,
+      },
+    };
+  } catch (err) {
+    return {
+      stream: null,
+      error: `VISIONOS: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+async function resolveViaIOS(
+  videoId: string,
+  preferContainer: YouTubeContainerPreference,
+  forceRefreshVisitor = false,
+): Promise<{ stream: ResolvedYouTubeStream | null; error?: string; status?: number }> {
+  const cpn = generateCpn();
+  const visitorData = await ensureIosVisitorData(forceRefreshVisitor);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'User-Agent': IOS_USER_AGENT,
+    'Accept-Language': 'en-IN,en;q=0.9',
+    'X-YouTube-Client-Name': '5',
+    'X-YouTube-Client-Version': '21.03.2',
+  };
+  if (visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
+
+  try {
+    const res = await CapacitorHttp.post({
+      url: GOOGLEAPIS_PLAYER_URL,
+      headers,
+      data: {
+        context: {
+          client: {
+            clientName: 'IOS',
+            clientVersion: '21.03.2',
+            deviceMake: 'Apple',
+            deviceModel: 'iPhone16,2',
+            osName: 'iPhone',
+            osVersion: '18.7.2',
+            hl: 'en',
+            gl: 'IN',
+            ...(visitorData ? { visitorData } : {}),
+          },
+        },
+        videoId,
+        contentCheckOk: true,
+        racyCheckOk: true,
+        cpn,
+      },
+      connectTimeout: 8500,
+      readTimeout: 8500,
+    });
+
+    if (res.status === 403 || res.status === 400) {
+      cachedIosVisitor = null;
+      return { stream: null, status: res.status, error: `IOS: HTTP ${res.status}` };
+    }
+    if (res.status < 200 || res.status >= 300) {
+      return { stream: null, status: res.status, error: `IOS: HTTP ${res.status}` };
+    }
+
+    const json = parseJsonSafe<InnerTubePlayerResponse>(res.data);
+    if (json.responseContext?.visitorData && !visitorData) {
+      cachedIosVisitor = { value: json.responseContext.visitorData, fetchedAt: Date.now() };
+    }
+    if (json.playabilityStatus?.status !== 'OK') {
+      return {
+        stream: null,
+        error: `IOS: ${json.playabilityStatus?.reason || json.playabilityStatus?.status || 'Not playable'}`,
+      };
+    }
+
+    const audioOnly = (json.streamingData?.adaptiveFormats || []).filter((f) =>
+      (f.mimeType || '').startsWith('audio/'),
+    );
+    const picked = pickBestAudioFormat(audioOnly, preferContainer, { directUrlOnly: true });
+    if (!picked?.url) {
+      return { stream: null, error: 'IOS: no direct audio URL returned' };
+    }
+    const finalUrl = appendCpn(picked.url, cpn);
+    if (isStreamUrlExpired(finalUrl)) {
+      return { stream: null, error: 'IOS: stream URL expired' };
+    }
+    return {
+      stream: {
+        url: finalUrl,
+        userAgent: IOS_USER_AGENT,
+        bitrateLabel: picked.bitrateLabel,
+        mimeType: picked.mimeType,
+        itag: picked.itag,
+        resolver: 'IOS 21.03.2',
+        expiresAt: extractStreamExpireMs(finalUrl),
+        poTokenApplied: false,
+        ciphered: false,
+        nTransformed: false,
+      },
+    };
+  } catch (err) {
+    return {
+      stream: null,
+      error: `IOS: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 }
 
 /**
@@ -636,7 +1015,7 @@ async function nativeWebCipherStreams(
   }
 
   for (const cfg of WEB_CLIENTS) {
-    if (skip.includes(cfg.name)) continue;
+    if (shouldSkipClient(skip, cfg.name)) continue;
 
     try {
       const requestBody: Record<string, unknown> = {
@@ -687,11 +1066,19 @@ async function nativeWebCipherStreams(
 
       if (res.status < 200 || res.status >= 300) {
         errors.push(`${cfg.name}: HTTP ${res.status}`);
+        if (res.status === 400 || res.status === 403) {
+          // Always invalidate BOTH visitorData and cached poToken together on 400/403
+          cachedVisitorData = '';
+          if (cipherAvailable) {
+            await YouTubeCipher.onStreamRejected().catch(() => {});
+          }
+        }
         continue;
       }
 
       const json = parseJsonSafe<InnerTubePlayerResponse>(res.data);
-      if (json.responseContext?.visitorData && !visitorData) {
+      // Do NOT silently swap visitorData mid-session after a poToken was already minted for it.
+      if (json.responseContext?.visitorData && !visitorData && !streamingDataPoToken) {
         visitorData = json.responseContext.visitorData;
         cachedVisitorData = visitorData;
       }
@@ -1031,7 +1418,7 @@ export async function fetchYouTubeMusicRadio(
   };
 
   walk(data);
-  return tracks;
+  return filterAndRankTracks(tracks);
 }
 
 function mapPipedSearchItems(items: PipedSearchItem[], limit: number): Track[] {
@@ -1094,11 +1481,127 @@ export function extractContentLengthFromUrl(streamUrl?: string): number | null {
 }
 
 /**
+ * Multi-client native stream resolver (`VISIONOS` -> `IOS` -> `WEB_REMIX` + `zemer-cipher`).
+ * - Caches the healthy client in memory (`workingStreamClient`) for instant subsequent starts.
+ * - On first track of a session (or forceDeepProbe), verifies `Range: bytes=1572864-1573887` (1.5 MiB).
+ * - On HTTP 403 at 1.5 MiB, marks the client degraded for 30 min, clears paired visitorData/poToken,
+ *   and seamlessly falls through to the next client.
+ */
+async function resolveMultiClientNativeStream(
+  videoId: string,
+  options: {
+    customInstances?: string;
+    skipResolvers?: string[];
+    forceRefreshPoToken?: boolean;
+    forceRefreshConfig?: boolean;
+    preferContainer?: YouTubeContainerPreference;
+    forceDeepProbe?: boolean;
+  } = {},
+): Promise<{
+  stream: ResolvedYouTubeStream | null;
+  errors: string[];
+  rangeStart?: { status?: number; label: string };
+  rangeMid?: { status?: number; label: string };
+}> {
+  const prefer = options.preferContainer || 'auto';
+  const skip = options.skipResolvers || [];
+  const errors: string[] = [];
+
+  // Put last healthy client first if not skipped or degraded, then canonical order
+  const orderedClients: StreamClientId[] = [];
+  if (workingStreamClient && !isClientDegraded(workingStreamClient)) {
+    orderedClients.push(workingStreamClient);
+  }
+  for (const id of STREAM_CLIENT_ORDER) {
+    if (!orderedClients.includes(id)) orderedClients.push(id);
+  }
+
+  const shouldProbeDeep = Boolean(options.forceDeepProbe) || !sessionDeepProbePassed;
+
+  for (const clientId of orderedClients) {
+    if (shouldSkipClient(skip, clientId)) continue;
+    if (isClientDegraded(clientId)) continue;
+
+    let candidate: ResolvedYouTubeStream | null = null;
+    if (clientId === 'VISIONOS') {
+      const res = await resolveViaVisionOS(videoId, prefer, Boolean(options.forceRefreshPoToken));
+      if (res.stream) candidate = res.stream;
+      else if (res.error) errors.push(res.error);
+      if (res.status === 403) {
+        markClientDegraded('VISIONOS');
+      }
+    } else if (clientId === 'IOS') {
+      const res = await resolveViaIOS(videoId, prefer, Boolean(options.forceRefreshPoToken));
+      if (res.stream) candidate = res.stream;
+      else if (res.error) errors.push(res.error);
+      if (res.status === 403) {
+        markClientDegraded('IOS');
+      }
+    } else {
+      const attempt = await nativeWebCipherStreams(videoId, {
+        ...options,
+        preferContainer: prefer,
+      });
+      if (attempt.stream) candidate = attempt.stream;
+      errors.push(...attempt.errors);
+    }
+
+    if (!candidate) continue;
+
+    if (shouldProbeDeep) {
+      const [rangeStart, rangeMid] = await Promise.all([
+        probeRange(
+          candidate.url,
+          candidate.userAgent,
+          candidate.headers,
+          'bytes=0-1023',
+          candidate.mimeType,
+        ),
+        probeRange(
+          candidate.url,
+          candidate.userAgent,
+          candidate.headers,
+          DEEP_PROBE_RANGE,
+          candidate.mimeType,
+        ),
+      ]);
+
+      if (rangeMid.status === 403 || rangeStart.status === 403) {
+        errors.push(`${candidate.resolver}: 403 at ${rangeMid.status === 403 ? '1.5 MiB' : '0-1 KiB'} probe`);
+        markClientDegraded(clientId);
+        // Clear paired visitorData + poToken together when any 403 hits
+        if (clientId === 'VISIONOS') {
+          cachedVisionOsVisitor = null;
+        } else if (clientId === 'IOS') {
+          cachedIosVisitor = null;
+        } else {
+          cachedVisitorData = '';
+          if (isPluginAvailable('YouTubeCipher')) {
+            await YouTubeCipher.onStreamRejected().catch(() => {});
+          }
+        }
+        continue;
+      }
+
+      if (rangeMid.status === 200 || rangeMid.status === 206) {
+        sessionDeepProbePassed = true;
+        workingStreamClient = clientId;
+      }
+      return { stream: candidate, errors, rangeStart, rangeMid };
+    }
+
+    workingStreamClient = clientId;
+    return { stream: candidate, errors };
+  }
+
+  return { stream: null, errors };
+}
+
+/**
  * Resolves a fresh YouTube audio stream URL.
- * On Android native: uses `WEB_REMIX` -> `WEB` with `zemer-cipher` PO tokens,
- * signature cipher deobfuscation, and `n`-parameter transformation.
- * For `preferContainer === 'mp4'` (downloads / Save to Phone), NEVER falls back to
- * non-WEB/Piped clients because they return HTTP 403 at the 1 MiB cutoff.
+ * On Android native: cascades `VISIONOS` -> `IOS` -> `WEB_REMIX` (+ `WEB` w/ `zemer-cipher` PO token)
+ * and deep-probes `Range: bytes=1572864-1573887` on the first track of a session.
+ * For `preferContainer === 'mp4'` (downloads / Save to Phone), NEVER falls back to Piped.
  */
 export async function resolveYouTubeStream(
   videoId: string,
@@ -1114,11 +1617,14 @@ export async function resolveYouTubeStream(
 
   const prefer = options.preferContainer || 'auto';
 
-  // 1) Native Android: Direct phone-IP WEB_REMIX -> WEB with zemer-cipher
+  // 1) Native Android: multi-client cascade VISIONOS -> IOS -> WEB_REMIX (+ WEB)
   if (Capacitor.isNativePlatform()) {
-    const { stream } = await nativeWebCipherStreams(videoId, { ...options, preferContainer: prefer });
+    const { stream } = await resolveMultiClientNativeStream(videoId, {
+      ...options,
+      preferContainer: prefer,
+    });
     if (stream) return stream;
-    // Never fall back to Piped / non-WEB clients for mp4 downloads (they always 403 at 1 MiB)
+    // Never fall back to Piped for mp4 downloads (they always 403 at 1 MiB)
     if (prefer === 'mp4') return null;
     return nativePipedStreamsFallback(videoId, options.customInstances, prefer);
   }
@@ -1274,11 +1780,18 @@ export async function runYouTubeDiagnostic(
 
     let resolved: ResolvedYouTubeStream | null = null;
     let resolveErrors: string[] = [];
+    let probedStart: { status?: number; label: string } | undefined;
+    let probedMid: { status?: number; label: string } | undefined;
 
     if (Capacitor.isNativePlatform()) {
-      const attempt = await nativeWebCipherStreams(sample.videoId);
+      const attempt = await resolveMultiClientNativeStream(sample.videoId, {
+        customInstances,
+        forceDeepProbe: true,
+      });
       resolved = attempt.stream;
       resolveErrors = attempt.errors;
+      probedStart = attempt.rangeStart;
+      probedMid = attempt.rangeMid;
       if (!resolved) {
         resolved = await nativePipedStreamsFallback(sample.videoId, customInstances);
       }
@@ -1313,16 +1826,25 @@ export async function runYouTubeDiagnostic(
       ? Math.max(0, Math.round((resolved.expiresAt - Date.now()) / 60000))
       : undefined;
 
-    const [rangeStart, rangeMid] = await Promise.all([
-      probeRange(resolved.url, resolved.userAgent, resolved.headers, 'bytes=0-1024', resolved.mimeType),
-      probeRange(
-        resolved.url,
-        resolved.userAgent,
-        resolved.headers,
-        'bytes=1500000-1501024',
-        resolved.mimeType,
-      ),
-    ]);
+    const [rangeStart, rangeMid] =
+      probedStart && probedMid
+        ? [probedStart, probedMid]
+        : await Promise.all([
+            probeRange(
+              resolved.url,
+              resolved.userAgent,
+              resolved.headers,
+              'bytes=0-1023',
+              resolved.mimeType,
+            ),
+            probeRange(
+              resolved.url,
+              resolved.userAgent,
+              resolved.headers,
+              DEEP_PROBE_RANGE,
+              resolved.mimeType,
+            ),
+          ]);
 
     const startOk =
       rangeStart.status === 200 ||

@@ -1,7 +1,13 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Heart, Pin, Play, RefreshCw, Sparkles } from 'lucide-react';
+import { Flame, Heart, MoreVertical, Pin, Play, RefreshCw, Sparkles } from 'lucide-react';
 import type { HomeSection, Track } from '../types/music';
 import { loadHomeFeed } from '../services/musicProvider';
+import {
+  filterAndRankTracks,
+  getNotInterestedRevision,
+  isTrackDismissed,
+  subscribeNotInterested,
+} from '../services/notInterestedStore';
 import {
   buildMadeForYouMix,
   buildSmartSpeedDialTracks,
@@ -113,13 +119,22 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [aiDjOpen, setAiDjOpen] = useState(false);
   const [dialPage, setDialPage] = useState(0);
+  const [niRev, setNiRev] = useState<number>(() => getNotInterestedRevision());
+
+  useEffect(() => subscribeNotInterested(setNiRev), []);
 
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
 
   const sourceMode = settings.sourceMode || 'both';
-  const favoriteStat = useMemo(() => getFavoriteSong(), [statsRevision]);
-  const topTracks = useMemo(() => getTopTracks(20).map((s) => s.track), [statsRevision]);
+  const favoriteStat = useMemo(() => {
+    const top = getFavoriteSong();
+    return top && !isTrackDismissed(top.track) ? top : null;
+  }, [statsRevision, niRev]);
+  const topTracks = useMemo(
+    () => filterAndRankTracks(getTopTracks(20).map((s) => s.track)),
+    [statsRevision, niRev],
+  );
 
   const fetchFeed = async (isRefresh = false) => {
     if (isRefresh) {
@@ -159,14 +174,31 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       .catch(() => {});
   }, [sections.length, sourceMode, settings.preferredQuality, settings.saavnApiOverride, settings.pipedInstances]);
 
-  const allFeedTracks = useMemo(() => sections.flatMap((s) => s.tracks), [sections]);
+  const visibleSections = useMemo(
+    () =>
+      sections
+        .map((sec) => ({ ...sec, tracks: filterAndRankTracks(sec.tracks) }))
+        .filter((sec) => sec.tracks.length > 0),
+    [sections, niRev],
+  );
 
-  // Smart deduplicated Speed Dial list obeying active sourceMode
+  const visibleMadeForYouTracks = useMemo(
+    () => filterAndRankTracks(madeForYou?.tracks || []),
+    [madeForYou, niRev],
+  );
+
+  const allFeedTracks = useMemo(
+    () => visibleSections.flatMap((s) => s.tracks),
+    [visibleSections],
+  );
+
+  // Smart deduplicated Speed Dial list obeying active sourceMode & instant Not Interested backfill
   const speedDialTracks = useMemo(() => {
     const allowed = (t: Track) =>
-      sourceMode === 'both' ||
-      t.source === 'local' ||
-      (sourceMode === 'youtube' ? t.source === 'youtube' : t.source === 'saavn');
+      !isTrackDismissed(t) &&
+      (sourceMode === 'both' ||
+        t.source === 'local' ||
+        (sourceMode === 'youtube' ? t.source === 'youtube' : t.source === 'saavn'));
     return dedupeTracks(
       buildSmartSpeedDialTracks({
         pinnedTracks: pinnedTracks.filter(allowed),
@@ -176,7 +208,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         limit: 27,
       }),
     );
-  }, [pinnedTracks, likedSongs, recentlyPlayed, allFeedTracks, statsRevision, sourceMode]);
+  }, [pinnedTracks, likedSongs, recentlyPlayed, allFeedTracks, statsRevision, sourceMode, niRev]);
 
   // Split into up to 3 pages of 9 tiles (3×3)
   const speedDialPages = useMemo(() => {
@@ -445,7 +477,11 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
           <button
             type="button"
             onClick={() => {
-              const pool = madeForYou?.tracks?.length ? madeForYou.tracks : topTracks.length ? topTracks : allFeedTracks;
+              const pool = visibleMadeForYouTracks.length
+                ? visibleMadeForYouTracks
+                : topTracks.length
+                  ? topTracks
+                  : allFeedTracks;
               if (pool.length > 0) playTrack(pool[0], pool);
             }}
             className="ios-glass-tile rounded-2xl p-3 text-left flex items-center gap-2.5 active:scale-[0.97] transition-transform min-w-0"
@@ -458,7 +494,9 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                 Made For You
               </p>
               <p className="truncate text-[11px] text-white/65 mt-0.5">
-                {madeForYou?.tracks?.length ? `${madeForYou.tracks.length} mix` : 'Smart mix'}
+                {visibleMadeForYouTracks.length
+                  ? `${visibleMadeForYouTracks.length} mix`
+                  : 'Smart mix'}
               </p>
             </div>
           </button>
@@ -489,7 +527,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       </section>
 
       {/* Loading Skeleton Carousels */}
-      {loading && sections.length === 0 && (
+      {loading && visibleSections.length === 0 && (
         <div className="space-y-6">
           {[0, 1].map((idx) => (
             <div key={idx}>
@@ -509,7 +547,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       )}
 
       {/* API Unreachable State */}
-      {!loading && sections.length === 0 && (
+      {!loading && visibleSections.length === 0 && (
         <div className="ios-surface rounded-2xl p-6 text-center">
           <p className="font-display text-base font-bold text-white mb-1">
             Feed unreachable — Retry
@@ -538,7 +576,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
 
       {/* Compact Premium Horizontal Carousels (~2.7 cards visible) */}
       <div className="space-y-6">
-        {sections.map((section) => (
+        {visibleSections.map((section) => (
           <section key={section.id} aria-labelledby={`sec-${section.id}`}>
             <div className="flex items-baseline justify-between mb-2.5">
               <div className="min-w-0">
@@ -583,6 +621,18 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                         isActive={active}
                         isPlaying={isPlaying}
                       />
+
+                      <button
+                        type="button"
+                        aria-label={`Options for ${track.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openActionSheet(track);
+                        }}
+                        className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/55 backdrop-blur-sm flex items-center justify-center text-white/85 hover:text-white active:scale-90 transition-transform"
+                      >
+                        <MoreVertical className="w-3.5 h-3.5" />
+                      </button>
 
                       <button
                         type="button"

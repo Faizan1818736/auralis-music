@@ -1,7 +1,12 @@
 import { useEffect, useRef, type RefObject } from 'react';
-import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import type { AppStyleId, ExtractedPalette, ReactiveLightsMode, Track } from '../types/music';
-import { NativeAudio, type AudioVisualizerFrameEvent } from '../services/nativePlugins';
+import {
+  acquireVisualizer,
+  releaseVisualizer,
+  subscribeReactiveLightsSignal,
+  visualizerBridge,
+  type ReactiveLightsSignal,
+} from '../services/visualizerBridge';
 import {
   buildMoodPalette,
   classifyLiveMood,
@@ -14,58 +19,7 @@ import {
   type RgbTuple,
 } from '../utils/moodLighting';
 
-export interface ReactiveLightsSignal {
-  active: boolean;
-  liveFrames: boolean;
-  bass: number;
-  mid: number;
-  energy: number;
-  beat: number;
-  mood: LightingMood;
-  framesPerSec: number;
-  updatedAt: number;
-}
-
-const DEFAULT_SIGNAL: ReactiveLightsSignal = {
-  active: false,
-  liveFrames: false,
-  bass: 0,
-  mid: 0,
-  energy: 0,
-  beat: 0,
-  mood: 'romantic',
-  framesPerSec: 0,
-  updatedAt: 0,
-};
-
-let currentSignal: ReactiveLightsSignal = { ...DEFAULT_SIGNAL };
-const signalListeners = new Set<(sig: ReactiveLightsSignal) => void>();
-
-function publishSignal(next: ReactiveLightsSignal) {
-  currentSignal = next;
-  if (signalListeners.size === 0) return;
-  for (const cb of signalListeners) {
-    try {
-      cb(next);
-    } catch {
-      // ignore subscriber errors
-    }
-  }
-}
-
-export function getReactiveLightsSignal(): ReactiveLightsSignal {
-  return currentSignal;
-}
-
-export function subscribeReactiveLightsSignal(
-  listener: (sig: ReactiveLightsSignal) => void,
-): () => void {
-  signalListeners.add(listener);
-  listener(currentSignal);
-  return () => {
-    signalListeners.delete(listener);
-  };
-}
+export { subscribeReactiveLightsSignal, type ReactiveLightsSignal };
 
 interface ReactiveAuraLayerProps {
   mode: ReactiveLightsMode;
@@ -83,9 +37,9 @@ interface ReactiveAuraLayerProps {
 /**
  * Bold, GPU-accelerated live beat & mood reactive aura placed above the base dark backdrop
  * and strictly below album art, lyrics, and controls (`mix-blend-screen`, `pointer-events-none`).
- * - Returns `null` immediately when `mode === 'off'` (and ensures native visualizer is disabled).
- * - Uses dynamic 2.5-second auto-gain normalization so even softly mastered tracks react vividly.
- * - ZERO React re-renders per frame: writes directly to CSS custom properties inside rAF.
+ * - Subscribes exclusively via singleton `visualizerBridge` (zero direct NativeAudio calls).
+ * - ONE stable rAF loop reading dynamic state from refs so ticks/buffering never restart the loop.
+ * - Pauses rAF cleanly after settling when paused or `document.hidden` to save battery.
  */
 export function ReactiveAuraLayer({
   mode,
@@ -101,20 +55,22 @@ export function ReactiveAuraLayer({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const artColorsRef = useRef<ArtworkColors | null>(null);
   const metaMoodRef = useRef<LightingMood>('romantic');
+  const wakeRef = useRef<(() => void) | null>(null);
   const propsRef = useRef({ mode, intensityPct, isPlaying, isVisible, adaptivePalette, artworkPopRef });
   propsRef.current = { mode, intensityPct, isPlaying, isVisible, adaptivePalette, artworkPopRef };
 
-  // Ensure native visualizer is strictly disabled whenever mode === 'off'
+  // Reset album art scale immediately when mode === 'off'
   useEffect(() => {
     if (mode !== 'off') return;
     if (artworkPopRef?.current) {
       artworkPopRef.current.style.setProperty('--aura-art-scale', '1');
     }
-    publishSignal({ ...DEFAULT_SIGNAL, active: false, updatedAt: Date.now() });
-    if (Capacitor.isNativePlatform()) {
-      NativeAudio.setVisualizerActive({ active: false }).catch(() => {});
-    }
   }, [mode, artworkPopRef]);
+
+  // Wake paused rAF loop whenever playback resumes or user adjusts intensity/mode
+  useEffect(() => {
+    wakeRef.current?.();
+  }, [isPlaying, intensityPct, mode]);
 
   // Extract 24x24 artwork colors & metadata mood bias per track
   useEffect(() => {
@@ -127,7 +83,10 @@ export function ReactiveAuraLayer({
       track.artworkUrl || track.originalArtworkUrl,
       adaptivePalette,
     ).then((colors) => {
-      if (!cancelled) artColorsRef.current = colors;
+      if (!cancelled) {
+        artColorsRef.current = colors;
+        wakeRef.current?.();
+      }
     });
 
     return () => {
@@ -135,101 +94,50 @@ export function ReactiveAuraLayer({
     };
   }, [mode, track.id, track.artworkUrl, track.originalArtworkUrl, lyricsHint, adaptivePalette]);
 
-  // Native audio tap lifecycle + dynamic auto-gain + zero-rerender rAF smoothing loop
+  // Singleton bridge lease + ONE stable zero-rerender rAF smoothing loop
   useEffect(() => {
     if (mode === 'off' || !isVisible) {
-      if (artworkPopRef?.current) {
-        artworkPopRef.current.style.setProperty('--aura-art-scale', '1');
+      if (propsRef.current.artworkPopRef?.current) {
+        propsRef.current.artworkPopRef.current.style.setProperty('--aura-art-scale', '1');
       }
-      if (Capacitor.isNativePlatform()) {
-        NativeAudio.setVisualizerActive({ active: false }).catch(() => {});
-      }
-      publishSignal({ ...DEFAULT_SIGNAL, active: false, updatedAt: Date.now() });
+      wakeRef.current = null;
       return;
     }
 
-    const isNative = Capacitor.isNativePlatform();
-    const shouldStreamNative = isNative && isPlaying;
+    acquireVisualizer();
     let disposed = false;
-    let listenerHandle: PluginListenerHandle | null = null;
     let rafId = 0;
-
-    // Raw target values written by native audioVisualizerFrame (zero setState!)
-    const target = {
-      bass: 0,
-      mid: 0,
-      energy: 0,
-      beat: 0,
-      calmness: 0.55,
-      lastFrameAt: 0,
-      frameCountWindow: 0,
-      fpsWindowStart: performance.now(),
-      fps: 0,
-    };
-
-    // Rolling 2.5-second peak tracker for auto-gain normalization (low noise floor)
-    const peak = {
-      bass: 0.28,
-      mid: 0.26,
-      energy: 0.28,
-    };
-
-    // Fast-attack / slow-decay smoothed normalized values (0..1)
-    const smooth = {
-      bass: 0.12,
-      mid: 0.12,
-      energy: 0.14,
-      beat: 0,
-      calmness: 0.55,
-      opacity: isPlaying ? 0.72 : 0.34,
-    };
 
     // Crossfaded mood RGB colors (~2.5s transition)
     let curC1: RgbTuple = [94, 181, 255];
     let curC2: RgbTuple = [46, 214, 161];
     let curC3: RgbTuple = [110, 90, 246];
     let curBright = 0.78;
-    let curPeriod = 4.8;
     let curBeatGain = 0.58;
+    let curOpacity = propsRef.current.isPlaying ? 0.72 : 0.34;
     let initializedColors = false;
-
+    let pausedSettledFrames = 0;
     let lastTs = performance.now();
-    let lastSignalPushAt = 0;
-    let activeMood: LightingMood = metaMoodRef.current;
 
-    if (isNative) {
-      NativeAudio.setVisualizerActive({ active: shouldStreamNative }).catch(() => {});
-      if (shouldStreamNative) {
-        NativeAudio.addListener('audioVisualizerFrame', (frame: AudioVisualizerFrameEvent) => {
-          const now = performance.now();
-          target.bass = Number.isFinite(frame.bass) ? frame.bass : 0;
-          target.mid = Number.isFinite(frame.mid) ? frame.mid : 0;
-          target.energy = Number.isFinite(frame.energy) ? frame.energy : 0;
-          target.beat = Number.isFinite(frame.beat) ? frame.beat : 0;
-          target.calmness = Number.isFinite(frame.calmness) ? frame.calmness : 0.55;
-          target.lastFrameAt = now;
-          target.frameCountWindow += 1;
-          if (now - target.fpsWindowStart >= 1000) {
-            target.fps = Math.round(
-              (target.frameCountWindow * 1000) / Math.max(1, now - target.fpsWindowStart),
-            );
-            target.frameCountWindow = 0;
-            target.fpsWindowStart = now;
-          }
-        })
-          .then((h) => {
-            if (disposed) {
-              h.remove().catch(() => {});
-            } else {
-              listenerHandle = h;
-            }
-          })
-          .catch(() => {});
+    const startLoop = () => {
+      if (disposed || document.hidden || rafId !== 0) return;
+      pausedSettledFrames = 0;
+      lastTs = performance.now();
+      rafId = window.requestAnimationFrame(tick);
+    };
+    wakeRef.current = startLoop;
+
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        startLoop();
       }
-    }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
 
     const tick = (now: number) => {
-      if (disposed) return;
+      rafId = 0;
+      if (disposed || document.hidden) return;
+
       const dt = Math.min(0.1, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
 
@@ -242,200 +150,131 @@ export function ReactiveAuraLayer({
       } = propsRef.current;
       const el = rootRef.current;
 
-      if (el && curMode !== 'off') {
-        const hasLiveSignal = playing && now - target.lastFrameAt < 500;
+      if (!el || curMode === 'off') return;
 
-        // Rolling 2.5s auto-gain peak decay (time constant ~2.5s, low floor = 0.09)
-        const peakDecay = Math.exp(-dt / 2.5);
-        const normWithAutoGain = (
-          rawVal: number,
-          key: 'bass' | 'mid' | 'energy',
-          floor: number,
-        ): number => {
-          const decayed = Math.max(floor, peak[key] * peakDecay);
-          peak[key] = rawVal > decayed ? rawVal : decayed;
-          if (rawVal <= 0.015) return 0;
-          return Math.max(0, Math.min(1, rawVal / peak[key]));
-        };
+      const snap = visualizerBridge.step(now, playing, metaMoodRef.current);
 
-        // Gentle mood-breathing fallback outside native ExoPlayer or while waiting for frames
-        const breathPhase = (now / 1000) * ((Math.PI * 2) / Math.max(2.8, curPeriod));
-        const breathWave = 0.5 + 0.5 * Math.sin(breathPhase);
-        const counterWave = 0.5 + 0.5 * Math.sin(breathPhase * 0.72 + 1.3);
-        const pulseWave = Math.pow(breathWave, 4);
+      // Classify mood & smoothly crossfade colors over ~2.5s
+      const activeMood = classifyLiveMood(
+        metaMoodRef.current,
+        snap.calmness,
+        snap.energy,
+        snap.beat,
+        snap.liveFrames,
+      );
+      visualizerBridge.setMood(activeMood);
 
-        const desiredBass = !playing
-          ? 0.08
-          : hasLiveSignal
-            ? normWithAutoGain(target.bass, 'bass', 0.09)
-            : 0.28 + breathWave * 0.44;
-        const desiredMid = !playing
-          ? 0.08
-          : hasLiveSignal
-            ? normWithAutoGain(target.mid, 'mid', 0.08)
-            : 0.26 + counterWave * 0.46;
-        const desiredEnergy = !playing
-          ? 0.1
-          : hasLiveSignal
-            ? normWithAutoGain(target.energy, 'energy', 0.1)
-            : 0.30 + breathWave * 0.35;
-        const desiredBeat = !playing
-          ? 0
-          : hasLiveSignal
-            ? Math.max(0, Math.min(1, target.beat * 1.25))
-            : activeMood === 'hype'
-              ? pulseWave * 0.65
-              : activeMood === 'romantic'
-                ? pulseWave * 0.28
-                : counterWave * 0.14;
-        const desiredCalm = hasLiveSignal
-          ? target.calmness
-          : metaMoodRef.current === 'sad'
-            ? 0.82
-            : metaMoodRef.current === 'hype'
-              ? 0.2
-              : 0.52;
+      const art = artColorsRef.current || {
+        primary: pal.primaryRgb.split(',').map(Number) as RgbTuple,
+        secondary: pal.secondaryRgb.split(',').map(Number) as RgbTuple,
+        shadow: pal.tertiaryRgb.split(',').map(Number) as RgbTuple,
+      };
+      const targetPalette = buildMoodPalette(activeMood, art);
 
-        // Fast-attack / slow-decay asymmetric smoothing
-        const interp = (cur: number, dst: number, attackTau: number, decayTau: number) => {
-          const tau = dst > cur ? attackTau : decayTau;
-          const alpha = 1 - Math.exp(-dt / tau);
-          return cur + (dst - cur) * alpha;
-        };
-
-        smooth.bass = interp(smooth.bass, desiredBass, 0.04, 0.22);
-        smooth.mid = interp(smooth.mid, desiredMid, 0.06, 0.28);
-        smooth.energy = interp(smooth.energy, desiredEnergy, 0.08, 0.34);
-        smooth.beat = interp(smooth.beat, desiredBeat, 0.025, 0.18);
-        smooth.calmness = interp(smooth.calmness, desiredCalm, 1.0, 1.0);
-
-        // User brightness/intensity multiplier (50%..200%, default 140%)
-        const userGain = Math.max(0.5, Math.min(2.0, curPct / 100));
-        // Subtle is clearly noticeable; Vibrant is bold & dramatic
-        const modeBase = curMode === 'subtle' ? 0.62 : 1.05;
-        const effectiveGain = modeBase * userGain;
-
-        const targetOpacity = playing
-          ? Math.min(1, curBright * effectiveGain * 0.72)
-          : Math.min(0.45, curBright * effectiveGain * 0.26);
-        smooth.opacity = interp(smooth.opacity, targetOpacity, 0.25, 0.45);
-
-        // Classify mood & smoothly crossfade colors over ~2.5s
-        activeMood = classifyLiveMood(
-          metaMoodRef.current,
-          smooth.calmness,
-          smooth.energy,
-          smooth.beat,
-          hasLiveSignal,
-        );
-
-        const art = artColorsRef.current || {
-          primary: pal.primaryRgb.split(',').map(Number) as RgbTuple,
-          secondary: pal.secondaryRgb.split(',').map(Number) as RgbTuple,
-          shadow: pal.tertiaryRgb.split(',').map(Number) as RgbTuple,
-        };
-        const targetPalette = buildMoodPalette(activeMood, art);
-
-        if (!initializedColors) {
-          curC1 = targetPalette.c1;
-          curC2 = targetPalette.c2;
-          curC3 = targetPalette.c3;
-          curBright = targetPalette.baseBrightness;
-          curPeriod = targetPalette.breathPeriodSec;
-          curBeatGain = targetPalette.beatGain;
-          initializedColors = true;
-        } else {
-          const colorAlpha = 1 - Math.exp(-dt / 0.9);
-          curC1 = mixRgb(curC1, targetPalette.c1, colorAlpha);
-          curC2 = mixRgb(curC2, targetPalette.c2, colorAlpha);
-          curC3 = mixRgb(curC3, targetPalette.c3, colorAlpha);
-          curBright += (targetPalette.baseBrightness - curBright) * colorAlpha;
-          curPeriod += (targetPalette.breathPeriodSec - curPeriod) * colorAlpha;
-          curBeatGain += (targetPalette.beatGain - curBeatGain) * colorAlpha;
-        }
-
-        const beatWeighted = Math.min(1, smooth.beat * curBeatGain);
-        const bassWeighted = Math.min(1, smooth.bass * (0.55 + 0.45 * curBeatGain));
-        const auraScale =
-          1 + bassWeighted * 0.18 * Math.min(1.4, userGain) + beatWeighted * 0.16 * Math.min(1.4, userGain);
-
-        const rawRim =
-          activeMood === 'sad'
-            ? 0.34 + smooth.mid * 0.30 + smooth.bass * 0.16
-            : activeMood === 'romantic'
-              ? 0.30 + bassWeighted * 0.32 + beatWeighted * 0.28
-              : 0.26 + bassWeighted * 0.38 + beatWeighted * 0.56;
-        const rimAlpha = Math.max(0.08, Math.min(0.95, rawRim * effectiveGain * (playing ? 0.72 : 0.32)));
-
-        const beamAlpha = Math.max(
-          0.08,
-          Math.min(
-            0.92,
-            (0.24 + bassWeighted * 0.38 + beatWeighted * 0.46) *
-              effectiveGain *
-              (playing ? 0.65 : 0.22),
-          ),
-        );
-
-        // Crisp beat-synced album-art scale pop (1.00 -> 1.04) in Vibrant mode
-        const artScale =
-          playing && curMode === 'vibrant'
-            ? 1 + Math.min(0.04, (beatWeighted * 0.032 + bassWeighted * 0.014) * Math.min(1.3, userGain))
-            : playing && curMode === 'subtle'
-              ? 1 + Math.min(0.018, beatWeighted * 0.016)
-              : 1;
-
-        el.style.setProperty('--aura-bass', smooth.bass.toFixed(3));
-        el.style.setProperty('--aura-mid', smooth.mid.toFixed(3));
-        el.style.setProperty('--aura-beat', beatWeighted.toFixed(3));
-        el.style.setProperty('--aura-energy', smooth.energy.toFixed(3));
-        el.style.setProperty('--aura-scale', auraScale.toFixed(4));
-        el.style.setProperty('--aura-opacity', smooth.opacity.toFixed(3));
-        el.style.setProperty('--aura-rim-opacity', rimAlpha.toFixed(3));
-        el.style.setProperty('--aura-beam-opacity', beamAlpha.toFixed(3));
-        el.style.setProperty('--aura-c1', rgbToCss(curC1));
-        el.style.setProperty('--aura-c2', rgbToCss(curC2));
-        el.style.setProperty('--aura-c3', rgbToCss(curC3));
-
-        if (popRef?.current) {
-          popRef.current.style.setProperty('--aura-art-scale', artScale.toFixed(4));
-        }
-
-        // Throttled live diagnostics readout (~4 Hz only when Settings subscribed)
-        if (now - lastSignalPushAt > 250) {
-          lastSignalPushAt = now;
-          publishSignal({
-            active: true,
-            liveFrames: hasLiveSignal,
-            bass: smooth.bass,
-            mid: smooth.mid,
-            energy: smooth.energy,
-            beat: beatWeighted,
-            mood: activeMood,
-            framesPerSec: hasLiveSignal ? target.fps : 0,
-            updatedAt: Date.now(),
-          });
-        }
+      if (!initializedColors) {
+        curC1 = targetPalette.c1;
+        curC2 = targetPalette.c2;
+        curC3 = targetPalette.c3;
+        curBright = targetPalette.baseBrightness;
+        curBeatGain = targetPalette.beatGain;
+        initializedColors = true;
+      } else {
+        const colorAlpha = 1 - Math.exp(-dt / 0.9);
+        curC1 = mixRgb(curC1, targetPalette.c1, colorAlpha);
+        curC2 = mixRgb(curC2, targetPalette.c2, colorAlpha);
+        curC3 = mixRgb(curC3, targetPalette.c3, colorAlpha);
+        curBright += (targetPalette.baseBrightness - curBright) * colorAlpha;
+        curBeatGain += (targetPalette.beatGain - curBeatGain) * colorAlpha;
       }
 
-      rafId = window.requestAnimationFrame(tick);
+      // User brightness/intensity multiplier (50%..200%, default 140%)
+      const userGain = Math.max(0.5, Math.min(2.0, curPct / 100));
+      const modeBase = curMode === 'subtle' ? 0.62 : 1.05;
+      const effectiveGain = modeBase * userGain;
+
+      const targetOpacity = playing
+        ? Math.min(1, curBright * effectiveGain * 0.72)
+        : Math.min(0.42, curBright * effectiveGain * 0.24);
+      const opTau = targetOpacity > curOpacity ? 0.24 : 0.38;
+      curOpacity += (targetOpacity - curOpacity) * (1 - Math.exp(-dt / opTau));
+
+      const beatWeighted = Math.min(1, snap.beat * curBeatGain);
+      const bassWeighted = Math.min(1, snap.bass * (0.55 + 0.45 * curBeatGain));
+      const auraScale =
+        1 +
+        bassWeighted * 0.18 * Math.min(1.4, userGain) +
+        beatWeighted * 0.16 * Math.min(1.4, userGain);
+
+      const rawRim =
+        activeMood === 'sad'
+          ? 0.34 + snap.mid * 0.30 + snap.bass * 0.16
+          : activeMood === 'romantic'
+            ? 0.30 + bassWeighted * 0.32 + beatWeighted * 0.28
+            : 0.26 + bassWeighted * 0.38 + beatWeighted * 0.56;
+      const rimAlpha = Math.max(0.08, Math.min(0.95, rawRim * effectiveGain * (playing ? 0.72 : 0.30)));
+
+      const beamAlpha = Math.max(
+        0.08,
+        Math.min(
+          0.92,
+          (0.24 + bassWeighted * 0.38 + beatWeighted * 0.46) *
+            effectiveGain *
+            (playing ? 0.65 : 0.20),
+        ),
+      );
+
+      // Crisp beat-synced album-art scale pop (1.00 -> 1.04) in Vibrant mode
+      const artScale =
+        playing && curMode === 'vibrant'
+          ? 1 + Math.min(0.04, (beatWeighted * 0.032 + bassWeighted * 0.014) * Math.min(1.3, userGain))
+          : playing && curMode === 'subtle'
+            ? 1 + Math.min(0.018, beatWeighted * 0.016)
+            : 1;
+
+      el.style.setProperty('--aura-bass', snap.bass.toFixed(3));
+      el.style.setProperty('--aura-mid', snap.mid.toFixed(3));
+      el.style.setProperty('--aura-beat', beatWeighted.toFixed(3));
+      el.style.setProperty('--aura-energy', snap.energy.toFixed(3));
+      el.style.setProperty('--aura-scale', auraScale.toFixed(4));
+      el.style.setProperty('--aura-opacity', curOpacity.toFixed(3));
+      el.style.setProperty('--aura-rim-opacity', rimAlpha.toFixed(3));
+      el.style.setProperty('--aura-beam-opacity', beamAlpha.toFixed(3));
+      el.style.setProperty('--aura-c1', rgbToCss(curC1));
+      el.style.setProperty('--aura-c2', rgbToCss(curC2));
+      el.style.setProperty('--aura-c3', rgbToCss(curC3));
+
+      if (popRef?.current) {
+        popRef.current.style.setProperty('--aura-art-scale', artScale.toFixed(4));
+      }
+
+      if (!playing) {
+        pausedSettledFrames += 1;
+        if (pausedSettledFrames > 45 && Math.abs(curOpacity - targetOpacity) < 0.012 && snap.beat < 0.02) {
+          // Settled cleanly while paused: stop scheduling rAF until play/update wakes it
+          return;
+        }
+      } else {
+        pausedSettledFrames = 0;
+      }
+
+      if (!disposed && !document.hidden) {
+        rafId = window.requestAnimationFrame(tick);
+      }
     };
 
-    rafId = window.requestAnimationFrame(tick);
+    startLoop();
 
     return () => {
       disposed = true;
-      window.cancelAnimationFrame(rafId);
-      listenerHandle?.remove().catch(() => {});
-      if (artworkPopRef?.current) {
-        artworkPopRef.current.style.setProperty('--aura-art-scale', '1');
+      wakeRef.current = null;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (propsRef.current.artworkPopRef?.current) {
+        propsRef.current.artworkPopRef.current.style.setProperty('--aura-art-scale', '1');
       }
-      if (isNative) {
-        NativeAudio.setVisualizerActive({ active: false }).catch(() => {});
-      }
-      publishSignal({ ...DEFAULT_SIGNAL, active: false, updatedAt: Date.now() });
+      releaseVisualizer();
     };
-  }, [mode, isVisible, isPlaying, artworkPopRef]);
+  }, [mode, isVisible]);
 
   if (mode === 'off') return null;
 

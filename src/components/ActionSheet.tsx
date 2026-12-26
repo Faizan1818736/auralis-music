@@ -15,6 +15,7 @@ import {
   Plus,
   Share2,
   SlidersHorizontal,
+  ThumbsDown,
   Trash2,
   X,
 } from 'lucide-react';
@@ -45,7 +46,7 @@ export function ActionSheet() {
     openEq,
   } = useLibrary();
 
-  const { playTrack, addPlayNext, addToQueue, switchAudioSource } = usePlayer();
+  const { playTrack, addPlayNext, addToQueue, switchAudioSource, markNotInterested } = usePlayer();
   const [newPlaylistName, setNewPlaylistName] = useState('');
 
   // Priority 100 — Dialogs & Menus close before NowPlayingSheet
@@ -263,6 +264,19 @@ export function ActionSheet() {
                   fill={isLiked(actionSheetTrack.id) ? 'currentColor' : 'none'}
                 />
                 {isLiked(actionSheetTrack.id) ? 'Remove from Liked Songs' : 'Like Song'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const t = actionSheetTrack;
+                  closeActionSheet();
+                  markNotInterested(t);
+                }}
+                className="flex items-center gap-3.5 px-3 py-3 rounded-2xl text-left text-[15px] font-medium text-rose-200 hover:bg-rose-500/15 active:bg-rose-500/20 transition-colors"
+              >
+                <ThumbsDown className="w-5 h-5 text-rose-300" />
+                Not Interested
               </button>
 
               <button

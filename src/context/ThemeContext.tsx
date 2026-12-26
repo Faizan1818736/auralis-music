@@ -1,5 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { AppStyleId, ExtractedPalette, GlassMode, ReactiveLightsMode, ThemeId } from '../types/music';
+import type {
+  AppStyleId,
+  ExtractedPalette,
+  GlassMode,
+  LightsStyle,
+  ReactiveLightsMode,
+  ThemeId,
+} from '../types/music';
 import { DEFAULT_ADAPTIVE_PALETTE, deterministicPalette, extractPaletteFromImage } from '../utils/colorExtractor';
 
 export interface ThemeDefinition {
@@ -79,6 +86,7 @@ const GLASS_BLUR_STORAGE_KEY = 'auralis_glass_blur';
 const APP_STYLE_STORAGE_KEY = 'auralis_app_style';
 export const REACTIVE_LIGHTS_STORAGE_KEY = 'auralis_reactive_lights';
 export const LIGHTS_INTENSITY_STORAGE_KEY = 'auralis_lights_intensity';
+export const LIGHTS_STYLE_STORAGE_KEY = 'auralis_lights_style';
 export const DEFAULT_LIGHTS_INTENSITY = 140;
 export const DEFAULT_GLASS_BLUR_PX = 18;
 
@@ -95,6 +103,8 @@ interface ThemeContextValue {
   setReactiveLightsMode: (mode: ReactiveLightsMode) => void;
   lightsIntensity: number;
   setLightsIntensity: (pct: number) => void;
+  lightsStyle: LightsStyle;
+  setLightsStyle: (style: LightsStyle) => void;
   adaptivePalette: ExtractedPalette;
   updateAdaptiveFromArtwork: (artworkUrl: string, seed?: string) => void;
 }
@@ -175,6 +185,20 @@ function readInitialLightsIntensity(): number {
   return DEFAULT_LIGHTS_INTENSITY;
 }
 
+function readInitialLightsStyle(): LightsStyle {
+  try {
+    const saved = localStorage.getItem(LIGHTS_STYLE_STORAGE_KEY);
+    if (saved === 'aura' || saved === 'electric_waves' || saved === 'both') return saved;
+    if (saved === 'corners') {
+      localStorage.setItem(LIGHTS_STYLE_STORAGE_KEY, 'electric_waves');
+      return 'electric_waves';
+    }
+  } catch {
+    // ignore
+  }
+  return 'both';
+}
+
 function applyAdaptiveVars(palette: ExtractedPalette) {
   const root = document.documentElement;
   root.style.setProperty('--adaptive-primary', palette.primary);
@@ -194,6 +218,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     readInitialReactiveLights,
   );
   const [lightsIntensity, setLightsIntensityState] = useState<number>(readInitialLightsIntensity);
+  const [lightsStyle, setLightsStyleState] = useState<LightsStyle>(readInitialLightsStyle);
   const [adaptivePalette, setAdaptivePalette] = useState<ExtractedPalette>(DEFAULT_ADAPTIVE_PALETTE);
 
   const setTheme = useCallback((next: ThemeId) => {
@@ -247,6 +272,15 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setLightsIntensityState(clamped);
     try {
       localStorage.setItem(LIGHTS_INTENSITY_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setLightsStyle = useCallback((next: LightsStyle) => {
+    setLightsStyleState(next);
+    try {
+      localStorage.setItem(LIGHTS_STYLE_STORAGE_KEY, next);
     } catch {
       // ignore
     }
@@ -306,6 +340,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setReactiveLightsMode,
       lightsIntensity,
       setLightsIntensity,
+      lightsStyle,
+      setLightsStyle,
       adaptivePalette,
       updateAdaptiveFromArtwork,
     }),
@@ -322,6 +358,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setReactiveLightsMode,
       lightsIntensity,
       setLightsIntensity,
+      lightsStyle,
+      setLightsStyle,
       adaptivePalette,
       updateAdaptiveFromArtwork,
     ],

@@ -47,6 +47,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hapticsEnabled: true,
 };
 
+export interface ToastPayload {
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+  durationMs?: number;
+}
+
 interface LibraryContextValue {
   likedSongs: Track[];
   isLiked: (trackId: string) => boolean;
@@ -70,7 +77,12 @@ interface LibraryContextValue {
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
   toast: string | null;
-  showToast: (message: string) => void;
+  toastPayload: ToastPayload | null;
+  showToast: (
+    message: string,
+    options?: { actionLabel?: string; onAction?: () => void; durationMs?: number },
+  ) => void;
+  clearToast: () => void;
   // Listening stats live revision signal
   statsRevision: number;
   notifyStatsChanged: () => void;
@@ -150,7 +162,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [statsRevision, setStatsRevision] = useState(0);
   const [pendingSearchQuery, setPendingSearchQuery] = useState<string | null>(null);
 
-  const [toast, setToast] = useState<string | null>(null);
+  const [toastPayload, setToastPayload] = useState<ToastPayload | null>(null);
   const [actionSheetTrack, setActionSheetTrack] = useState<Track | null>(null);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [isEqOpen, setIsEqOpen] = useState(false);
@@ -181,15 +193,30 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     listLocalTracks().then(setLocalTracks);
   }, []);
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-  }, []);
+  const showToast = useCallback(
+    (
+      message: string,
+      options?: { actionLabel?: string; onAction?: () => void; durationMs?: number },
+    ) => {
+      setToastPayload({
+        message,
+        actionLabel: options?.actionLabel,
+        onAction: options?.onAction,
+        durationMs: options?.durationMs,
+      });
+    },
+    [],
+  );
+
+  const clearToast = useCallback(() => setToastPayload(null), []);
+  const toast = toastPayload?.message ?? null;
 
   useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3000);
+    if (!toastPayload) return;
+    const ms = toastPayload.durationMs ?? 3000;
+    const t = window.setTimeout(() => setToastPayload(null), ms);
     return () => window.clearTimeout(t);
-  }, [toast]);
+  }, [toastPayload]);
 
   const notifyStatsChanged = useCallback(() => setStatsRevision((n) => n + 1), []);
   const triggerSearchQuery = useCallback((query: string) => setPendingSearchQuery(query), []);
@@ -594,7 +621,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       settings,
       updateSettings,
       toast,
+      toastPayload,
       showToast,
+      clearToast,
       statsRevision,
       notifyStatsChanged,
       pendingSearchQuery,
@@ -643,7 +672,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       settings,
       updateSettings,
       toast,
+      toastPayload,
       showToast,
+      clearToast,
       statsRevision,
       notifyStatsChanged,
       pendingSearchQuery,

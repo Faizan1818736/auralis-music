@@ -23,14 +23,22 @@ import {
   Sliders,
   SlidersHorizontal,
   Sparkles,
+  ThumbsDown,
   Trash2,
   Upload,
   Vibrate,
+  X,
   XCircle,
   Zap,
 } from 'lucide-react';
 import { AuralisLogo } from '../components/AuralisLogo';
-import type { AudioQuality, GlassMode, ReactiveLightsMode, SourceMode } from '../types/music';
+import type {
+  AudioQuality,
+  GlassMode,
+  LightsStyle,
+  ReactiveLightsMode,
+  SourceMode,
+} from '../types/music';
 import { APP_STYLE_OPTIONS, THEME_OPTIONS, useTheme } from '../context/ThemeContext';
 import { useLibrary } from '../context/LibraryContext';
 import { triggerHaptic } from '../utils/haptics';
@@ -56,7 +64,14 @@ import {
 import {
   subscribeReactiveLightsSignal,
   type ReactiveLightsSignal,
-} from '../components/ReactiveAuraLayer';
+} from '../services/visualizerBridge';
+import {
+  clearNotInterested,
+  getDismissedTracks,
+  subscribeNotInterested,
+  unhideTrack,
+  type DismissedTrack,
+} from '../services/notInterestedStore';
 import {
   applyDeviceRefreshRate,
   queryDeviceRefreshRates,
@@ -92,6 +107,12 @@ const REACTIVE_LIGHTS_OPTIONS: { id: ReactiveLightsMode; label: string; desc: st
   { id: 'off', label: 'Off', desc: '0% overhead' },
   { id: 'subtle', label: 'Subtle', desc: 'Gentle glow' },
   { id: 'vibrant', label: 'Vibrant', desc: 'Full beat aura' },
+];
+
+const LIGHTS_STYLE_OPTIONS: { id: LightsStyle; label: string; desc: string }[] = [
+  { id: 'aura', label: 'Aura', desc: 'Soft halo & rim' },
+  { id: 'electric_waves', label: 'Electric Waves', desc: 'Waves & bolts' },
+  { id: 'both', label: 'Both', desc: 'Aura + waves' },
 ];
 
 const QUALITY_OPTIONS: { id: AudioQuality; label: string; desc: string }[] = [
@@ -195,6 +216,8 @@ export function SettingsScreen() {
     setReactiveLightsMode,
     lightsIntensity,
     setLightsIntensity,
+    lightsStyle,
+    setLightsStyle,
   } = useTheme();
   const { settings, updateSettings, showToast, openEq, downloads, totalDownloadBytes } =
     useLibrary();
@@ -223,6 +246,10 @@ export function SettingsScreen() {
   const [bundleId, setBundleId] = useState(() => getOtaState().currentBundleId);
   const [otaState, setOtaState] = useState<OtaUiState>(() => getOtaState());
   const [lightsSignal, setLightsSignal] = useState<ReactiveLightsSignal | null>(null);
+  const [dismissedTracks, setDismissedTracks] = useState<DismissedTrack[]>(() =>
+    getDismissedTracks(),
+  );
+  const [notInterestedOpen, setNotInterestedOpen] = useState(false);
 
   const [supportedHz, setSupportedHz] = useState<number[]>([120, 90, 60]);
   const [activeHz, setActiveHz] = useState<number | null>(null);
@@ -250,6 +277,9 @@ export function SettingsScreen() {
     });
     const unsubSig = subscribeReactiveLightsSignal((sig) => {
       setLightsSignal(sig);
+    });
+    const unsubNi = subscribeNotInterested(() => {
+      setDismissedTracks([...getDismissedTracks()]);
     });
 
     getActiveBundleId().then(setBundleId);
@@ -280,6 +310,7 @@ export function SettingsScreen() {
     return () => {
       unsubOta();
       unsubSig();
+      unsubNi();
       stemHandle?.remove().catch(() => {});
     };
   }, []);
@@ -353,6 +384,8 @@ export function SettingsScreen() {
     'auralis_glass_blur',
     'auralis_reactive_lights',
     'auralis_lights_intensity',
+    'auralis_lights_style',
+    'auralis_not_interested_v1',
     'auralis_eq_state',
     'auralis_lyrics_offsets',
     'auralis_play_stats',
@@ -752,6 +785,43 @@ export function SettingsScreen() {
               <span>200%</span>
             </div>
           </div>
+
+          {/* Light Style Selector */}
+          <div className="space-y-2 pt-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[12.5px] font-semibold text-white/90">Light Style</p>
+              <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-white/75">
+                {LIGHTS_STYLE_OPTIONS.find((s) => s.id === lightsStyle)?.label || 'Both'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {LIGHTS_STYLE_OPTIONS.map((opt) => {
+                const active = lightsStyle === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    id={`lights-style-${opt.id}`}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setLightsStyle(opt.id);
+                      showToast(`Light Style: ${opt.label}`);
+                    }}
+                    className={`rounded-2xl py-2.5 px-2 min-h-[54px] text-center transition-colors transition-transform active:scale-95 border ${
+                      active
+                        ? 'bg-accent border-transparent shadow-md'
+                        : 'bg-white/[0.05] border-white/10 text-white/85 hover:bg-white/10'
+                    }`}
+                  >
+                    <p className="text-[12px] font-bold leading-tight">{opt.label}</p>
+                    <p className={`text-[10px] mt-0.5 ${active ? 'opacity-85' : 'text-white/65'}`}>
+                      {opt.desc}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         {/* Color Theme */}
@@ -997,6 +1067,29 @@ export function SettingsScreen() {
             />
           </button>
         </label>
+
+        {/* Not Interested List Manager */}
+        <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/10">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ThumbsDown className="w-4 h-4 text-rose-300 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-semibold text-white">Not Interested List</p>
+              <p className="text-[11.5px] text-white/65 truncate">
+                {dismissedTracks.length === 0
+                  ? 'No hidden songs'
+                  : `${dismissedTracks.length} hidden ${dismissedTracks.length === 1 ? 'song' : 'songs'} · filtered from Home & radio`}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            id="manage-not-interested-btn"
+            onClick={() => setNotInterestedOpen(true)}
+            className="shrink-0 min-h-[40px] rounded-full px-4 py-2 text-[12px] font-bold ios-glass-tile text-white active:scale-95 transition-transform"
+          >
+            Manage ({dismissedTracks.length})
+          </button>
+        </div>
       </AccordionSection>
 
       {/* 3. Downloads & Storage */}
@@ -1475,11 +1568,16 @@ export function SettingsScreen() {
                   <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
                 )}
                 {ytDiag.ok
-                  ? `YouTube · ${ytDiag.resolver || 'Resolved'}`
+                  ? `YouTube · Client: ${ytDiag.resolver || 'Resolved'}`
                   : `YouTube Failed: ${ytDiag.error || ytDiag.rangeMidLabel || ytDiag.rangeStartLabel || 'Unknown error'}`}
               </div>
 
               <div className="flex flex-wrap gap-1.5 text-[10.5px] font-mono">
+                {ytDiag.resolver && (
+                  <span className="rounded-full px-2 py-0.5 border bg-[rgba(var(--accent-rgb),0.16)] border-[var(--accent-primary)]/35 text-white">
+                    Client: {ytDiag.resolver}
+                  </span>
+                )}
                 <span
                   className={`rounded-full px-2 py-0.5 border ${
                     ytDiag.nativeAudioAvailable
@@ -1624,6 +1722,84 @@ export function SettingsScreen() {
           </p>
         </div>
       </section>
+
+      {/* Not Interested Management Modal */}
+      {notInterestedOpen && (
+        <div
+          className="fixed inset-0 z-[140] flex items-end sm:items-center justify-center bg-black/70 animate-fade-in sm:p-4"
+          onClick={() => setNotInterestedOpen(false)}
+        >
+          <div
+            className="w-full max-w-[460px] max-h-[82dvh] flex flex-col ios-glass-strong rounded-t-3xl sm:rounded-3xl p-5 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] animate-slide-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/25 sm:hidden" />
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10">
+              <div>
+                <h3 className="text-[17px] font-bold text-white">Not Interested List</h3>
+                <p className="text-xs text-white/60">
+                  Hidden from Speed Dial, Home shelves & YouTube radio
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotInterestedOpen(false)}
+                aria-label="Close hidden tracks list"
+                className="p-2 rounded-full bg-white/10 text-white/75 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar py-3 space-y-2">
+              {dismissedTracks.length === 0 ? (
+                <p className="py-10 text-center text-sm text-white/55">
+                  No hidden tracks right now.
+                </p>
+              ) : (
+                dismissedTracks.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.06] border border-white/10 px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13.5px] font-semibold text-white">
+                        {item.title}
+                      </p>
+                      <p className="truncate text-[11.5px] text-white/60">{item.artist}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        unhideTrack(item.id);
+                        showToast(`Unhid "${item.title}"`);
+                      }}
+                      className="shrink-0 rounded-full bg-white/12 hover:bg-white/20 px-3 py-1.5 text-[11.5px] font-bold text-white"
+                    >
+                      Unhide
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {dismissedTracks.length > 0 && (
+              <div className="pt-3 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearNotInterested();
+                    showToast('Cleared Not Interested list');
+                  }}
+                  className="w-full min-h-[42px] rounded-2xl bg-rose-500/18 border border-rose-400/30 text-[13px] font-bold text-rose-100 hover:bg-rose-500/25 active:scale-[0.98] transition-transform"
+                >
+                  Clear All ({dismissedTracks.length})
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

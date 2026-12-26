@@ -33,6 +33,11 @@ import {
   searchYouTube,
   searchYouTubeMusic,
 } from './youtubeApi';
+import {
+  filterAndRankTracks,
+  isArtistBlockedAsSeed,
+  isTrackDismissed,
+} from './notInterestedStore';
 
 export function toStreamProxyUrl(rawUrl: string): string {
   if (!rawUrl) return '';
@@ -268,6 +273,11 @@ export async function loadHomeFeed(
 ): Promise<HomeFeedResult> {
   const sourceMode = settings.sourceMode || 'both';
   const cacheKey = `${sourceMode}|${settings.preferredQuality}|${settings.saavnApiOverride.trim()}|${settings.pipedInstances.trim()}`;
+  const filterSections = (secs: HomeSection[]): HomeSection[] =>
+    secs
+      .map((sec) => ({ ...sec, tracks: filterAndRankTracks(sec.tracks) }))
+      .filter((sec) => sec.tracks.length > 0);
+
   if (
     !options.forceRefresh &&
     homeFeedCache &&
@@ -275,11 +285,14 @@ export async function loadHomeFeed(
     homeFeedCache.sections.length > 0 &&
     Date.now() - homeFeedCache.fetchedAt < HOME_CACHE_TTL_MS
   ) {
-    return { sections: homeFeedCache.sections };
+    return { sections: filterSections(homeFeedCache.sections) };
   }
 
+  const eligibleQueries = HOME_QUERIES.filter((cfg) => !isArtistBlockedAsSeed(cfg.query));
+  const activeQueries = eligibleQueries.length > 0 ? eligibleQueries : HOME_QUERIES;
+
   const settled = await Promise.allSettled(
-    HOME_QUERIES.map((cfg) =>
+    activeQueries.map((cfg) =>
       sourceMode === 'youtube'
         ? searchYouTube(cfg.query, {
             customInstances: settings.pipedInstances,
@@ -300,7 +313,7 @@ export async function loadHomeFeed(
     if (result.status === 'fulfilled') {
       const cleaned = dedupeTracks(result.value);
       if (cleaned.length > 0) {
-        const cfg = HOME_QUERIES[idx];
+        const cfg = activeQueries[idx];
         sections.push({
           id: cfg.id,
           title: cfg.title,
@@ -315,11 +328,11 @@ export async function loadHomeFeed(
 
   if (sections.length > 0) {
     homeFeedCache = { key: cacheKey, sections, fetchedAt: Date.now() };
-    return { sections };
+    return { sections: filterSections(sections) };
   }
 
   if (homeFeedCache && homeFeedCache.key === cacheKey && homeFeedCache.sections.length > 0) {
-    return { sections: homeFeedCache.sections, error: firstError || 'Refresh failed' };
+    return { sections: filterSections(homeFeedCache.sections), error: firstError || 'Refresh failed' };
   }
 
   return {
@@ -574,6 +587,8 @@ export async function findAlternateProviderTrack(
  */
 export async function fetchRelatedTracks(track: Track, settings: AppSettings): Promise<Track[]> {
   if (track.source === 'local') return [];
+  // Never seed radio from a dismissed track or heavily penalized artist (penalty >= 3)
+  if (isTrackDismissed(track) || isArtistBlockedAsSeed(track.artist)) return [];
   const sourceMode = settings.sourceMode || 'both';
 
   try {
@@ -584,7 +599,7 @@ export async function fetchRelatedTracks(track: Track, settings: AppSettings): P
         apiOverride: settings.saavnApiOverride,
         limit: 25,
       });
-      return filterOutExistingTracks(saavnRadio, [track]).slice(0, 20);
+      return filterAndRankTracks(filterOutExistingTracks(saavnRadio, [track])).slice(0, 20);
     }
 
     let videoId =
@@ -608,7 +623,7 @@ export async function fetchRelatedTracks(track: Track, settings: AppSettings): P
       track,
       { ...track, id: `yt_${videoId}`, videoId },
     ];
-    return filterOutExistingTracks(radio, exclude);
+    return filterAndRankTracks(filterOutExistingTracks(radio, exclude));
   } catch {
     return [];
   }

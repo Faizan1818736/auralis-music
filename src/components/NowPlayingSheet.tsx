@@ -23,6 +23,7 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  ThumbsDown,
   Trash2,
   Volume2,
   X,
@@ -50,6 +51,7 @@ import { formatTime } from '../utils/format';
 import { TrackArtwork } from './TrackArtwork';
 import { StemMixerPanel } from './StemMixerPanel';
 import { ReactiveAuraLayer } from './ReactiveAuraLayer';
+import { ElectricWaveLayer } from './ElectricWaveLayer';
 
 type SheetMode = 'artwork' | 'lyrics' | 'queue' | 'stems';
 
@@ -83,6 +85,7 @@ export function NowPlayingSheet() {
     removeFromQueue,
     moveQueueItem,
     clearUpcoming,
+    markNotInterested,
   } = usePlayer();
 
   const {
@@ -95,7 +98,7 @@ export function NowPlayingSheet() {
     openActionSheet,
     showToast,
   } = useLibrary();
-  const { adaptivePalette, appStyle, reactiveLightsMode, lightsIntensity } = useTheme();
+  const { adaptivePalette, appStyle, reactiveLightsMode, lightsIntensity, lightsStyle } = useTheme();
 
   const [mode, setMode] = useState<SheetMode>('artwork');
   const [lyrics, setLyrics] = useState<LyricsData | null>(null);
@@ -542,8 +545,8 @@ export function NowPlayingSheet() {
         )}
       </div>
 
-      {/* Live Beat & Mood Reactive Aura (z-[1] screen-blended above dark backdrop/scrim, below controls z-10) */}
-      {reactiveLightsMode !== 'off' && (
+      {/* Live Beat & Mood Reactive Aura / Electric Waves (screen/lighter blended above backdrop, below controls z-10) */}
+      {reactiveLightsMode !== 'off' && (lightsStyle === 'aura' || lightsStyle === 'both') && (
         <ReactiveAuraLayer
           mode={reactiveLightsMode}
           intensityPct={lightsIntensity}
@@ -559,6 +562,21 @@ export function NowPlayingSheet() {
           artworkPopRef={artworkPopRef}
         />
       )}
+      {reactiveLightsMode !== 'off' &&
+        (lightsStyle === 'electric_waves' || lightsStyle === 'both') && (
+          <ElectricWaveLayer
+            mode={reactiveLightsMode}
+            intensityPct={lightsIntensity}
+            track={currentTrack}
+            lyricsHint={
+              lyrics?.plainText ||
+              (lyrics?.synced ? lyrics.lines.slice(0, 6).map((l) => l.text).join(' ') : undefined)
+            }
+            isPlaying={isPlaying}
+            isVisible={isNowPlayingOpen}
+            adaptivePalette={adaptivePalette}
+          />
+        )}
 
       {/* Floating Error Pill (top-14, z-50, never overlaps title/controls) */}
       {playbackError && (
@@ -1013,6 +1031,15 @@ export function NowPlayingSheet() {
                             className="p-1.5 text-white/45 hover:text-white disabled:opacity-20"
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => markNotInterested(track)}
+                            aria-label="Not interested"
+                            title="Not interested"
+                            className="p-1.5 text-white/45 hover:text-rose-300"
+                          >
+                            <ThumbsDown className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"

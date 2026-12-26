@@ -20,6 +20,12 @@ import { getOfflineBlobRecord } from '../services/downloadStore';
 import { NativeAudio } from '../services/nativePlugins';
 import { addListenSeconds, recordValidPlay } from '../services/statsStore';
 import { isStreamUrlExpired } from '../services/youtubeApi';
+import {
+  dismissTrack,
+  filterAndRankTracks,
+  isTrackDismissed,
+  undoDismissTrack,
+} from '../services/notInterestedStore';
 import { dedupeTracks, filterOutExistingTracks } from '../utils/dedupe';
 import { triggerHaptic } from '../utils/haptics';
 import { useLibrary } from './LibraryContext';
@@ -61,6 +67,7 @@ interface PlayerContextValue {
   removeFromQueue: (index: number) => void;
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
   clearUpcoming: () => void;
+  markNotInterested: (track: Track) => void;
   switchAudioSource: (track?: Track) => Promise<void>;
 }
 
@@ -437,9 +444,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // 2) YouTube stream expired or returned 403/error -> cap retries at 2 (no infinite refresh loops):
-      //    Retry 1: force fresh BotGuard PO token + remote player_configs.json refresh (onStreamRejected)
-      //    Retry 2: try alternate client (WEB_REMIX -> WEB) with fresh PO token
+      // 2) YouTube stream expired or returned 403/source error -> auto-failover across clients
+      //    (VISIONOS -> IOS -> WEB_REMIX -> Piped) and resume cleanly at current playback timestamp.
       if (active.source === 'youtube') {
         if (ytRefreshAttemptRef.current.trackId !== active.id) {
           ytRefreshAttemptRef.current = {
@@ -451,12 +457,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
         const wasExpired = isStreamUrlExpired(active.streamUrl, active.streamExpiresAt);
         const attemptNum = ytRefreshAttemptRef.current.count + 1;
-        if (attemptNum <= 2) {
+        if (attemptNum <= 3) {
           const skip = [...ytRefreshAttemptRef.current.skippedResolvers];
-          // On attempt 1, retry with fresh PO token + refreshed player_configs.json first;
-          // on attempt 2, skip the failing client (e.g. WEB_REMIX -> WEB).
+          // If the active stream wasn't simply expired (e.g. HTTP 403 / mid-song block),
+          // immediately skip the failing client so we failover to the next healthy client.
           if (
-            attemptNum === 2 &&
             !wasExpired &&
             active.streamResolver &&
             !skip.includes(active.streamResolver)
@@ -472,11 +477,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           const resumePos = getActiveTime();
           setIsLoadingAudio(true);
           showToast(
-            attemptNum === 1
-              ? httpStatus
-                ? `HTTP ${httpStatus} — refreshing PO token & config (1/2)…`
-                : 'Refreshing YouTube PO token & config (1/2)…'
-              : 'Switching YouTube client (2/2)…',
+            httpStatus === 403
+              ? `HTTP 403 — switching YouTube client (${attemptNum}/3)…`
+              : `Switching YouTube stream client (${attemptNum}/3)…`,
           );
 
           const refreshed = await ensurePlayableTrack(active, stateRef.current.settings, {
@@ -721,10 +724,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         fetchingRelatedForRef.current = track.id;
         fetchRelatedTracks(track, stateRef.current.settings)
           .then((related) => {
-            if (related.length === 0) return;
+            const cleaned = filterAndRankTracks(related);
+            if (cleaned.length === 0) return;
             // Ignore stale radio responses if the user switched to another track
             if (stateRef.current.currentTrack?.id !== track.id) return;
-            const prepared = shuffleRef.current ? fisherYatesShuffle(related) : related;
+            const prepared = shuffleRef.current ? fisherYatesShuffle(cleaned) : cleaned;
             setQueue((prev) => {
               // Preserve current track + anything manually added via Play Next / Add to Queue
               const fresh = filterOutExistingTracks(prepared, prev);
@@ -732,7 +736,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
               const nextQ = [...prev, ...fresh];
               queueRef.current = nextQ;
               if (originalQueueRef.current) {
-                const origFresh = filterOutExistingTracks(related, originalQueueRef.current);
+                const origFresh = filterOutExistingTracks(cleaned, originalQueueRef.current);
                 if (origFresh.length > 0) {
                   originalQueueRef.current = [...originalQueueRef.current, ...origFresh];
                 }
@@ -1403,6 +1407,92 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     showToast('Cleared Up Next queue');
   }, [showToast]);
 
+  const markNotInterested = useCallback(
+    (track: Track) => {
+      triggerHaptic('medium');
+      const prevQueue = [...queueRef.current];
+      const prevOrigQueue = originalQueueRef.current ? [...originalQueueRef.current] : null;
+      const prevIndex = currentIndexRef.current;
+      const prevTrack = stateRef.current.currentTrack;
+      const wasCurrentDismissed = Boolean(
+        prevTrack && (prevTrack.id === track.id || isTrackDismissed(track)),
+      );
+
+      const { entry, alreadyExisted } = dismissTrack(track);
+      const isDismissedMatch = (t: Track) => t.id === track.id || isTrackDismissed(t);
+
+      // Splice all matching occurrences from originalQueue immediately (so toggling Shuffle off never restores it)
+      if (originalQueueRef.current) {
+        originalQueueRef.current = originalQueueRef.current.filter((t) => !isDismissedMatch(t));
+      }
+
+      // Splice all matching occurrences from active queue immediately
+      const nextQueue = queueRef.current.filter((t) => !isDismissedMatch(t));
+      queueRef.current = nextQueue;
+      setQueue(nextQueue);
+
+      const curStillMatches = Boolean(prevTrack && isDismissedMatch(prevTrack));
+      if (curStillMatches) {
+        if (nextQueue.length > 0) {
+          // Pick the track that shifted into prevIndex, or wrap to 0 if repeat=all, else last surviving
+          let nextIdx = prevIndex;
+          if (nextIdx >= nextQueue.length) {
+            nextIdx = repeatModeRef.current === 'all' ? 0 : nextQueue.length - 1;
+          }
+          if (nextIdx < 0) nextIdx = 0;
+          const nextTrack = nextQueue[nextIdx];
+          currentIndexRef.current = nextIdx;
+          setCurrentIndex(nextIdx);
+          setCurrentTrack(nextTrack);
+          recordRecentPlay(nextTrack);
+          void startStream(nextTrack, true);
+        } else {
+          currentIndexRef.current = -1;
+          setCurrentIndex(-1);
+          setCurrentTrack(null);
+          if (activeEngineRef.current === 'native') {
+            NativeAudio.pause().catch(() => {});
+          } else {
+            audioRef.current?.pause();
+          }
+          setIsPlaying(false);
+        }
+      } else if (prevTrack) {
+        const survivingIdx = nextQueue.findIndex((t) => t.id === prevTrack.id);
+        if (survivingIdx >= 0) {
+          currentIndexRef.current = survivingIdx;
+          setCurrentIndex(survivingIdx);
+        }
+      }
+
+      showToast("Won't recommend this again", {
+        actionLabel: alreadyExisted ? undefined : 'Undo',
+        durationMs: 4000,
+        onAction: alreadyExisted
+          ? undefined
+          : () => {
+              undoDismissTrack(entry.id);
+              originalQueueRef.current = prevOrigQueue;
+              queueRef.current = prevQueue;
+              setQueue(prevQueue);
+              if (curStillMatches && prevTrack) {
+                currentIndexRef.current = prevIndex;
+                setCurrentIndex(prevIndex);
+                setCurrentTrack(prevTrack);
+                void startStream(prevTrack, true);
+              } else if (prevTrack && !wasCurrentDismissed) {
+                const idx = prevQueue.findIndex((t) => t.id === prevTrack.id);
+                if (idx >= 0) {
+                  currentIndexRef.current = idx;
+                  setCurrentIndex(idx);
+                }
+              }
+            },
+      });
+    },
+    [recordRecentPlay, showToast, startStream],
+  );
+
   const openNowPlaying = useCallback(() => setIsNowPlayingOpen(true), []);
   const closeNowPlaying = useCallback(() => setIsNowPlayingOpen(false), []);
 
@@ -1501,6 +1591,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       removeFromQueue,
       moveQueueItem,
       clearUpcoming,
+      markNotInterested,
       switchAudioSource,
     }),
     [
@@ -1535,6 +1626,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       removeFromQueue,
       moveQueueItem,
       clearUpcoming,
+      markNotInterested,
       switchAudioSource,
     ],
   );

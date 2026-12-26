@@ -3,6 +3,11 @@ import { dedupeTracks } from '../utils/dedupe';
 import { safeStorageGet, safeStorageSet } from '../utils/format';
 import { searchSaavn } from './saavnApi';
 import { searchYouTube } from './youtubeApi';
+import {
+  filterAndRankTracks,
+  isArtistBlockedAsSeed,
+  isTrackDismissed,
+} from './notInterestedStore';
 
 const STATS_KEY = 'auralis_play_stats';
 const HISTORY_KEY = 'auralis_play_history';
@@ -310,9 +315,9 @@ export function buildSmartSpeedDialTracks(options: {
     ...options.recentlyPlayed,
     ...options.likedSongs,
     ...options.fallbackTracks,
-  ].filter((t) => Boolean(t?.id && t.title));
+  ].filter((t) => Boolean(t?.id && t.title) && !isTrackDismissed(t));
 
-  return dedupeTracks(combined).slice(0, limit);
+  return filterAndRankTracks(dedupeTracks(combined)).slice(0, limit);
 }
 
 export function getFavoriteArtists(limit = 6): ArtistStat[] {
@@ -557,7 +562,7 @@ export async function buildMadeForYouMix(
     }
   }
 
-  const topStats = getTopTracks(8);
+  const topStats = getTopTracks(12).filter((s) => !isTrackDismissed(s.track));
   const topTracks = topStats
     .map((s) => s.track)
     .filter((t) =>
@@ -570,13 +575,16 @@ export async function buildMadeForYouMix(
   const seedArtists = Array.from(
     new Set(
       topStats
-        .slice(0, 5)
+        .slice(0, 8)
         .map((s) => (s.track.artist.split(',')[0] || '').trim())
-        .filter((a) => a && a !== 'Local Device Audio'),
+        .filter((a) => a && a !== 'Local Device Audio' && !isArtistBlockedAsSeed(a)),
     ),
   ).slice(0, 4);
 
-  const queries = seedArtists.length > 0 ? seedArtists : ['Arijit Singh', 'Darshan Raval', 'Bollywood Acoustic'];
+  const fallbackSeeds = ['Arijit Singh', 'Darshan Raval', 'Bollywood Acoustic'].filter(
+    (a) => !isArtistBlockedAsSeed(a),
+  );
+  const queries = seedArtists.length > 0 ? seedArtists : fallbackSeeds.length > 0 ? fallbackSeeds : ['Trending Songs'];
 
   const settled = await Promise.allSettled(
     queries.map((artist) =>
@@ -596,12 +604,12 @@ export async function buildMadeForYouMix(
   const recs: Track[] = [];
   for (const res of settled) {
     if (res.status === 'fulfilled') {
-      recs.push(...res.value);
+      recs.push(...filterAndRankTracks(res.value));
     }
   }
 
   if (recs.length === 0 && options.fallbackTracks?.length) {
-    recs.push(...options.fallbackTracks);
+    recs.push(...filterAndRankTracks(options.fallbackTracks));
   }
 
   const blendedRaw: Track[] = [];
@@ -614,7 +622,7 @@ export async function buildMadeForYouMix(
   }
 
   const mix: MadeForYouMix = {
-    tracks: dedupeTracks(blendedRaw).slice(0, 20),
+    tracks: filterAndRankTracks(dedupeTracks(blendedRaw)).slice(0, 20),
     updatedAt: Date.now(),
     seedArtists: queries,
   };

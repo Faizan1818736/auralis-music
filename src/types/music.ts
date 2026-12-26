@@ -21,6 +21,8 @@ export type GlassMode = 'crystal' | 'frosted' | 'oled-solid';
 
 export type ReactiveLightsMode = 'off' | 'subtle' | 'vibrant';
 
+export type LightsStyle = 'aura' | 'electric_waves' | 'both';
+
 export type RepeatMode = 'off' | 'all' | 'one';
 
 export type AppTab = 'home' | 'search' | 'library' | 'settings';

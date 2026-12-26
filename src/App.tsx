@@ -18,15 +18,33 @@ import { LibraryScreen } from './screens/LibraryScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 
 function ToastBanner() {
-  const { toast } = useLibrary();
-  if (!toast) return null;
+  const { toastPayload, clearToast } = useLibrary();
+  if (!toastPayload) return null;
+  const hasAction = Boolean(toastPayload.actionLabel && toastPayload.onAction);
   return (
     <div
       className="fixed inset-x-0 z-[150] flex justify-center px-4 pointer-events-none"
       style={{ top: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 0.75rem)' }}
     >
-      <div className="ios-glass-strong rounded-full px-4 py-2 text-[13px] font-semibold text-white shadow-2xl animate-fade-in">
-        {toast}
+      <div
+        className={`ios-glass-strong rounded-full px-4 py-2 text-[13px] font-semibold text-white shadow-2xl animate-fade-in flex items-center gap-3 ${
+          hasAction ? 'pointer-events-auto pr-2' : ''
+        }`}
+      >
+        <span className="truncate">{toastPayload.message}</span>
+        {hasAction && (
+          <button
+            type="button"
+            onClick={() => {
+              const fn = toastPayload.onAction;
+              clearToast();
+              fn?.();
+            }}
+            className="shrink-0 rounded-full bg-[var(--accent-primary)] px-3 py-1 text-[12px] font-extrabold text-[#06090f] active:scale-95 transition-transform"
+          >
+            {toastPayload.actionLabel}
+          </button>
+        )}
       </div>
     </div>
   );
