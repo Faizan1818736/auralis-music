@@ -15,7 +15,6 @@ import {
   RefreshCw,
   Repeat,
   Repeat1,
-  Scissors,
   Share2,
   Shuffle,
   SkipBack,
@@ -49,12 +48,11 @@ import { triggerHaptic } from '../utils/haptics';
 import { Capacitor } from '@capacitor/core';
 import { NativeAudio } from '../services/nativePlugins';
 import { TrackArtwork } from './TrackArtwork';
-import { StemMixerPanel } from './StemMixerPanel';
 import { ReactiveAuraLayer } from './ReactiveAuraLayer';
 import { SpectrumWaveLayer } from './SpectrumWaveLayer';
 import { UpNextQueuePanel } from './UpNextQueuePanel';
 
-type SheetMode = 'artwork' | 'lyrics' | 'queue' | 'stems';
+type SheetMode = 'artwork' | 'lyrics' | 'queue';
 
 export function NowPlayingSheet() {
   const {
@@ -1163,8 +1161,6 @@ export function NowPlayingSheet() {
           )}
 
           {mode === 'queue' && <UpNextQueuePanel />}
-
-          {mode === 'stems' && <StemMixerPanel track={currentTrack} />}
         </div>
 
         {/* Bounded 60 FPS Vertical-Ray Spectrum Wave Strip (strictly above title/controls, zero overlap) */}
@@ -1493,7 +1489,7 @@ export function NowPlayingSheet() {
 
           {/* Style-Matched Bottom Tabs / Expandable Lyrics Card */}
           {appStyle === 'youtube_music' ? (
-            <div className="grid grid-cols-3 border-t border-white/10 pt-2.5 -mx-2 text-center">
+            <div className="grid grid-cols-2 border-t border-white/10 pt-2.5 -mx-2 text-center">
               <button
                 type="button"
                 onClick={() => setMode((m) => (m === 'queue' ? 'artwork' : 'queue'))}
@@ -1515,17 +1511,6 @@ export function NowPlayingSheet() {
                 }`}
               >
                 Lyrics
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode((m) => (m === 'stems' ? 'artwork' : 'stems'))}
-                className={`py-1.5 text-[11.5px] font-bold uppercase tracking-wider border-b-2 transition-colors ${
-                  mode === 'stems'
-                    ? 'text-white border-white'
-                    : 'text-white/55 border-transparent hover:text-white/85'
-                }`}
-              >
-                Stems
               </button>
             </div>
           ) : appStyle === 'spotify' ? (
@@ -1549,19 +1534,6 @@ export function NowPlayingSheet() {
                     </p>
                   </div>
                   <MicVocal className="w-4 h-4 text-white/85 shrink-0 ml-2" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setMode((m) => (m === 'stems' ? 'artwork' : 'stems'))}
-                  aria-label="Vocal splitter"
-                  className={`h-[52px] w-12 rounded-2xl flex items-center justify-center border shrink-0 ${
-                    mode === 'stems'
-                      ? 'bg-white text-[#121212] border-transparent'
-                      : 'bg-white/10 text-white border-white/10'
-                  }`}
-                >
-                  <Scissors className="w-4 h-4" />
                 </button>
 
                 <button
@@ -1591,19 +1563,6 @@ export function NowPlayingSheet() {
               >
                 <MicVocal className="w-4 h-4" />
                 Lyrics
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMode((m) => (m === 'stems' ? 'artwork' : 'stems'))}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12px] font-semibold transition-colors transition-transform active:scale-95 ${
-                  mode === 'stems'
-                    ? 'bg-white text-[#08090d] shadow-md'
-                    : 'bg-white/10 text-white/75 hover:bg-white/16'
-                }`}
-              >
-                <Scissors className="w-4 h-4" />
-                Stems
               </button>
 
               <button

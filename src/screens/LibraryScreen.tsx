@@ -67,7 +67,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
     clearPendingPlaylistId,
     openActionSheet,
   } = useLibrary();
-  const { playTrack, currentTrack, isPlaying } = usePlayer();
+  const { playTrack, playCollection, currentTrack, isPlaying } = usePlayer();
 
   const [tab, setTab] = useState<LibraryTab>('collections');
   const [view, setView] = useState<LibraryView>({ type: 'root' });
@@ -273,18 +273,26 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
           </button>
         </header>
 
-        {playlist.tracks.length > 0 && (
-          <div className="mb-4">
-            <button
-              type="button"
-              onClick={() => playTrack(playlist.tracks[0], playlist.tracks)}
-              className="inline-flex items-center gap-2 rounded-full px-6 py-2.5 text-sm font-bold bg-accent shadow-lg active:scale-95 transition-transform"
-            >
-              <Play className="w-4 h-4" fill="currentColor" />
-              Play Playlist
-            </button>
-          </div>
-        )}
+        <div className="mb-4 flex items-center gap-2.5">
+          <button
+            type="button"
+            disabled={playlist.tracks.length === 0}
+            onClick={() => void playCollection(playlist.tracks, 0, { shuffle: false })}
+            className="flex-1 inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold bg-accent shadow-lg active:scale-95 transition-transform disabled:opacity-40"
+          >
+            <Play className="w-4 h-4 translate-x-[0.5px]" fill="currentColor" />
+            Play
+          </button>
+          <button
+            type="button"
+            disabled={playlist.tracks.length === 0}
+            onClick={() => void playCollection(playlist.tracks, 0, { shuffle: true })}
+            className="flex-1 inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold ios-glass-tile text-white hover:bg-white/15 active:scale-95 transition-transform disabled:opacity-40"
+          >
+            <Shuffle className="w-4 h-4 text-[var(--accent-primary)]" />
+            Shuffle
+          </button>
+        </div>
 
         {playlist.tracks.length === 0 ? (
           <div className="ios-surface rounded-[28px] p-8 text-center mt-4">
@@ -555,7 +563,31 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={pl.tracks.length === 0}
+                          aria-label={`Play ${pl.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void playCollection(pl.tracks, 0, { shuffle: false });
+                          }}
+                          className="p-2 rounded-full text-[var(--accent-primary)] hover:bg-white/10 active:scale-90 transition-transform disabled:opacity-30"
+                        >
+                          <Play className="w-4 h-4 translate-x-[0.5px]" fill="currentColor" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pl.tracks.length === 0}
+                          aria-label={`Shuffle ${pl.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void playCollection(pl.tracks, 0, { shuffle: true });
+                          }}
+                          className="p-2 rounded-full text-white/75 hover:text-white hover:bg-white/10 active:scale-90 transition-transform disabled:opacity-30"
+                        >
+                          <Shuffle className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           aria-label={`Rename ${pl.name}`}

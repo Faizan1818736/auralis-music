@@ -100,7 +100,11 @@ interface PlayerContextValue {
   closeNowPlaying: () => void;
   playTrack: (track: Track, contextQueue?: Track[]) => Promise<void>;
   playSingleWithRadio: (track: Track) => Promise<void>;
-  playCollection: (tracks: Track[], startIndex?: number) => Promise<void>;
+  playCollection: (
+    tracks: Track[],
+    startIndex?: number,
+    options?: { shuffle?: boolean },
+  ) => Promise<void>;
   togglePlayPause: () => void;
   playNextTrack: () => void;
   playPrevTrack: () => void;
@@ -1029,12 +1033,35 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   );
 
   const playCollection = useCallback(
-    async (tracks: Track[], startIndex = 0) => {
+    async (tracks: Track[], startIndex = 0, options?: { shuffle?: boolean }) => {
       if (!tracks || tracks.length === 0) return;
+
+      if (options?.shuffle === true) {
+        const cleanQueue = dedupeTracks(tracks);
+        if (cleanQueue.length === 0) return;
+        const shuffledQueue = fisherYatesShuffle(cleanQueue);
+        shuffleRef.current = true;
+        setShuffle(true);
+        originalQueueRef.current = cleanQueue;
+        queueRef.current = shuffledQueue;
+        currentIndexRef.current = 0;
+        setQueue(shuffledQueue);
+        setCurrentIndex(0);
+        setCurrentTrack(shuffledQueue[0]);
+        recordRecentPlay(shuffledQueue[0]);
+        await startStream(shuffledQueue[0], true);
+        return;
+      }
+
+      if (options?.shuffle === false) {
+        shuffleRef.current = false;
+        setShuffle(false);
+      }
+
       const clampedIndex = Math.max(0, Math.min(startIndex, tracks.length - 1));
       await playTrack(tracks[clampedIndex], tracks);
     },
-    [playTrack],
+    [fisherYatesShuffle, playTrack, recordRecentPlay, startStream],
   );
 
   const playIndex = useCallback(

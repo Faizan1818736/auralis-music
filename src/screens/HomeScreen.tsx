@@ -10,13 +10,11 @@ import {
 } from 'lucide-react';
 import type { Track } from '../types/music';
 import {
-  detectTrackLanguage,
   fetchCapsuleShelves,
   fetchHomeDiscovery,
   getCachedCapsuleShelves,
   getCachedHomeDiscovery,
   HOME_CAPSULES,
-  isStrictlyEnglishTrack,
   type BrowseCard,
   type BrowseShelf,
   type HomeCapsuleId,
@@ -365,12 +363,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     }
     try {
       const bundle = await fetchHomeDiscovery({ forceRefresh: isRefresh });
-      const hasAny =
-        bundle.charts.length +
-          bundle.englishCharts.length +
-          bundle.explorePlaylists.length +
-          bundle.newReleases.length >
-        0;
+      const hasAny = bundle.charts.length + bundle.newReleases.length > 0;
       if (hasAny) {
         setDiscovery(bundle);
         setFeedError(null);
@@ -485,7 +478,6 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const mixCards = useMemo<BrowseCard[]>(() => {
     const cards: BrowseCard[] = [];
     const indiaPool = filterAndRankTracks(discovery?.indiaTopSongs || []);
-    const usPool = filterAndRankTracks(discovery?.usTopSongs || []);
     const personalPool = dedupeTracks([...topTracks, ...likedSongs, ...recentlyPlayed]).filter(
       (t) => !isTrackDismissed(t),
     );
@@ -514,7 +506,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       });
     }
 
-    const daily2 = usPool.length >= 4 ? usPool.slice(0, 15) : indiaPool.slice(5, 20);
+    const daily2 = indiaPool.slice(5, 20);
     if (daily2.length > 0) {
       cards.push({
         id: 'mix-daily-02',
@@ -522,17 +514,15 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         kind: 'mix',
         title: 'Daily Mix 02',
         badge: 'Mix 02',
-        subtitle: joinArtists(daily2, 'Global & English blend'),
+        subtitle: joinArtists(daily2, 'Fresh discoveries & hits'),
         artworkUrl: daily2[0].artworkUrl,
         inlineTracks: daily2,
-        language: usPool.length >= 4 ? 'english' : 'other',
       });
     }
 
     const indiePool = dedupeTracks([
-      ...discovery?.explorePlaylists.slice(0, 1).flatMap(() => []) || [],
       ...personalPool.filter((t) => /indie|hip|rap|chill|pop/i.test(`${t.title} ${t.artist} ${t.album}`)),
-      ...usPool.slice(3, 18),
+      ...indiaPool.slice(2, 16),
     ]);
     if (indiePool.length > 0) {
       cards.push({
@@ -599,12 +589,9 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     return ytmArtists.slice(0, 14);
   }, [discovery?.indiaArtists, hasPersonalData, topTracks, statsRevision]);
 
-  // "Recommended Stations" (Artist Radio cards using real YT Music artists / top songs)
+  // "Recommended Stations" (Artist Radio cards using real YT Music artists)
   const stationCards = useMemo<BrowseCard[]>(() => {
-    const pool = [
-      ...(discovery?.indiaArtists || []).slice(0, 6),
-      ...(discovery?.globalArtists || []).slice(0, 4),
-    ];
+    const pool = (discovery?.indiaArtists || []).slice(0, 10);
     const seen = new Set<string>();
     return pool
       .filter((a) => {
@@ -621,27 +608,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         artworkUrl: artist.artworkUrl,
         language: artist.language,
       }));
-  }, [discovery?.indiaArtists, discovery?.globalArtists]);
-
-  // Strictly English Picks & Global Hits (never seeded with Hindi/Haryanvi/Punjabi)
-  const englishPicksSection = useMemo(() => {
-    const strictEnglishUserTracks = [...topTracks, ...likedSongs].filter(
-      (t) => detectTrackLanguage(`${t.title} ${t.artist} ${t.album}`) === 'english' && isStrictlyEnglishTrack(t),
-    );
-    const englishSeedName =
-      strictEnglishUserTracks.length > 0
-        ? (strictEnglishUserTracks[0].artist.split(',')[0] || '').trim()
-        : '';
-    const cards = (discovery?.englishCharts || []).slice(0, 12);
-    const songs = (discovery?.usTopSongs || []).filter(isStrictlyEnglishTrack).slice(0, 12);
-    return {
-      cards,
-      songs,
-      subtitle: englishSeedName
-        ? `US Charts • Inspired by ${englishSeedName}`
-        : 'Strictly English charts & global hits',
-    };
-  }, [discovery?.englishCharts, discovery?.usTopSongs, topTracks, likedSongs]);
+  }, [discovery?.indiaArtists]);
 
   const cancelLongPress = () => {
     if (longPressTimerRef.current !== null) {
@@ -1324,88 +1291,6 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
               >
                 {stationCards.map((card) => (
                   <StationBrowseCard key={card.id} card={card} onOpen={setOpenCard} />
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* 5. English Picks & Global Hits (Strictly US / English) */}
-          {(englishPicksSection.cards.length > 0 || englishPicksSection.songs.length > 0) && (
-            <section aria-labelledby="sec-english-global" className="space-y-3">
-              <div>
-                <h2
-                  id="sec-english-global"
-                  className={`font-display font-bold tracking-tight text-white leading-tight ${
-                    isYtmStyle ? 'text-[19px]' : 'text-[18px]'
-                  }`}
-                >
-                  English Picks & Global Hits
-                </h2>
-                <p className="text-[11.5px] text-white/60 mt-0.5">
-                  {englishPicksSection.subtitle}
-                </p>
-              </div>
-
-              {englishPicksSection.cards.length > 0 && (
-                <div
-                  className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1"
-                  style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
-                >
-                  {englishPicksSection.cards.map((card) => (
-                    <SquareBrowseCard
-                      key={card.id}
-                      card={card}
-                      onOpen={setOpenCard}
-                      isVinylStyle={isVinylStyle}
-                    />
-                  ))}
-                </div>
-              )}
-
-              {englishPicksSection.songs.length > 0 && (
-                <div className="space-y-1">
-                  {englishPicksSection.songs.slice(0, 6).map((track) => (
-                    <TrackRow
-                      key={track.id}
-                      track={track}
-                      isActive={currentTrack?.id === track.id}
-                      isPlaying={isPlaying}
-                      onPlay={() => void playTrack(track, englishPicksSection.songs)}
-                      onMore={() => openActionSheet(track)}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* 6. Party, Chill & Fresh Releases */}
-          {discovery && discovery.explorePlaylists.length > 0 && (
-            <section aria-labelledby="sec-explore" className="space-y-2.5">
-              <div>
-                <h2
-                  id="sec-explore"
-                  className={`font-display font-bold tracking-tight text-white leading-tight ${
-                    isYtmStyle ? 'text-[19px]' : 'text-[18px]'
-                  }`}
-                >
-                  Party, Chill & Mood Playlists
-                </h2>
-                <p className="text-[11.5px] text-white/60 mt-0.5">
-                  Curated mixes straight from YouTube Music
-                </p>
-              </div>
-              <div
-                className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 pb-1"
-                style={{ WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}
-              >
-                {discovery.explorePlaylists.map((card) => (
-                  <SquareBrowseCard
-                    key={card.id}
-                    card={card}
-                    onOpen={setOpenCard}
-                    isVinylStyle={isVinylStyle}
-                  />
                 ))}
               </div>
             </section>

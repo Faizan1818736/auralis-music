@@ -18,7 +18,6 @@ import {
   Palette,
   Radio,
   RefreshCw,
-  Scissors,
   Server,
   ShieldCheck,
   Sliders,
@@ -101,10 +100,7 @@ import {
   applyDeviceRefreshRate,
   NativeAudio,
   queryDeviceRefreshRates,
-  StemSplitter,
   type NativePlaybackStateResult,
-  type StemModelMode,
-  type StemModelStatus,
 } from '../services/nativePlugins';
 import { formatBytes } from '../services/downloadStore';
 import {
@@ -163,11 +159,11 @@ const QUALITY_OPTIONS: { id: AudioQuality; label: string; desc: string }[] = [
 
 type SettingsSectionId = 'display' | 'music' | 'storage' | 'ai' | 'updates' | 'diagnostics';
 
-const SECTIONS_STORAGE_KEY = 'auralis_settings_sections';
+const SECTIONS_STORAGE_KEY = 'auralis_settings_sections_v2';
 
 const DEFAULT_OPEN_SECTIONS: Record<SettingsSectionId, boolean> = {
-  display: true,
-  music: true,
+  display: false,
+  music: false,
   storage: false,
   ai: false,
   updates: false,
@@ -304,7 +300,6 @@ export function SettingsScreen() {
   const [activeHz, setActiveHz] = useState<number | null>(null);
   const [nativeDisplay, setNativeDisplay] = useState(false);
 
-  // AI Stem Models state
   const isNative = Capacitor.isNativePlatform();
 
   useEffect(() => {
@@ -325,9 +320,6 @@ export function SettingsScreen() {
       window.clearInterval(timer);
     };
   }, [isNative, openSections.diagnostics, nativeQueueArmed, settings.normalizeVolume, settings.volumeLevel, settings.audioOffloadEnabled]);
-  const [stemStatus, setStemStatus] = useState<StemModelStatus | null>(null);
-  const [stemBusy, setStemBusy] = useState<string | null>(null);
-  const [stemProgress, setStemProgress] = useState(0);
 
   // Gemini BYOK AI state
   const [geminiKey, setGeminiKeyInput] = useState(() => getGeminiApiKey());
@@ -368,20 +360,6 @@ export function SettingsScreen() {
         }
       }
     });
-    let stemHandle: { remove: () => Promise<void> } | null = null;
-    if (isNative) {
-      StemSplitter.getModelStatus()
-        .then(setStemStatus)
-        .catch(() => {});
-      StemSplitter.addListener('modelProgress', (ev) => {
-        if (typeof ev.percent === 'number') setStemProgress(ev.percent);
-        if (ev.stage) setStemBusy(ev.stage);
-      })
-        .then((h) => {
-          stemHandle = h;
-        })
-        .catch(() => {});
-    }
     return () => {
       unsubOta();
       unsubSig();
@@ -390,7 +368,6 @@ export function SettingsScreen() {
       unsubRecDiag();
       unsubAuthDiag();
       unsubNativeQ();
-      stemHandle?.remove().catch(() => {});
     };
   }, []);
 
@@ -407,33 +384,6 @@ export function SettingsScreen() {
     updateSettings({ reduceBlur: nextReduce });
     if (!nextReduce && glassBlurPx === 0) {
       setGlassBlurPx(18);
-    }
-  };
-
-  const handleDownloadStemModel = async (mode: StemModelMode) => {
-    if (!isNative) return;
-    setStemProgress(2);
-    setStemBusy(mode === 'fast' ? 'Downloading Fast model…' : 'Downloading Studio model…');
-    try {
-      const res = await StemSplitter.downloadModel({ mode });
-      setStemStatus(res);
-      showToast(`${mode === 'fast' ? 'Fast' : 'Studio'} AI model ready`);
-    } catch (err) {
-      showToast(`Model download failed: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setStemBusy(null);
-      setStemProgress(0);
-    }
-  };
-
-  const handleDeleteStemModels = async () => {
-    if (!isNative) return;
-    try {
-      const res = await StemSplitter.deleteModels({ clearCache: true });
-      setStemStatus(res);
-      showToast('Deleted AI stem models & cache');
-    } catch (err) {
-      showToast(`Delete failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -1021,8 +971,8 @@ export function SettingsScreen() {
 
       {/* 2. Music & Playback */}
       <AccordionSection
-        title="Music & Playback"
-        subtitle={`${activeSourceName} · Equalizer & auto-recovery`}
+        title="Audio & Playback"
+        subtitle={`${activeSourceName} · Equalizer & loudness`}
         icon={Music2}
         isOpen={openSections.music}
         onToggle={() => toggleSection('music')}
@@ -1412,98 +1362,12 @@ export function SettingsScreen() {
             />
           </button>
         </label>
-
-        {/* AI Stem Models (sherpa-onnx) */}
-        <div className="space-y-3 pt-3 border-t border-white/10">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Scissors className="w-4 h-4 text-[var(--accent-primary)]" />
-              <h3 className="text-[13.5px] font-bold text-white">AI Stem Models</h3>
-            </div>
-            {stemStatus && (
-              <span className="text-[11px] font-mono text-white/65">
-                {formatBytes(stemStatus.totalBytes)}
-              </span>
-            )}
-          </div>
-          <p className="text-[11.5px] text-white/65">
-            On-device <span className="font-mono text-white/85">sherpa-onnx</span> weights downloaded
-            on demand (not bundled inside the APK).
-          </p>
-
-          {!isNative ? (
-            <p className="text-[11.5px] text-white/65 rounded-xl bg-white/[0.04] border border-white/10 p-3">
-              Available inside the Android APK.
-            </p>
-          ) : (
-            <>
-              {stemBusy && (
-                <div className="rounded-xl bg-white/[0.05] border border-white/10 p-3 space-y-1.5">
-                  <div className="flex items-center justify-between text-[11.5px]">
-                    <span className="font-semibold text-white truncate">{stemBusy}</span>
-                    <span className="font-mono text-[var(--accent-primary)]">
-                      {Math.round(stemProgress)}%
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-[var(--accent-primary)] transition-[width] duration-300"
-                      style={{ width: `${Math.max(4, Math.min(100, stemProgress))}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={Boolean(stemBusy)}
-                  onClick={() => handleDownloadStemModel('fast')}
-                  className="rounded-2xl p-3 text-left border border-white/12 bg-white/[0.05] hover:bg-white/10 disabled:opacity-50"
-                >
-                  <p className="text-[12.5px] font-bold text-white">Fast Mode</p>
-                  <p className="text-[10.5px] text-white/65 mt-0.5">
-                    {stemStatus?.fastReady
-                      ? `Ready · ${formatBytes(stemStatus.fastBytes)}`
-                      : 'Download (~33 MB)'}
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={Boolean(stemBusy)}
-                  onClick={() => handleDownloadStemModel('studio')}
-                  className="rounded-2xl p-3 text-left border border-white/12 bg-white/[0.05] hover:bg-white/10 disabled:opacity-50"
-                >
-                  <p className="text-[12.5px] font-bold text-white">Studio Mode</p>
-                  <p className="text-[10.5px] text-white/65 mt-0.5">
-                    {stemStatus?.studioReady
-                      ? `Ready · ${formatBytes(stemStatus.studioBytes)}`
-                      : 'Download (~28 MB)'}
-                  </p>
-                </button>
-              </div>
-
-              {stemStatus && stemStatus.totalBytes > 0 && (
-                <button
-                  type="button"
-                  disabled={Boolean(stemBusy)}
-                  onClick={handleDeleteStemModels}
-                  className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-2xl py-2 text-[12px] font-semibold text-rose-300 bg-rose-500/12 border border-rose-400/25 hover:bg-rose-500/20 disabled:opacity-50"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Delete AI Models & Cached Stems ({formatBytes(stemStatus.totalBytes)})
-                </button>
-              )}
-            </>
-          )}
-        </div>
       </AccordionSection>
 
-      {/* 4. AI Features */}
+      {/* 4. AI & Recommendations */}
       <AccordionSection
-        title="AI Features"
-        subtitle={geminiKey ? `Gemini connected · ${geminiModel}` : 'Optional Gemini API key (BYOK)'}
+        title="AI & Recommendations"
+        subtitle={geminiKey ? `Gemini connected · ${geminiModel}` : 'Optional Gemini key & taste controls'}
         icon={Sparkles}
         isOpen={openSections.ai}
         onToggle={() => toggleSection('ai')}

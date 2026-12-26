@@ -633,39 +633,29 @@ export function getCachedCapsuleShelves(capsule: Exclude<HomeCapsuleId, 'all'>):
 
 /**
  * Fetches curated discovery data using ONLY official YouTube Music browse endpoints:
- * - FEmusic_charts (IN + US)
- * - FEmusic_explore
+ * - FEmusic_charts (IN)
  * - FEmusic_new_releases
+ * (Skips unused US Charts & FEmusic_explore fetches so Home loads fast with zero wasted requests.)
  */
 export async function fetchHomeDiscovery(options: { forceRefresh?: boolean } = {}): Promise<HomeDiscoveryBundle> {
   const cache = readCache();
   if (
     !options.forceRefresh &&
     cache.home &&
-    cache.home.charts.length + cache.home.explorePlaylists.length > 0 &&
+    cache.home.charts.length + cache.home.newReleases.length > 0 &&
     Date.now() - cache.home.fetchedAt < HOME_TTL_MS
   ) {
     return cache.home;
   }
 
-  const [inChartsRes, usChartsRes, exploreRes, releasesRes] = await Promise.allSettled([
+  const [inChartsRes, releasesRes] = await Promise.allSettled([
     ytmBrowsePost({ browseId: 'FEmusic_charts', formData: { selectedValues: ['IN'] } }, 'IN'),
-    ytmBrowsePost({ browseId: 'FEmusic_charts', formData: { selectedValues: ['US'] } }, 'US'),
-    ytmBrowsePost({ browseId: 'FEmusic_explore' }, 'IN'),
     ytmBrowsePost({ browseId: 'FEmusic_new_releases' }, 'IN'),
   ]);
 
   const inParsed =
     inChartsRes.status === 'fulfilled'
       ? collectCardsAndTracks(inChartsRes.value, 'India Charts')
-      : { cards: [], artists: [], tracks: [] };
-  const usParsed =
-    usChartsRes.status === 'fulfilled'
-      ? collectCardsAndTracks(usChartsRes.value, 'Global Charts')
-      : { cards: [], artists: [], tracks: [] };
-  const exploreParsed =
-    exploreRes.status === 'fulfilled'
-      ? collectCardsAndTracks(exploreRes.value, 'Explore')
       : { cards: [], artists: [], tracks: [] };
   const releasesParsed =
     releasesRes.status === 'fulfilled'
@@ -676,44 +666,28 @@ export async function fetchHomeDiscovery(options: { forceRefresh?: boolean } = {
     const seen = new Set<string>();
     return arr.filter((c) => {
       if (!c.browseId || seen.has(c.browseId)) return false;
+      if (/\bshorts\b/i.test(c.title)) return false;
       seen.add(c.browseId);
       return true;
     });
   };
 
-  // Strict US/English filtering so zero Hindi/Haryanvi/Punjabi leaks into English shelves
-  const englishCharts = dedupeCards(usParsed.cards).filter((c) =>
-    isStrictlyEnglishText(`${c.title} ${c.subtitle}`),
-  );
-  const globalArtists = dedupeCards(usParsed.artists).filter((a) =>
-    isStrictlyEnglishText(a.title),
-  );
-  const usTopSongs = usParsed.tracks.filter(isStrictlyEnglishTrack);
-
-  // Clean charts list: prioritize curated playlist/chart cards (exclude raw junk titles)
-  const charts = dedupeCards([
-    ...inParsed.cards,
-    ...englishCharts.slice(0, 4),
-  ]).slice(0, 14);
+  const charts = dedupeCards(inParsed.cards).slice(0, 14);
+  const newReleases = dedupeCards(releasesParsed.cards).slice(0, 16);
 
   const bundle: HomeDiscoveryBundle = {
     charts,
     indiaArtists: dedupeCards(inParsed.artists).slice(0, 16),
-    globalArtists: globalArtists.slice(0, 14),
-    englishCharts: englishCharts.slice(0, 14),
-    explorePlaylists: dedupeCards(exploreParsed.cards).slice(0, 16),
-    newReleases: dedupeCards(releasesParsed.cards).slice(0, 16),
+    globalArtists: [],
+    englishCharts: [],
+    explorePlaylists: [],
+    newReleases,
     indiaTopSongs: inParsed.tracks.slice(0, 20),
-    usTopSongs: usTopSongs.slice(0, 20),
+    usTopSongs: [],
     fetchedAt: Date.now(),
   };
 
-  if (
-    bundle.charts.length > 0 ||
-    bundle.englishCharts.length > 0 ||
-    bundle.explorePlaylists.length > 0 ||
-    bundle.newReleases.length > 0
-  ) {
+  if (bundle.charts.length > 0 || bundle.newReleases.length > 0) {
     writeCache({ ...readCache(), home: bundle });
   }
 

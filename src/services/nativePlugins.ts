@@ -173,7 +173,6 @@ export interface NativeAudioPluginInterface {
   setAppForeground(options: {
     isForeground: boolean;
   }): Promise<{ isForeground: boolean; audioOffloadActive: boolean }>;
-  setStemsActive(options: { active: boolean }): Promise<{ active: boolean }>;
   setFadeVolume(options: { factor: number }): Promise<{ factor: number }>;
   setPauseAtEndOfMediaItems(options: {
     enabled: boolean;
@@ -220,73 +219,6 @@ export interface NativeAudioPluginInterface {
   addListener(
     eventName: 'audioVisualizerFrame',
     listenerFunc: (data: AudioVisualizerFrameEvent) => void,
-  ): Promise<PluginListenerHandle>;
-}
-
-export type StemModelMode = 'fast' | 'studio';
-
-export interface StemModelStatus {
-  fastReady: boolean;
-  studioReady: boolean;
-  fastBytes: number;
-  studioBytes: number;
-  cacheBytes: number;
-  totalBytes: number;
-  nativeLibReady: boolean;
-  nativeError?: string;
-}
-
-export interface StemCachedResult {
-  exists: boolean;
-  trackId?: string;
-  vocalsPath?: string;
-  musicPath?: string;
-  durationSec?: number;
-}
-
-export interface StemSplitResult {
-  trackId: string;
-  vocalsPath: string;
-  musicPath: string;
-  sampleRate: number;
-  durationSec: number;
-  mode: StemModelMode;
-}
-
-export interface StemProgressEvent {
-  trackId?: string;
-  mode?: StemModelMode;
-  percent: number;
-  stage: string;
-  bytesDownloaded?: number;
-  totalBytes?: number;
-}
-
-export interface StemSplitterPluginInterface {
-  getModelStatus(): Promise<StemModelStatus>;
-  downloadModel(options: { mode: StemModelMode }): Promise<StemModelStatus & { mode: string; downloaded: boolean }>;
-  deleteModels(options?: { clearCache?: boolean }): Promise<StemModelStatus & { deleted: boolean }>;
-  getCachedStems(options: { trackId: string }): Promise<StemCachedResult>;
-  splitTrack(options: {
-    trackId: string;
-    mode: StemModelMode;
-    filePath?: string;
-    base64Data?: string;
-    fileExt?: string;
-  }): Promise<StemSplitResult>;
-  saveStemToMusic(options: {
-    trackId: string;
-    stem: 'vocals' | 'music';
-    title: string;
-    artist: string;
-  }): Promise<LocalSaveResult>;
-  addListener(
-    eventName: 'modelProgress',
-    listenerFunc: (data: StemProgressEvent) => void,
-  ): Promise<PluginListenerHandle>;
-  addListener(
-    eventName: 'splitProgress',
-    listenerFunc: (data: StemProgressEvent) => void,
   ): Promise<PluginListenerHandle>;
 }
 
@@ -347,7 +279,6 @@ export const DisplayRefresh = registerPlugin<DisplayRefreshPluginInterface>('Dis
 export const LocalDownload = registerPlugin<LocalDownloadPluginInterface>('LocalDownload');
 export const NativeAudio = registerPlugin<NativeAudioPluginInterface>('NativeAudio');
 export const YouTubeCipher = registerPlugin<YouTubeCipherPluginInterface>('YouTubeCipher');
-export const StemSplitter = registerPlugin<StemSplitterPluginInterface>('StemSplitter');
 
 export function isPluginAvailable(name: string): boolean {
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable(name);
