@@ -21,7 +21,10 @@ import {
 const RAY_COUNT = 104;
 const SPRITE_W = 4;
 const SPRITE_H = 128;
-const MAX_DPR = 1.25;
+const MAX_DPR = 2;
+const PARTICLE_COUNT = 60;
+const PARTICLE_SPRITE_SIZE = 16;
+const PARTICLE_LIFE_MS = 200;
 
 interface SpectrumWaveLayerProps {
   mode: ReactiveLightsMode;
@@ -56,6 +59,17 @@ function paintLowerSprite(ctx: CanvasRenderingContext2D, secondary: RgbTuple, co
   ctx.fillRect(0, 0, SPRITE_W, SPRITE_H);
 }
 
+function paintParticleSprite(ctx: CanvasRenderingContext2D, primary: RgbTuple, core: RgbTuple): void {
+  const half = PARTICLE_SPRITE_SIZE * 0.5;
+  ctx.clearRect(0, 0, PARTICLE_SPRITE_SIZE, PARTICLE_SPRITE_SIZE);
+  const g = ctx.createRadialGradient(half, half, 0, half, half, half);
+  g.addColorStop(0.0, `rgba(${rgbToCss(core)}, 1)`);
+  g.addColorStop(0.35, `rgba(${rgbToCss(primary)}, 0.82)`);
+  g.addColorStop(1.0, `rgba(${rgbToCss(primary)}, 0)`);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, PARTICLE_SPRITE_SIZE, PARTICLE_SPRITE_SIZE);
+}
+
 function rgbDiff(a: RgbTuple, b: RgbTuple): number {
   return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
 }
@@ -81,11 +95,17 @@ export function SpectrumWaveLayer({
   const metaMoodRef = useRef<LightingMood>('romantic');
   const wakeRef = useRef<(() => void) | null>(null);
 
-  // Pre-allocated math buffers (zero GC churn inside rAF)
+  // Pre-allocated math buffers & 60-particle pool (zero GC churn inside rAF)
   const upperHeightsRef = useRef<Float32Array>(new Float32Array(RAY_COUNT));
   const lowerHeightsRef = useRef<Float32Array>(new Float32Array(RAY_COUNT));
   const spineYRef = useRef<Float32Array>(new Float32Array(RAY_COUNT));
   const rayXRef = useRef<Float32Array>(new Float32Array(RAY_COUNT));
+  const pXRef = useRef<Float32Array>(new Float32Array(PARTICLE_COUNT));
+  const pYRef = useRef<Float32Array>(new Float32Array(PARTICLE_COUNT));
+  const pVxRef = useRef<Float32Array>(new Float32Array(PARTICLE_COUNT));
+  const pVyRef = useRef<Float32Array>(new Float32Array(PARTICLE_COUNT));
+  const pLifeRef = useRef<Float32Array>(new Float32Array(PARTICLE_COUNT));
+  const pSizeRef = useRef<Float32Array>(new Float32Array(PARTICLE_COUNT));
   const bellRef = useRef<Float32Array | null>(null);
 
   const propsRef = useRef({ mode, intensityPct, isPlaying, isVisible, adaptivePalette });
@@ -141,7 +161,7 @@ export function SpectrumWaveLayer({
 
     acquireVisualizer();
 
-    // Two tiny pre-rendered 4×128 offscreen ray sprites
+    // Two tiny pre-rendered 4×128 offscreen ray sprites + one 16×16 particle sprite
     const upperSprite = document.createElement('canvas');
     upperSprite.width = SPRITE_W;
     upperSprite.height = SPRITE_H;
@@ -152,17 +172,24 @@ export function SpectrumWaveLayer({
     lowerSprite.height = SPRITE_H;
     const lowerCtx = lowerSprite.getContext('2d');
 
+    const particleSprite = document.createElement('canvas');
+    particleSprite.width = PARTICLE_SPRITE_SIZE;
+    particleSprite.height = PARTICLE_SPRITE_SIZE;
+    const particleCtx = particleSprite.getContext('2d');
+
     let disposed = false;
     let rafId = 0;
     let lastW = 0;
     let lastH = 0;
     let barW = 1.6;
-    let centerY = 82;
-    let maxUpPx = 68;
-    let maxDownPx = 30;
+    let centerY = 104;
+    let maxUpPx = 76;
+    let maxDownPx = 36;
     let lastTs = performance.now();
     let spinePhase = 0;
     let settledFrames = 0;
+    let beatArmed = true;
+    let pCursor = 0;
 
     // Crossfaded wave colors (~1.2s smooth transition)
     let curPrimary: RgbTuple = [94, 181, 255];
@@ -179,6 +206,12 @@ export function SpectrumWaveLayer({
     const lowerH = lowerHeightsRef.current;
     const spineY = spineYRef.current;
     const rayX = rayXRef.current;
+    const pX = pXRef.current;
+    const pY = pYRef.current;
+    const pVx = pVxRef.current;
+    const pVy = pVyRef.current;
+    const pLife = pLifeRef.current;
+    const pSize = pSizeRef.current;
     const bell = bellRef.current!;
 
     const updateSpritesIfNeeded = (now: number, force = false) => {
@@ -195,8 +228,25 @@ export function SpectrumWaveLayer({
       bakedSecondary = [curSecondary[0], curSecondary[1], curSecondary[2]];
       paintUpperSprite(upperCtx, curPrimary, curCore);
       paintLowerSprite(lowerCtx, curSecondary, curCore);
+      if (particleCtx) paintParticleSprite(particleCtx, curPrimary, curCore);
       spineGlowCss = `rgba(${rgbToCss(curPrimary)}, 0.28)`;
       spineCoreCss = `rgba(${rgbToCss(curCore)}, 0.92)`;
+    };
+
+    const spawnBurst = (cssW: number) => {
+      const burstCount = 12;
+      const centerX = cssW * 0.5;
+      for (let b = 0; b < burstCount; b += 1) {
+        const idx = pCursor;
+        pCursor = (pCursor + 1) % PARTICLE_COUNT;
+        const spread = (Math.random() - 0.5) * Math.min(180, cssW * 0.36);
+        pX[idx] = centerX + spread;
+        pY[idx] = centerY - 6 - Math.random() * maxUpPx * 0.6;
+        pVx[idx] = spread * 0.38 + (Math.random() - 0.5) * 40;
+        pVy[idx] = -(58 + Math.random() * 115);
+        pLife[idx] = PARTICLE_LIFE_MS;
+        pSize[idx] = 4 + Math.random() * 6;
+      }
     };
 
     const drawStaticCalmLine = (ctx: CanvasRenderingContext2D, cssW: number, cssH: number) => {
@@ -218,7 +268,7 @@ export function SpectrumWaveLayer({
 
     const measure = (canvas: HTMLCanvasElement): CanvasRenderingContext2D | null => {
       const cssW = canvas.clientWidth || window.innerWidth;
-      const cssH = canvas.clientHeight || 146;
+      const cssH = canvas.clientHeight || 164;
       const ctx = canvas.getContext('2d', { alpha: true });
       if (!ctx) return null;
 
@@ -237,10 +287,10 @@ export function SpectrumWaveLayer({
         for (let i = 0; i < RAY_COUNT; i += 1) {
           rayX[i] = padX + i * step - barW * 0.5;
         }
-        // Position spine lower than center so tall upper peaks + ~42% mirror reflection fit cleanly
-        centerY = Math.round(cssH * 0.64);
-        maxUpPx = Math.max(24, centerY - 8);
-        maxDownPx = Math.max(12, cssH - centerY - 8);
+        // Leave top headroom so upward particles and tall center kicks never clip
+        centerY = Math.round(cssH * 0.68);
+        maxUpPx = Math.max(24, centerY - 24);
+        maxDownPx = Math.max(12, cssH - centerY - 10);
       }
       return ctx;
     };
@@ -272,18 +322,28 @@ export function SpectrumWaveLayer({
       const ctx = measure(canvas);
       if (!ctx) return;
 
-      const dt = Math.min(0.06, Math.max(0.001, (now - lastTs) / 1000));
+      const dtMs = Math.min(50, Math.max(1, now - lastTs));
+      const dt = dtMs / 1000;
       lastTs = now;
 
       const snap = visualizerBridge.step(now, playing, metaMoodRef.current);
+      const rawBeat = playing ? Math.max(0, Math.min(1, snap.beat)) : 0;
       const activeMood = classifyLiveMood(
         metaMoodRef.current,
         snap.calmness,
         snap.energy,
-        snap.beat,
+        rawBeat,
         snap.liveFrames,
       );
       visualizerBridge.setMood(activeMood);
+
+      // Trigger particle burst when beat crosses above 0.75; re-arm below 0.5
+      if (playing && beatArmed && rawBeat > 0.75) {
+        beatArmed = false;
+        spawnBurst(lastW);
+      } else if (!beatArmed && rawBeat < 0.5) {
+        beatArmed = true;
+      }
 
       const art = artColorsRef.current || {
         primary: pal.primaryRgb.split(',').map(Number) as RgbTuple,
@@ -320,42 +380,44 @@ export function SpectrumWaveLayer({
       const kickRipple = snap.rippleBuffer;
       const midRipple = snap.midRippleBuffer;
       const half = (RAY_COUNT - 1) * 0.5;
-      const envBoost = snap.bass * 0.62 + snap.beat * 0.68 + snap.energy * 0.24;
+      const envBoost = snap.bass * 0.52 + rawBeat * 0.62 + snap.energy * 0.22;
 
       let maxActiveHeight = 0;
 
       for (let i = 0; i < RAY_COUNT; i += 1) {
-        const normDist = Math.abs(i - half) / half; // 0 center -> 1 edge
+        const distFromCenter = Math.abs(i - half);
+        const normDist = distFromCenter / half; // 0 center -> 1 edge
         const u = i / (RAY_COUNT - 1);
         const ringIdx = Math.min(RIPPLE_RING_SIZE - 1, Math.floor(normDist * (RIPPLE_RING_SIZE - 1)));
         const kImp = kickRipple[ringIdx];
         const mImp = midRipple[ringIdx];
 
-        // Asymmetric multi-peak mountain profile driven strictly by live audio + outward ripples
-        const centerKick = Math.max(0, 1 - normDist * 2.1) * (snap.beat * 0.65 + snap.bass * 0.45);
+        // Center ~20 rays flare sharply on bass + beat; flanks ripple outward with distance delay
+        const centerBand = distFromCenter <= 11 ? 1 - (distFromCenter / 11) * 0.55 : 0;
+        const centerKick = centerBand * (rawBeat * 0.92 + snap.bass * 0.72);
         const sideAsym = u < 0.5 ? 1.0 + 0.14 * Math.sin(u * Math.PI * 5 + 0.4) : 0.94 + 0.16 * Math.cos(u * Math.PI * 4.5);
         const fineHarmonic =
           0.78 + 0.22 * Math.sin(i * 0.47 + spinePhase * 0.9) * (0.25 + snap.mid * 0.75);
 
         const rawAmp =
           playing
-            ? (kImp * 0.62 + mImp * 0.36 + centerKick * 0.58 + envBoost * 0.18) *
+            ? (kImp * 0.58 + mImp * 0.34 + centerKick * 0.74 + envBoost * 0.14) *
               bell[i] *
               sideAsym *
               fineHarmonic *
               gain
             : 0;
 
-        const targetUp = Math.min(maxUpPx, Math.max(0, rawAmp * maxUpPx * 1.08));
+        const targetUp = Math.min(maxUpPx, Math.max(0, rawAmp * maxUpPx * 1.12));
         // Mirror reflection (~38–45% height, softer downward dip)
         const mirrorRatio = 0.40 + 0.05 * Math.sin(u * Math.PI * 3);
         const targetDown = Math.min(maxDownPx, targetUp * mirrorRatio);
 
         // Crisp local follow-through (no mushy lag)
         const curU = upperH[i];
-        const nextU = targetUp >= curU ? curU + (targetUp - curU) * 0.74 : curU * 0.80;
+        const nextU = targetUp >= curU ? curU + (targetUp - curU) * 0.78 : curU * 0.80;
         const curD = lowerH[i];
-        const nextD = targetDown >= curD ? curD + (targetDown - curD) * 0.72 : curD * 0.78;
+        const nextD = targetDown >= curD ? curD + (targetDown - curD) * 0.74 : curD * 0.78;
         upperH[i] = nextU < 0.4 && targetUp === 0 ? 0 : nextU;
         lowerH[i] = nextD < 0.3 && targetDown === 0 ? 0 : nextD;
 
@@ -387,6 +449,30 @@ export function SpectrumWaveLayer({
         }
       }
 
+      // Draw preallocated 60-particle pool (single sprite, zero allocations, ~200ms fade)
+      let activeParticles = 0;
+      for (let p = 0; p < PARTICLE_COUNT; p += 1) {
+        const life = pLife[p];
+        if (life <= 0) continue;
+        const nextLife = life - dtMs;
+        if (nextLife <= 0) {
+          pLife[p] = 0;
+          continue;
+        }
+        activeParticles += 1;
+        pLife[p] = nextLife;
+        const nx = pX[p] + pVx[p] * dt;
+        const ny = pY[p] + pVy[p] * dt;
+        pX[p] = nx;
+        pY[p] = ny;
+        pVy[p] *= 0.94;
+        const alpha = nextLife / PARTICLE_LIFE_MS;
+        const sz = pSize[p] * (0.65 + alpha * 0.45);
+        ctx.globalAlpha = alpha * (curMode === 'subtle' ? 0.65 : 0.92);
+        ctx.drawImage(particleSprite, nx - sz * 0.5, ny - sz * 0.5, sz, sz);
+      }
+      ctx.globalAlpha = 1;
+
       // 2 lightweight translucent spline strokes along the undulating center spine (no shadowBlur!)
       const traceSpine = () => {
         ctx.beginPath();
@@ -412,7 +498,7 @@ export function SpectrumWaveLayer({
       ctx.stroke();
 
       // When paused or silent, smoothly collapse to thin horizontal line & STOP rAF completely (0% CPU)
-      if (!playing && maxActiveHeight < 0.7 && snap.isSettled) {
+      if (!playing && maxActiveHeight < 0.7 && activeParticles === 0 && snap.isSettled) {
         settledFrames += 1;
         if (settledFrames >= 4) {
           drawStaticCalmLine(ctx, lastW, lastH);
@@ -443,7 +529,7 @@ export function SpectrumWaveLayer({
   return (
     <div
       aria-hidden="true"
-      className="relative w-full h-[146px] shrink-0 overflow-hidden pointer-events-none"
+      className="relative w-full h-[164px] shrink-0 overflow-hidden pointer-events-none"
       style={{ contain: 'strict', willChange: 'transform' }}
     >
       <canvas ref={canvasRef} className="block w-full h-full pointer-events-none" />

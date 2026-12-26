@@ -137,6 +137,9 @@ export function NowPlayingSheet() {
   // Zero-rerender direct DOM swipe-down / horizontal artwork swipe & reactive beat-pop refs
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const artworkPopRef = useRef<HTMLDivElement | null>(null);
+  const innerGlowRef = useRef<HTMLDivElement | null>(null);
+  const outerGlowRef = useRef<HTMLDivElement | null>(null);
+  const vinylSpinRef = useRef<HTMLDivElement | null>(null);
   const artworkSwipeRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const dragDeltaRef = useRef(0);
@@ -651,8 +654,8 @@ export function NowPlayingSheet() {
         )}
       </div>
 
-      {/* Lightweight ambient backdrop aura (zero mix-blend-screen, zero blur filter) */}
-      {reactiveLightsMode !== 'off' && (lightsStyle === 'aura' || lightsStyle === 'both') && (
+      {/* Single beat-reactive loop driving album pulse/tilt, two glow layers, vinyl kick, and optional backdrop aura */}
+      {reactiveLightsMode !== 'off' && (
         <ReactiveAuraLayer
           mode={reactiveLightsMode}
           intensityPct={lightsIntensity}
@@ -665,7 +668,11 @@ export function NowPlayingSheet() {
           isPlaying={isPlaying}
           isVisible={isNowPlayingOpen}
           adaptivePalette={adaptivePalette}
+          showBackdropAura={lightsStyle === 'aura' || lightsStyle === 'both'}
           artworkPopRef={artworkPopRef}
+          innerGlowRef={innerGlowRef}
+          outerGlowRef={outerGlowRef}
+          vinylSpinRef={vinylSpinRef}
         />
       )}
 
@@ -761,7 +768,11 @@ export function NowPlayingSheet() {
         </div>
 
         {/* Center Stage */}
-        <div className="flex-1 min-h-0 flex flex-col justify-center overflow-hidden">
+        <div
+          className={`flex-1 min-h-0 flex flex-col justify-center ${
+            mode === 'artwork' ? 'overflow-visible' : 'overflow-hidden'
+          }`}
+        >
           {mode === 'artwork' && (
             <div
               className="relative flex items-center justify-center h-full py-1 select-none"
@@ -772,18 +783,52 @@ export function NowPlayingSheet() {
             >
               <div
                 ref={artworkSwipeRef}
-                className="flex items-center justify-center will-change-transform"
+                className="relative flex items-center justify-center will-change-transform"
                 style={{ transform: 'translate3d(0, 0, 0)' }}
               >
-              <div
-                ref={artworkPopRef}
-                className="flex items-center justify-center will-change-transform"
-                style={{ transform: 'scale(var(--aura-art-scale, 1)) translateZ(0)' }}
-              >
+                {/* Two static glow layers behind artwork (opacity & scale written via ref only, never clipped) */}
+                {reactiveLightsMode !== 'off' && (
+                  <>
+                    <div
+                      ref={outerGlowRef}
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute -inset-4 will-change-[transform,opacity] ${
+                        appStyle === 'vinyl_studio'
+                          ? 'rounded-full'
+                          : appStyle === 'auralis_special'
+                            ? 'rounded-[34px]'
+                            : 'rounded-2xl'
+                      }`}
+                      style={{
+                        background: `radial-gradient(circle, rgba(${adaptivePalette.primaryRgb}, 0.42) 0%, rgba(${adaptivePalette.primaryRgb}, 0.12) 48%, transparent 74%)`,
+                      }}
+                    />
+                    <div
+                      ref={innerGlowRef}
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute -inset-1.5 will-change-[transform,opacity] ${
+                        appStyle === 'vinyl_studio'
+                          ? 'rounded-full'
+                          : appStyle === 'auralis_special'
+                            ? 'rounded-[28px]'
+                            : 'rounded-xl'
+                      }`}
+                      style={{
+                        background: `radial-gradient(circle, rgba(${adaptivePalette.primaryRgb}, 0.62) 0%, rgba(${adaptivePalette.primaryRgb}, 0.18) 58%, transparent 78%)`,
+                      }}
+                    />
+                  </>
+                )}
+
+                <div
+                  ref={artworkPopRef}
+                  className="relative z-[2] flex items-center justify-center will-change-transform"
+                >
               {appStyle === 'vinyl_studio' ? (
                 <div className="relative flex items-center justify-center w-[min(86vw,340px)] h-[min(60vw,28vh,228px)] shrink-0">
                   {/* Emerging spinning vinyl disc behind sleeve */}
                   <div
+                    ref={vinylSpinRef}
                     className={`vinyl-disc ${isPlaying ? 'vinyl-disc-playing' : ''} absolute right-[4%] top-1/2 -translate-y-1/2 w-[min(56vw,26vh,212px)] aspect-square rounded-full border border-white/15 shadow-2xl flex items-center justify-center transition-transform duration-700`}
                     style={{
                       transform: isPlaying
@@ -846,7 +891,7 @@ export function NowPlayingSheet() {
                   />
                 </div>
               )}
-              </div>
+                </div>
               </div>
 
               {/* YouTube-style Double-Tap ±10s Dark-Glass Ripple & Pill */}
@@ -1063,7 +1108,7 @@ export function NowPlayingSheet() {
         {mode === 'artwork' &&
           reactiveLightsMode !== 'off' &&
           (lightsStyle === 'wave' || lightsStyle === 'both') && (
-            <div className="shrink-0 -mx-6 -my-2">
+            <div className="shrink-0 -mx-6">
               <SpectrumWaveLayer
                 mode={reactiveLightsMode}
                 intensityPct={lightsIntensity}

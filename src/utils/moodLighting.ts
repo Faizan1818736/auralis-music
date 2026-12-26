@@ -206,6 +206,156 @@ export async function extractArtworkMoodColors(
   });
 }
 
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) * 0.5;
+  const d = max - min;
+  if (d === 0) return [0, 0, l];
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+  else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+  else h = ((rn - gn) / d + 4) / 6;
+  return [h, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): RgbTuple {
+  if (s === 0) {
+    const v = Math.round(l * 255);
+    return [v, v, v];
+  }
+  const hue2rgb = (p: number, q: number, t: number): number => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return [
+    Math.round(hue2rgb(p, q, h + 1 / 3) * 255),
+    Math.round(hue2rgb(p, q, h) * 255),
+    Math.round(hue2rgb(p, q, h - 1 / 3) * 255),
+  ];
+}
+
+function liftVividGlowRgb(c: RgbTuple): RgbTuple {
+  const [h, s, l] = rgbToHsl(c[0], c[1], c[2]);
+  const nextS = Math.max(0.7, Math.min(0.95, s));
+  const nextL = Math.max(0.5, Math.min(0.65, l));
+  return hslToRgb(h, nextS, nextL);
+}
+
+const glowColorCache = new Map<string, RgbTuple>();
+
+/**
+ * Samples artwork once per track on a 32x32 offscreen canvas (separate CORS Image).
+ * Lifts vivid dominant color to saturation >= 70% and lightness 50–65%.
+ * Falls back to the provided theme accent RGB on failure or near-grayscale art.
+ */
+export async function extractVibrantGlowColor(
+  trackId: string,
+  artworkUrl: string | undefined,
+  fallbackAccentRgb: RgbTuple,
+): Promise<RgbTuple> {
+  if (trackId && glowColorCache.has(trackId)) {
+    return glowColorCache.get(trackId)!;
+  }
+  if (!artworkUrl) return liftVividGlowRgb(fallbackAccentRgb);
+
+  return new Promise<RgbTuple>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.decoding = 'async';
+
+    let settled = false;
+    const finish = (rgb: RgbTuple, cacheIt: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (cacheIt && trackId) {
+        if (glowColorCache.size > 100) {
+          const oldest = glowColorCache.keys().next().value;
+          if (oldest) glowColorCache.delete(oldest);
+        }
+        glowColorCache.set(trackId, rgb);
+      }
+      resolve(rgb);
+    };
+
+    const timer = window.setTimeout(() => finish(liftVividGlowRgb(fallbackAccentRgb), false), 2500);
+
+    img.onload = () => {
+      window.clearTimeout(timer);
+      try {
+        const size = 32;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          finish(liftVividGlowRgb(fallbackAccentRgb), false);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, size, size);
+        const { data } = ctx.getImageData(0, 0, size, size);
+
+        let rSum = 0;
+        let gSum = 0;
+        let bSum = 0;
+        let wSum = 0;
+        let vividPixels = 0;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a < 180) continue;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const [, s, l] = rgbToHsl(r, g, b);
+          if (l < 0.14 || l > 0.92) continue;
+          if (s >= 0.18) {
+            vividPixels += 1;
+            const w = s * s * (1 - Math.abs(l - 0.5) * 1.4) + 0.05;
+            rSum += r * w;
+            gSum += g * w;
+            bSum += b * w;
+            wSum += w;
+          }
+        }
+
+        // Near-grayscale artwork -> fall back cleanly to active theme accent
+        if (vividPixels < 12 || wSum <= 0.1) {
+          finish(liftVividGlowRgb(fallbackAccentRgb), true);
+          return;
+        }
+
+        const avg: RgbTuple = [
+          Math.round(rSum / wSum),
+          Math.round(gSum / wSum),
+          Math.round(bSum / wSum),
+        ];
+        finish(liftVividGlowRgb(avg), true);
+      } catch {
+        finish(liftVividGlowRgb(fallbackAccentRgb), false);
+      }
+    };
+
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      finish(liftVividGlowRgb(fallbackAccentRgb), false);
+    };
+
+    img.src = artworkUrl;
+  });
+}
+
 /**
  * Computes static metadata mood bias from title/artist/album/lyrics text
  * optionally refined by non-blocking cached ReccoBeats audio features.
