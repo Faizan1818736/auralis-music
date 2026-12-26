@@ -31,24 +31,108 @@ async function ensureSocialLoginInitialized(): Promise<void> {
   await socialInitPromise;
 }
 
-export function isAuthCancelledError(err: unknown): boolean {
+const LAST_AUTH_ERROR_KEY = 'auralis_last_auth_error';
+
+export interface AuthErrorDiagnostic {
+  code: string;
+  raw: string;
+  friendly: string;
+  at: number;
+}
+
+const authErrorListeners = new Set<(diag: AuthErrorDiagnostic | null) => void>();
+
+function readInitialAuthError(): AuthErrorDiagnostic | null {
+  try {
+    const raw = localStorage.getItem(LAST_AUTH_ERROR_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthErrorDiagnostic;
+    if (parsed && typeof parsed.raw === 'string') return parsed;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+let lastAuthError: AuthErrorDiagnostic | null = readInitialAuthError();
+
+export function getLastAuthError(): AuthErrorDiagnostic | null {
+  return lastAuthError;
+}
+
+export function subscribeLastAuthError(
+  listener: (diag: AuthErrorDiagnostic | null) => void,
+): () => void {
+  authErrorListeners.add(listener);
+  listener(lastAuthError);
+  return () => {
+    authErrorListeners.delete(listener);
+  };
+}
+
+function setLastAuthError(next: AuthErrorDiagnostic | null): void {
+  lastAuthError = next;
+  try {
+    if (next) localStorage.setItem(LAST_AUTH_ERROR_KEY, JSON.stringify(next));
+    else localStorage.removeItem(LAST_AUTH_ERROR_KEY);
+  } catch {
+    // ignore
+  }
+  for (const cb of authErrorListeners) {
+    try {
+      cb(next);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function clearLastAuthError(): void {
+  setLastAuthError(null);
+}
+
+export function extractRawAuthErrorDetail(err: unknown): { code: string; raw: string } {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code || '')
       : '';
-  const msg = err instanceof Error ? err.message : String(err);
+  let msg = '';
+  if (err instanceof Error) {
+    msg = err.message || err.name;
+  } else if (typeof err === 'object' && err !== null) {
+    const rec = err as Record<string, unknown>;
+    msg =
+      (typeof rec.message === 'string' && rec.message) ||
+      (typeof rec.errorMessage === 'string' && rec.errorMessage) ||
+      '';
+    if (!msg) {
+      try {
+        msg = JSON.stringify(err);
+      } catch {
+        msg = String(err);
+      }
+    }
+  } else {
+    msg = String(err);
+  }
+  const combined = code && !msg.includes(code) ? `[${code}] ${msg}` : msg || code || 'Unknown error';
+  return { code, raw: combined.slice(0, 280) };
+}
+
+export function isAuthCancelledError(err: unknown): boolean {
+  const { code, raw } = extractRawAuthErrorDetail(err);
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     return true;
   }
-  return /cancel|dismiss|no credential|user closed/i.test(msg);
+  // Do NOT treat "No credentials available" as user cancel — it signals SHA-1 / Credential Manager issues.
+  if (/no credential|28444|developer_error|reauth|misconfigured/i.test(raw)) {
+    return false;
+  }
+  return /cancel|dismiss|user closed/i.test(raw);
 }
 
 export function formatAuthError(err: unknown): string {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code || '')
-      : '';
-  const msg = err instanceof Error ? err.message : String(err);
+  const { code, raw } = extractRawAuthErrorDetail(err);
 
   switch (code) {
     case 'auth/invalid-email':
@@ -77,12 +161,27 @@ export function formatAuthError(err: unknown): string {
     case 'auth/unauthorized-domain':
       return 'This domain is not authorized for Google Sign-In.';
     default:
-      if (/cancel|dismiss/i.test(msg)) return 'Sign-in was canceled.';
-      if (/28444|DEVELOPER_ERROR|\b10:|sha-?1|reauth|misconfigured/i.test(msg)) {
+      if (/no credential/i.test(raw)) {
+        return 'No Google account credentials available on this device (or SHA-1 not yet synced).';
+      }
+      if (/28444|DEVELOPER_ERROR|\b10:|sha-?1|reauth|misconfigured/i.test(raw)) {
         return 'Google Sign-In config mismatch: verify Release APK SHA-1 & Web Client ID in Firebase.';
       }
-      return msg || 'Authentication failed. Please try again.';
+      if (/cancel|dismiss/i.test(raw)) return 'Sign-in was canceled.';
+      return raw || 'Authentication failed. Please try again.';
   }
+}
+
+export function recordAuthErrorDiagnostic(err: unknown): AuthErrorDiagnostic {
+  const { code, raw } = extractRawAuthErrorDetail(err);
+  const entry: AuthErrorDiagnostic = {
+    code: code || (raw.match(/\b(28444|DEVELOPER_ERROR)\b/i)?.[1] ?? ''),
+    raw,
+    friendly: formatAuthError(err),
+    at: Date.now(),
+  };
+  setLastAuthError(entry);
+  return entry;
 }
 
 export function subscribeAuthState(callback: (user: User | null) => void): () => void {
@@ -95,24 +194,32 @@ export function getCurrentUser(): User | null {
 
 export async function signInWithGoogle(): Promise<User> {
   if (Capacitor.isNativePlatform()) {
-    await ensureSocialLoginInitialized();
-    // Do NOT pass `scopes` (even []) — @capgo/capacitor-social-login rejects scopes
-    // unless MainActivity is modified. Default Google Sign-In returns email/profile/idToken.
-    const res = await SocialLogin.login({
-      provider: 'google',
-      options: {},
-    });
-    const raw = res as { result?: { idToken?: unknown }; idToken?: unknown } | null | undefined;
-    const idToken =
-      (typeof raw?.result?.idToken === 'string' && raw.result.idToken) ||
-      (typeof raw?.idToken === 'string' && raw.idToken) ||
-      null;
-    if (!idToken) {
-      throw new Error('Google Sign-In did not return an ID token.');
+    try {
+      await ensureSocialLoginInitialized();
+      // Do NOT pass `scopes` (even []) — @capgo/capacitor-social-login rejects scopes
+      // unless MainActivity is modified. Default Google Sign-In returns email/profile/idToken.
+      const res = await SocialLogin.login({
+        provider: 'google',
+        options: {},
+      });
+      const raw = res as { result?: { idToken?: unknown }; idToken?: unknown } | null | undefined;
+      const idToken =
+        (typeof raw?.result?.idToken === 'string' && raw.result.idToken) ||
+        (typeof raw?.idToken === 'string' && raw.idToken) ||
+        null;
+      if (!idToken) {
+        throw new Error('Google Sign-In did not return an ID token.');
+      }
+      const credential = GoogleAuthProvider.credential(idToken);
+      const signedIn = await signInWithCredential(auth, credential);
+      clearLastAuthError();
+      return signedIn.user;
+    } catch (err) {
+      if (!isAuthCancelledError(err)) {
+        recordAuthErrorDiagnostic(err);
+      }
+      throw err;
     }
-    const credential = GoogleAuthProvider.credential(idToken);
-    const signedIn = await signInWithCredential(auth, credential);
-    return signedIn.user;
   }
 
   // Web browser guard: Firebase pre-authorizes localhost, not 127.0.0.1

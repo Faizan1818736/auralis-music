@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Cloud, Loader2, LogIn, Mail, UserPlus, X } from 'lucide-react';
 import {
+  extractRawAuthErrorDetail,
   formatAuthError,
   isAuthCancelledError,
   sendPasswordReset,
@@ -26,6 +27,7 @@ export function AccountModal({ isOpen, onClose, onSuccess }: AccountModalProps) 
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState<'google' | 'email' | 'reset' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [rawError, setRawError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   useBackHandler(isOpen, 120, () => {
@@ -37,6 +39,7 @@ export function AccountModal({ isOpen, onClose, onSuccess }: AccountModalProps) 
 
   const handleGoogle = async () => {
     setError(null);
+    setRawError(null);
     setNotice(null);
     setBusy('google');
     triggerHaptic('light');
@@ -46,7 +49,10 @@ export function AccountModal({ isOpen, onClose, onSuccess }: AccountModalProps) 
       onClose();
     } catch (err) {
       if (!isAuthCancelledError(err)) {
-        setError(formatAuthError(err));
+        const friendly = formatAuthError(err);
+        const { raw } = extractRawAuthErrorDetail(err);
+        setError(friendly);
+        setRawError(raw !== friendly ? raw : null);
       }
     } finally {
       setBusy(null);
@@ -242,9 +248,14 @@ export function AccountModal({ isOpen, onClose, onSuccess }: AccountModalProps) 
           {error && (
             <div
               role="alert"
-              className="rounded-xl bg-rose-500/15 border border-rose-400/30 px-3 py-2 text-[12px] text-rose-100"
+              className="rounded-xl bg-rose-500/15 border border-rose-400/30 px-3 py-2 text-[12px] text-rose-100 space-y-1"
             >
-              {error}
+              <p>{error}</p>
+              {rawError && (
+                <p className="text-[10px] font-mono text-rose-200/75 break-words leading-snug">
+                  Raw: {rawError}
+                </p>
+              )}
             </div>
           )}
 

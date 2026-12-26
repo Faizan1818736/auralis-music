@@ -83,6 +83,13 @@ import {
   type RecommendationDiagnostics,
 } from '../services/recommendationEngine';
 import {
+  clearLastAuthError,
+  getLastAuthError,
+  subscribeLastAuthError,
+  type AuthErrorDiagnostic,
+} from '../services/authService';
+import { GOOGLE_WEB_CLIENT_ID } from '../services/firebaseConfig';
+import {
   applyDeviceRefreshRate,
   queryDeviceRefreshRates,
   StemSplitter,
@@ -270,6 +277,7 @@ export function SettingsScreen() {
   const [recDiag, setRecDiag] = useState<RecommendationDiagnostics>(() =>
     getRecommendationDiagnostics(),
   );
+  const [authDiag, setAuthDiag] = useState<AuthErrorDiagnostic | null>(() => getLastAuthError());
 
   const [supportedHz, setSupportedHz] = useState<number[]>([120, 90, 60]);
   const [activeHz, setActiveHz] = useState<number | null>(null);
@@ -303,6 +311,7 @@ export function SettingsScreen() {
     });
     const unsubAlgo = subscribeAlgoMode(setAlgoModeState);
     const unsubRecDiag = subscribeRecommendationDiagnostics(setRecDiag);
+    const unsubAuthDiag = subscribeLastAuthError(setAuthDiag);
 
     getActiveBundleId().then(setBundleId);
     queryDeviceRefreshRates().then((info) => {
@@ -335,6 +344,7 @@ export function SettingsScreen() {
       unsubNi();
       unsubAlgo();
       unsubRecDiag();
+      unsubAuthDiag();
       stemHandle?.remove().catch(() => {});
     };
   }, []);
@@ -1642,6 +1652,42 @@ export function SettingsScreen() {
                     : 'bg-white/35'
               }`}
             />
+          </div>
+
+          {/* Google Sign-In Diagnostics */}
+          <div className="rounded-2xl p-3 text-[12px] border border-white/10 bg-white/[0.04] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11.5px] font-bold text-white/90">Google Sign-In Diagnostics</p>
+              {authDiag && (
+                <button
+                  type="button"
+                  onClick={() => clearLastAuthError()}
+                  className="text-[10.5px] font-semibold text-white/55 hover:text-white"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <p className="text-[10.5px] font-mono text-white/60 truncate">
+              Web ID: {GOOGLE_WEB_CLIENT_ID.slice(0, 18)}…{GOOGLE_WEB_CLIENT_ID.slice(-28)}
+            </p>
+            {authDiag ? (
+              <div className="rounded-xl bg-rose-500/12 border border-rose-400/25 px-2.5 py-2 space-y-0.5">
+                <p className="text-[11px] font-semibold text-rose-100">
+                  {authDiag.code ? `Error ${authDiag.code}` : 'Last Error'} ·{' '}
+                  {new Date(authDiag.at).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                </p>
+                <p className="text-[10.5px] font-mono text-rose-200/85 break-words leading-snug">
+                  {authDiag.raw}
+                </p>
+              </div>
+            ) : (
+              <p className="text-[11px] text-white/55">No recent Google Sign-In errors logged.</p>
+            )}
           </div>
 
           {diag && (
