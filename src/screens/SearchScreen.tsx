@@ -81,7 +81,7 @@ const CATEGORY_OPTIONS: { id: SearchCategory; label: string }[] = [
 ];
 
 const DISCOVER_MOODS = [
-  { label: 'Bollywood 2025', query: 'Bollywood hits 2025', tint: 'from-rose-500/35 to-orange-500/20' },
+  { label: 'Bollywood Hits', query: 'latest Bollywood hits', tint: 'from-rose-500/35 to-orange-500/20' },
   { label: 'Lo-fi Acoustic', query: 'Hindi acoustic lofi', tint: 'from-sky-500/35 to-indigo-500/20' },
   { label: 'Late Night R&B', query: 'Late night R&B chill', tint: 'from-emerald-500/35 to-teal-500/20' },
   { label: 'Covers & Remixes', query: 'unplugged cover remix', tint: 'from-amber-500/35 to-yellow-500/20' },
@@ -529,18 +529,8 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
         </button>
       </header>
 
-      {/* Sticky Opaque Search Bar + YouTube Music–Style Category Pills */}
-      <div
-        className="sticky z-30 -mx-4 px-4"
-        style={{
-          top: 'var(--auralis-status-bar)',
-          paddingTop: '8px',
-          paddingBottom: '10px',
-          backgroundColor: 'var(--bg-base, #08090d)',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
-          boxShadow: '0 10px 20px -12px var(--bg-base, #08090d)',
-        }}
-      >
+      {/* Sticky Glass Search Bar + YouTube Music–Style Category Pills */}
+      <div className="sticky top-0 z-20 -mx-4 px-4 pt-1 pb-3">
         <div className="ios-glass rounded-[22px] flex items-center gap-2.5 pl-3.5 pr-1.5 py-1.5 focus-within:border-[var(--accent-primary)]/70 focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/25 transition-colors">
           <Search className="w-[18px] h-[18px] text-white/65 shrink-0" />
           <input
@@ -635,7 +625,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
             </section>
           )}
 
-          <section>
+          <section className="pb-2">
             <h2 className="font-display text-[17px] font-bold text-white mb-3">
               Browse vibes
             </h2>
@@ -645,9 +635,9 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
                   key={mood.label}
                   type="button"
                   onClick={() => runQuickSearch(mood.query)}
-                  className={`relative overflow-hidden rounded-2xl p-4 h-24 text-left ios-glass-tile bg-gradient-to-br ${mood.tint} border border-white/12 active:scale-[0.97] transition`}
+                  className={`relative overflow-hidden rounded-2xl p-4 h-24 flex flex-col items-start justify-start text-left bg-gradient-to-br ${mood.tint} border border-white/12 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] active:scale-[0.97] transition-transform`}
                 >
-                  <Disc3 className="w-12 h-12 text-white/12 absolute -right-2 -bottom-2" />
+                  <Disc3 className="w-12 h-12 text-white/12 absolute -right-2 -bottom-2 pointer-events-none" />
                   <p className="relative font-display text-[15px] font-bold text-white leading-snug">
                     {mood.label}
                   </p>

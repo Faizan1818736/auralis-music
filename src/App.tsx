@@ -7,7 +7,7 @@ import { initOtaOnBoot } from './services/otaUpdater';
 import { dispatchBackNavigation, useBackHandler } from './utils/backNavigation';
 import { ThemeProvider } from './context/ThemeContext';
 import { LibraryProvider, useLibrary } from './context/LibraryContext';
-import { PlayerProvider, usePlayer } from './context/PlayerContext';
+import { PlayerProvider } from './context/PlayerContext';
 import { AmbientMesh } from './components/AmbientMesh';
 import { FloatingDock } from './components/FloatingDock';
 import { ActionSheet } from './components/ActionSheet';
@@ -29,7 +29,7 @@ function ToastBanner() {
   return (
     <div
       className="fixed inset-x-0 z-[150] flex justify-center px-4 pointer-events-none"
-      style={{ top: 'calc(var(--auralis-status-bar) + 0.5rem)' }}
+      style={{ top: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 0.75rem)' }}
     >
       <div
         role={isError ? 'alert' : 'status'}
@@ -67,7 +67,6 @@ function ToastBanner() {
 function AuralisShell() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const lastSearchTapRef = useRef(0);
-  const { isNowPlayingOpen } = usePlayer();
   const {
     isEqOpen,
     closeEq,
@@ -160,19 +159,6 @@ function AuralisShell() {
   return (
     <div className="relative min-h-screen w-full overflow-x-clip">
       <AmbientMesh />
-
-      {/* Global opaque status-bar shield (hidden when full-screen Now Playing is open) */}
-      {!isNowPlayingOpen && (
-        <div
-          aria-hidden="true"
-          className="fixed top-0 left-0 right-0 pointer-events-none"
-          style={{
-            height: 'var(--auralis-status-bar)',
-            zIndex: 45,
-            backgroundColor: 'var(--bg-base, #08090d)',
-          }}
-        />
-      )}
 
       <main
         className="relative z-10 mx-auto w-full max-w-[560px] min-h-screen"

@@ -763,9 +763,8 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       <div
         ref={ptrBadgeRef}
         aria-hidden="true"
-        className="pointer-events-none fixed left-1/2 z-[60] h-10 w-10 rounded-full bg-[#1a1a1f] border border-white/15 shadow-xl flex items-center justify-center"
+        className="pointer-events-none fixed left-1/2 top-0 z-40 h-10 w-10 rounded-full bg-[#1a1a1f] border border-white/15 shadow-xl flex items-center justify-center"
         style={{
-          top: 'calc(var(--auralis-status-bar) + 0.5rem)',
           transform: 'translate3d(-50%, -18px, 0) scale(0.75)',
           opacity: 0,
         }}

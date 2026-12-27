@@ -29,7 +29,6 @@
   --text-muted: rgba(210, 216, 232, 0.45);
 
   --safe-area-inset-top: env(safe-area-inset-top, 0px);
-  --auralis-status-bar: max(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)), 36px);
   --safe-area-inset-bottom: env(safe-area-inset-bottom, 0px);
   --auralis-bottom-offset: calc(168px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   --auralis-glass-blur: 18px;
@@ -407,7 +406,7 @@
 }
 
 .pt-safe {
-  padding-top: var(--auralis-status-bar);
+  padding-top: max(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)), 12px);
 }
 
 .pb-dock {
