@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
+import { WifiOff, X } from 'lucide-react';
 import type { AppTab } from './types/music';
 import { initOtaOnBoot } from './services/otaUpdater';
 import { dispatchBackNavigation, useBackHandler } from './utils/backNavigation';
@@ -25,10 +26,22 @@ import { LibraryScreen } from './screens/LibraryScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 
 function ToastBanner() {
-  const { toastPayload, clearToast } = useLibrary();
+  const { toastPayload, clearToast, clearOfflineToast } = useLibrary();
+
+  // Auto-dismiss offline banner immediately when connectivity returns
+  useEffect(() => {
+    if (toastPayload?.variant !== 'offline') return;
+    const onOnline = () => clearOfflineToast();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [toastPayload?.variant, clearOfflineToast]);
+
   if (!toastPayload) return null;
   const hasAction = Boolean(toastPayload.actionLabel && toastPayload.onAction);
   const isError = toastPayload.variant === 'error';
+  const isOffline = toastPayload.variant === 'offline';
+  const isDismissable = Boolean(toastPayload.dismissable || isOffline);
+
   return (
     <div
       className="fixed inset-x-0 z-[150] flex justify-center px-4 pointer-events-none"
@@ -39,10 +52,19 @@ function ToastBanner() {
         className={`w-auto max-w-[calc(100vw-32px)] rounded-2xl px-3.5 py-2.5 text-xs font-semibold leading-snug text-white shadow-2xl animate-fade-in flex items-center gap-2.5 border ${
           isError
             ? 'bg-[#2a0f14]/95 border-red-500/40 backdrop-blur-xl'
-            : 'ios-glass-strong border-white/15'
-        } ${hasAction ? 'pointer-events-auto pr-2.5' : ''}`}
+            : isOffline
+              ? 'bg-[#12151f]/95 border-white/15 backdrop-blur-xl'
+              : 'ios-glass-strong border-white/15'
+        } ${hasAction || isDismissable ? 'pointer-events-auto pr-2' : ''}`}
       >
-        <span className={`min-w-0 flex-1 break-words ${isError ? 'text-red-100' : 'text-white'}`}>
+        {isOffline && (
+          <WifiOff className="w-4 h-4 shrink-0 text-[var(--accent-primary)]" />
+        )}
+        <span
+          className={`min-w-0 flex-1 break-words ${
+            isError ? 'text-red-100' : isOffline ? 'text-white/90' : 'text-white'
+          }`}
+        >
           {toastPayload.message}
         </span>
         {hasAction && (
@@ -60,6 +82,16 @@ function ToastBanner() {
             }`}
           >
             {toastPayload.actionLabel}
+          </button>
+        )}
+        {isDismissable && (
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={clearToast}
+            className="shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-white/55 hover:text-white hover:bg-white/10 active:scale-90 transition-transform"
+          >
+            <X className="w-3.5 h-3.5" />
           </button>
         )}
       </div>
@@ -83,6 +115,7 @@ function AuralisShell() {
     artistProfileTarget,
     closeArtistProfile,
     pendingPlaylistId,
+    pendingLibraryTab,
     showToast,
   } = useLibrary();
 
@@ -137,10 +170,10 @@ function AuralisShell() {
   );
 
   useEffect(() => {
-    if (pendingPlaylistId) {
+    if (pendingPlaylistId || pendingLibraryTab) {
       setActiveTab('library');
     }
-  }, [pendingPlaylistId]);
+  }, [pendingPlaylistId, pendingLibraryTab]);
 
   // Immediate OTA boot handshake (marks bundle ready immediately + purges stale YT session on bundle switch)
   useEffect(() => {

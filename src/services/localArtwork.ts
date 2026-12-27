@@ -1,19 +1,48 @@
 import { Capacitor } from '@capacitor/core';
+import type { Track } from '../types/music';
 
 /**
- * 3-Tier Lazy Local Artwork Resolver (pure TypeScript, zero external deps):
- * - Tier 1: Capacitor.convertFileSrc(albumArtUri) (handled first in ResilientArtwork)
- * - Tier 2: Instant metadata match against Auralis's liked/pinned/recent/playlist/stats caches
- * - Tier 3: Header-only Range read (<= 512 KB) parsing MP3 ID3v2 APIC/PIC or MP4/M4A covr atoms
+ * 4-Tier Per-File Local Artwork Resolver (pure TypeScript, zero external deps):
+ * - Collision guard: flags MediaStore albumArtUri as untrusted when 2+ tracks with
+ *   different normalized artists share the same URI, OR when album is blank / <unknown> /
+ *   matches a generic folder name (audio, download, downloads, music, auralis, whatsapp audio,
+ *   recordings, sound, or track.folder).
+ * - Tier 1: Embedded cover art directly from the audio file via Capacitor.convertFileSrc(uri)
+ *           (header 0..524287 bytes for ID3v2 APIC/PIC or MP4 covr, plus tail 524287 bytes
+ *            for .m4a/.mp4 files with tail moov/covr atoms).
+ * - Tier 2: Normalized title (+ artist when valid) match against Auralis's local caches.
+ * - Tier 3: Capacitor.convertFileSrc(albumArtUri) ONLY if NOT flagged colliding/generic.
+ * - Tier 4: Returns null so UI renders a clean themed music-note placeholder.
+ *
+ * Cached strictly by `track.uri` with concurrency capped at 3.
  */
 
-const MAX_CACHE_ENTRIES = 160;
+const MAX_CACHE_ENTRIES = 200;
 const MAX_CONCURRENT_TASKS = 3;
-const HEADER_READ_BYTES = 524_288; // 512 KB
+const HEADER_READ_BYTES = 524_288; // 512 KB (bytes 0..524287)
+const TAIL_READ_BYTES = 524_288;   // final 512 KB
 const METADATA_INDEX_TTL_MS = 30_000;
+
+const GENERIC_ALBUM_NAMES = new Set([
+  'audio',
+  'download',
+  'downloads',
+  'music',
+  'auralis',
+  'whatsapp audio',
+  'recordings',
+  'sound',
+  'sounds',
+  'voice notes',
+  'voicenotes',
+  'unknown',
+  'phone',
+  'internal storage',
+]);
 
 const resultCache = new Map<string, string | null>();
 const inFlightMap = new Map<string, Promise<string | null>>();
+const collidingAlbumArtUris = new Set<string>();
 
 let activeTasks = 0;
 const taskQueue: Array<() => void> = [];
@@ -48,11 +77,11 @@ export function toWebViewImageSrc(raw?: string): string {
   return trimmed.replace(/^http:\/\//i, 'https://');
 }
 
-function normalizeText(value?: string): string {
+export function normalizeMediaText(value?: string): string {
   if (!value) return '';
   return value
     .toLowerCase()
-    .replace(/\.(mp3|m4a|flac|wav|ogg|opus|aac|webm)$/i, '')
+    .replace(/\.(mp3|m4a|flac|wav|ogg|opus|aac|webm|mp4)$/i, '')
     .replace(/\(from\s+["'“”]?[^)"'“”]+["'“”]?\)/gi, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\((official|lyrical|audio|video|full song|film version|hd|4k)[^)]*\)/gi, ' ')
@@ -61,12 +90,62 @@ function normalizeText(value?: string): string {
     .trim();
 }
 
-function primaryArtistToken(artist?: string): string {
+export function primaryArtistToken(artist?: string): string {
   if (!artist) return '';
   const first = artist.split(/[,&•/]/)[0] || '';
-  const norm = normalizeText(first);
+  const norm = normalizeMediaText(first);
   if (!norm || norm === 'local audio' || norm === 'unknown') return '';
   return norm;
+}
+
+/**
+ * Detects shared/colliding MediaStore albumArtUris across a scanned list of local tracks.
+ * Any URI shared by 2+ tracks with different normalized artists is flagged untrusted so
+ * unrelated songs in folders like `Audio` or `Download` never borrow another song's cover.
+ */
+export function registerLocalAlbumArtCollisions(tracks: Track[]): void {
+  const uriToArtists = new Map<string, Set<string>>();
+  for (const t of tracks) {
+    if (!t || t.source !== 'local') continue;
+    const rawArt = toWebViewImageSrc(t.artworkUrl);
+    if (!rawArt) continue;
+    let artists = uriToArtists.get(rawArt);
+    if (!artists) {
+      artists = new Set();
+      uriToArtists.set(rawArt, artists);
+    }
+    // Use artist token when valid; otherwise distinct track title marker to catch unknown collisions
+    const artistTok = primaryArtistToken(t.artist) || `__anon__:${normalizeMediaText(t.title)}`;
+    artists.add(artistTok);
+  }
+
+  collidingAlbumArtUris.clear();
+  for (const [uri, artists] of uriToArtists.entries()) {
+    if (artists.size >= 2) {
+      collidingAlbumArtUris.add(uri);
+    }
+  }
+}
+
+export function isUntrustedLocalAlbumArt(
+  albumArtUri?: string,
+  album?: string,
+  folder?: string,
+): boolean {
+  const normalizedUri = toWebViewImageSrc(albumArtUri);
+  if (!normalizedUri) return true;
+  if (collidingAlbumArtUris.has(normalizedUri)) return true;
+
+  const rawAlbum = (album || '').trim().toLowerCase();
+  if (!rawAlbum || rawAlbum === '<unknown>' || rawAlbum === 'unknown') return true;
+
+  const normAlbum = normalizeMediaText(album);
+  if (!normAlbum || GENERIC_ALBUM_NAMES.has(normAlbum)) return true;
+
+  const normFolder = normalizeMediaText(folder);
+  if (normFolder && normAlbum === normFolder) return true;
+
+  return false;
 }
 
 function isUsableRemoteOrCachedArt(url?: string): boolean {
@@ -74,6 +153,9 @@ function isUsableRemoteOrCachedArt(url?: string): boolean {
   const trimmed = url.trim();
   if (!trimmed) return false;
   if (/^(content|file):\/\//i.test(trimmed)) return false;
+  if (trimmed.includes('/_capacitor_content_/') || trimmed.includes('/_capacitor_file_/')) {
+    return false;
+  }
   return (
     trimmed.startsWith('https://') ||
     trimmed.startsWith('http://') ||
@@ -82,7 +164,9 @@ function isUsableRemoteOrCachedArt(url?: string): boolean {
   );
 }
 
-function indexTrackRecord(t: { title?: string; artist?: string; artworkUrl?: string; localArtwork?: string } | null | undefined): void {
+function indexTrackRecord(
+  t: { title?: string; artist?: string; artworkUrl?: string; localArtwork?: string } | null | undefined,
+): void {
   if (!t) return;
   const art = isUsableRemoteOrCachedArt(t.localArtwork)
     ? t.localArtwork!.trim()
@@ -91,7 +175,7 @@ function indexTrackRecord(t: { title?: string; artist?: string; artworkUrl?: str
       : '';
   if (!art) return;
 
-  const titleNorm = normalizeText(t.title);
+  const titleNorm = normalizeMediaText(t.title);
   if (!titleNorm || titleNorm.length < 2) return;
   const artistNorm = primaryArtistToken(t.artist);
 
@@ -140,7 +224,10 @@ function ensureMetadataIndex(): void {
 
     const statsRaw = localStorage.getItem('auralis_play_stats');
     if (statsRaw) {
-      const stats = JSON.parse(statsRaw) as Record<string, { track?: { title?: string; artist?: string; artworkUrl?: string; localArtwork?: string } }>;
+      const stats = JSON.parse(statsRaw) as Record<
+        string,
+        { track?: { title?: string; artist?: string; artworkUrl?: string; localArtwork?: string } }
+      >;
       if (stats && typeof stats === 'object') {
         for (const entry of Object.values(stats)) {
           indexTrackRecord(entry?.track);
@@ -168,7 +255,7 @@ function ensureMetadataIndex(): void {
 export function findLocalMetadataArtwork(title?: string, artist?: string): string | null {
   if (!title) return null;
   ensureMetadataIndex();
-  const titleNorm = normalizeText(title);
+  const titleNorm = normalizeMediaText(title);
   if (!titleNorm) return null;
   const artistNorm = primaryArtistToken(artist);
   if (artistNorm) {
@@ -271,7 +358,7 @@ function findTerminator(bytes: Uint8Array, start: number, end: number, isUtf16: 
   return -1;
 }
 
-function detectImageMime(bytes: Uint8Array, hint?: string): string {
+function detectStrictImageMime(bytes: Uint8Array): string | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return 'image/jpeg';
   }
@@ -287,6 +374,12 @@ function detectImageMime(bytes: Uint8Array, hint?: string): string {
   if (bytes.length >= 12 && readAscii(bytes, 0, 4) === 'RIFF' && readAscii(bytes, 8, 4) === 'WEBP') {
     return 'image/webp';
   }
+  return null;
+}
+
+function detectImageMime(bytes: Uint8Array, hint?: string): string {
+  const magic = detectStrictImageMime(bytes);
+  if (magic) return magic;
   if (hint && hint.startsWith('image/')) return hint;
   return 'image/jpeg';
 }
@@ -301,7 +394,6 @@ function parseId3EmbeddedCover(bytes: Uint8Array): Blob | null {
   const tagEnd = Math.min(bytes.length, 10 + tagSize);
 
   let pos = 10;
-  // Skip extended header if present
   if ((flags & 0x40) !== 0 && pos + 4 <= tagEnd) {
     const extSize = version === 4 ? readSynchsafeInt(bytes, pos) : readUint32BE(bytes, pos);
     pos += Math.max(4, extSize);
@@ -349,7 +441,6 @@ function parseId3EmbeddedCover(bytes: Uint8Array): Blob | null {
       const mimeEnd = findTerminator(bytes, frameStart + 1, frameEnd, false);
       if (mimeEnd > 0 && mimeEnd + 1 < frameEnd) {
         const mimeStr = readAscii(bytes, frameStart + 1, mimeEnd - frameStart - 2).toLowerCase();
-        // Skip 1-byte picture type, then description
         const descEnd = findTerminator(bytes, mimeEnd + 1, frameEnd, isUtf16);
         if (descEnd > 0 && descEnd < frameEnd) {
           const imgData = bytes.subarray(descEnd, frameEnd);
@@ -402,8 +493,7 @@ function findMp4Box(
 
 function parseMp4EmbeddedCover(bytes: Uint8Array): Blob | null {
   if (bytes.length < 16) return null;
-  const ftyp = readAscii(bytes, 4, 4);
-  if (ftyp !== 'ftyp') return null;
+  if (readAscii(bytes, 4, 4) !== 'ftyp') return null;
 
   const moov = findMp4Box(bytes, 0, bytes.length, 'moov');
   if (!moov) return null;
@@ -411,7 +501,6 @@ function parseMp4EmbeddedCover(bytes: Uint8Array): Blob | null {
   if (!udta) return null;
   const meta = findMp4Box(bytes, udta.dataStart, udta.end, 'meta');
   if (!meta || meta.dataStart + 4 > meta.end) return null;
-  // meta is a FullBox (skip 4-byte version/flags)
   const ilst = findMp4Box(bytes, meta.dataStart + 4, meta.end, 'ilst');
   if (!ilst) return null;
   const covr = findMp4Box(bytes, ilst.dataStart, ilst.end, 'covr');
@@ -419,31 +508,92 @@ function parseMp4EmbeddedCover(bytes: Uint8Array): Blob | null {
   const dataBox = findMp4Box(bytes, covr.dataStart, covr.end, 'data');
   if (!dataBox || dataBox.dataStart + 8 > dataBox.end) return null;
 
-  const typeIndicator = readUint32BE(bytes, dataBox.dataStart);
   const imgData = bytes.subarray(dataBox.dataStart + 8, dataBox.end);
   if (imgData.length < 64) return null;
-  const hint = typeIndicator === 14 ? 'image/png' : 'image/jpeg';
-  return new Blob([new Uint8Array(imgData)], { type: detectImageMime(imgData, hint) });
+  const mime = detectStrictImageMime(imgData);
+  if (!mime) return null;
+  return new Blob([new Uint8Array(imgData)], { type: mime });
 }
 
-async function readHeaderBytes(url: string): Promise<Uint8Array | null> {
+/**
+ * Scans an arbitrary tail chunk of an MP4/M4A file for `covr` -> `data` atoms,
+ * strictly validating real JPEG/PNG/WebP magic bytes to eliminate false positives.
+ */
+function parseMp4TailCover(bytes: Uint8Array): Blob | null {
+  const len = bytes.length;
+  if (len < 32) return null;
+
+  for (let i = 4; i + 20 <= len; i += 1) {
+    // Match ASCII 'covr' (0x63 0x6f 0x76 0x72)
+    if (
+      bytes[i] !== 0x63 ||
+      bytes[i + 1] !== 0x6f ||
+      bytes[i + 2] !== 0x76 ||
+      bytes[i + 3] !== 0x72
+    ) {
+      continue;
+    }
+    const covrStart = i - 4;
+    const covrSize = readUint32BE(bytes, covrStart);
+    if (covrSize < 24 || covrStart + covrSize > len) continue;
+
+    const dataBox = findMp4Box(bytes, i + 4, covrStart + covrSize, 'data');
+    if (!dataBox || dataBox.dataStart + 8 > dataBox.end) continue;
+
+    const imgData = bytes.subarray(dataBox.dataStart + 8, dataBox.end);
+    if (imgData.length < 64) continue;
+
+    const mime = detectStrictImageMime(imgData);
+    if (mime) {
+      return new Blob([new Uint8Array(imgData)], { type: mime });
+    }
+  }
+  return null;
+}
+
+interface RangeReadResult {
+  bytes: Uint8Array;
+  totalSize: number | null;
+}
+
+function parseTotalSize(res: Response): number | null {
+  const contentRange = res.headers.get('content-range') || res.headers.get('Content-Range');
+  if (contentRange) {
+    const match = contentRange.match(/\/(\d+)\s*$/);
+    if (match?.[1]) {
+      const num = Number(match[1]);
+      if (Number.isFinite(num) && num > 0) return num;
+    }
+  }
+  if (res.status === 200) {
+    const cl = res.headers.get('content-length') || res.headers.get('Content-Length');
+    if (cl) {
+      const num = Number(cl);
+      if (Number.isFinite(num) && num > 0) return num;
+    }
+  }
+  return null;
+}
+
+async function readRangeBytes(url: string, rangeHeader: string, maxBytes: number): Promise<RangeReadResult | null> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 6000);
   try {
     const res = await fetch(url, {
-      headers: { Range: `bytes=0-${HEADER_READ_BYTES - 1}` },
+      headers: { Range: rangeHeader },
       signal: controller.signal,
     });
     if (!res.ok && res.status !== 206) return null;
+    const totalSize = parseTotalSize(res);
 
     if (res.body && typeof res.body.getReader === 'function') {
       const reader = res.body.getReader();
       const chunks: Uint8Array[] = [];
       let total = 0;
-      while (total < HEADER_READ_BYTES) {
+      while (total < maxBytes) {
         const { value, done } = await reader.read();
         if (done || !value) break;
-        const remaining = HEADER_READ_BYTES - total;
+        const remaining = maxBytes - total;
         const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
         chunks.push(slice);
         total += slice.byteLength;
@@ -459,12 +609,13 @@ async function readHeaderBytes(url: string): Promise<Uint8Array | null> {
         out.set(c, offset);
         offset += c.byteLength;
       }
-      return out;
+      return { bytes: out, totalSize };
     }
 
     const buf = await res.arrayBuffer();
     if (!buf.byteLength) return null;
-    return new Uint8Array(buf.byteLength > HEADER_READ_BYTES ? buf.slice(0, HEADER_READ_BYTES) : buf);
+    const slice = buf.byteLength > maxBytes ? buf.slice(0, maxBytes) : buf;
+    return { bytes: new Uint8Array(slice), totalSize };
   } catch {
     return null;
   } finally {
@@ -472,27 +623,54 @@ async function readHeaderBytes(url: string): Promise<Uint8Array | null> {
   }
 }
 
-async function extractEmbeddedCoverUrl(rawUri: string): Promise<string | null> {
+async function extractEmbeddedCoverUrl(rawUri: string, titleHint?: string): Promise<string | null> {
   if (!rawUri || rawUri.startsWith('blob:') || rawUri.startsWith('data:')) return null;
   const fetchUrl = toWebViewImageSrc(rawUri);
   if (!fetchUrl) return null;
-  const bytes = await readHeaderBytes(fetchUrl);
-  if (!bytes) return null;
-  const blob = parseId3EmbeddedCover(bytes) || parseMp4EmbeddedCover(bytes);
-  if (!blob) return null;
-  return URL.createObjectURL(blob);
+
+  const headerRes = await readRangeBytes(fetchUrl, `bytes=0-${HEADER_READ_BYTES - 1}`, HEADER_READ_BYTES);
+  if (!headerRes) return null;
+
+  const headerBlob = parseId3EmbeddedCover(headerRes.bytes) || parseMp4EmbeddedCover(headerRes.bytes);
+  if (headerBlob) return URL.createObjectURL(headerBlob);
+
+  // Check tail 512 KB for MP4/M4A files whose `moov`/`covr` atom sits after `mdat`
+  const isMp4 =
+    (headerRes.bytes.length >= 12 && readAscii(headerRes.bytes, 4, 4) === 'ftyp') ||
+    /\.(m4a|mp4|aac)(\?|$)/i.test(rawUri) ||
+    /\.(m4a|mp4|aac)$/i.test(titleHint || '');
+
+  if (isMp4 && (headerRes.totalSize === null || headerRes.totalSize > HEADER_READ_BYTES)) {
+    const tailRange =
+      headerRes.totalSize !== null
+        ? `bytes=${Math.max(HEADER_READ_BYTES, headerRes.totalSize - TAIL_READ_BYTES)}-${headerRes.totalSize - 1}`
+        : `bytes=-${TAIL_READ_BYTES}`;
+    const tailRes = await readRangeBytes(fetchUrl, tailRange, TAIL_READ_BYTES);
+    if (tailRes?.bytes) {
+      const tailBlob = parseMp4TailCover(tailRes.bytes);
+      if (tailBlob) return URL.createObjectURL(tailBlob);
+    }
+  }
+
+  return null;
 }
 
 /**
- * Resolves fallback artwork for a local phone track using:
- *  - Tier 2: Instant metadata match against Auralis local caches
- *  - Tier 3: Header-only embedded ID3v2 / MP4 cover art extraction
- * Cached in memory by `uri` with concurrency capped at 3.
+ * Resolves per-file artwork for a local phone track strictly in order:
+ *  - Tier 1: Embedded ID3v2 APIC/PIC or MP4 covr cover art from the file (head + tail 512 KB)
+ *  - Tier 2: Normalized title (+ artist when valid) match in Auralis local caches
+ *  - Tier 3: Capacitor.convertFileSrc(albumArtUri) ONLY if NOT colliding / generic
+ *  - Tier 4: null (themed music-note icon fallback)
+ *
+ * Cached strictly by `track.uri` with concurrency capped at 3.
  */
-export async function resolveLocalArtworkFallback(options: {
+export async function resolveLocalTrackArtwork(options: {
   uri?: string;
+  albumArtUri?: string;
   title?: string;
   artist?: string;
+  album?: string;
+  folder?: string;
 }): Promise<string | null> {
   const rawUri = (options.uri || '').trim();
   const cacheKey = rawUri || `${options.title || ''}::${options.artist || ''}`;
@@ -501,26 +679,40 @@ export async function resolveLocalArtworkFallback(options: {
   const cached = getCached(cacheKey);
   if (cached !== undefined) return cached;
 
-  // Tier 2: Instant local metadata match (zero I/O)
-  const metaArt = findLocalMetadataArtwork(options.title, options.artist);
-  if (metaArt) {
-    setCached(cacheKey, metaArt);
-    return metaArt;
-  }
-
-  if (!rawUri) {
-    setCached(cacheKey, null);
-    return null;
-  }
-
   const existing = inFlightMap.get(cacheKey);
   if (existing) return existing;
 
   const promise = runWithConcurrency(async () => {
     try {
-      const embeddedUrl = await extractEmbeddedCoverUrl(rawUri);
-      setCached(cacheKey, embeddedUrl);
-      return embeddedUrl;
+      // Tier 1: Embedded cover art inside this exact file (head + MP4 tail)
+      if (rawUri) {
+        const embeddedUrl = await extractEmbeddedCoverUrl(rawUri, options.title);
+        if (embeddedUrl) {
+          setCached(cacheKey, embeddedUrl);
+          return embeddedUrl;
+        }
+      }
+
+      // Tier 2: Instant match against Auralis's local downloads/history/liked/Speed Dial cache
+      const metaArt = findLocalMetadataArtwork(options.title, options.artist);
+      if (metaArt) {
+        setCached(cacheKey, metaArt);
+        return metaArt;
+      }
+
+      // Tier 3: MediaStore albumArtUri ONLY if NOT flagged colliding or generic
+      const artUri = options.albumArtUri || '';
+      if (artUri && !isUntrustedLocalAlbumArt(artUri, options.album, options.folder)) {
+        const converted = toWebViewImageSrc(artUri);
+        if (converted) {
+          setCached(cacheKey, converted);
+          return converted;
+        }
+      }
+
+      // Tier 4: No reliable cover — return null so UI shows themed music-note placeholder
+      setCached(cacheKey, null);
+      return null;
     } catch {
       setCached(cacheKey, null);
       return null;

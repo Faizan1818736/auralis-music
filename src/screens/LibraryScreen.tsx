@@ -24,7 +24,7 @@ import {
 import type { Playlist, Track } from '../types/music';
 import { formatBytes } from '../services/downloadStore';
 import { LocalAudio } from '../services/nativePlugins';
-import { deviceAudioToTrack } from '../utils/localAudioTrack';
+import { deviceAudioToTrack, setScannedDeviceTracks } from '../utils/localAudioTrack';
 import {
   buildMadeForYouMix,
   getCachedMadeForYou,
@@ -71,6 +71,8 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
     triggerSearchQuery,
     pendingPlaylistId,
     clearPendingPlaylistId,
+    pendingLibraryTab,
+    clearPendingLibraryTab,
     openActionSheet,
     showToast,
   } = useLibrary();
@@ -92,6 +94,14 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
     setView({ type: 'playlist', id: pendingPlaylistId });
     clearPendingPlaylistId();
   }, [pendingPlaylistId, clearPendingPlaylistId]);
+
+  useEffect(() => {
+    if (!pendingLibraryTab) return;
+    setTab(pendingLibraryTab);
+    setView({ type: 'root' });
+    scrollActiveViewToTop('instant');
+    clearPendingLibraryTab();
+  }, [pendingLibraryTab, clearPendingLibraryTab]);
 
   // Priority 100 — Create / Rename modals
   useBackHandler(showCreateModal, 100, () => {
@@ -149,10 +159,12 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
         if (!res.permissionGranted) {
           setDevicePermissionDenied(true);
           setDeviceTracks([]);
+          setScannedDeviceTracks([]);
           return;
         }
         setDevicePermissionDenied(false);
         const mapped = (res.tracks || []).map(deviceAudioToTrack);
+        setScannedDeviceTracks(mapped);
         setDeviceTracks(mapped);
         if (!silent) {
           showToast(

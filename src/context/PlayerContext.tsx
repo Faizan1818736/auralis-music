@@ -45,8 +45,23 @@ import {
 } from '../services/notInterestedStore';
 import { dedupeTracks, filterOutExistingTracks } from '../utils/dedupe';
 import { triggerHaptic } from '../utils/haptics';
+import { findMatchingLocalOfflineTrack } from '../utils/localAudioTrack';
 import { useLibrary } from './LibraryContext';
 import { useTheme } from './ThemeContext';
+
+const OFFLINE_BANNER_MSG = "You're offline — this song isn't cached";
+
+function isDeviceOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function isOfflineFailure(errText?: string): boolean {
+  if (isDeviceOffline()) return true;
+  if (!errText) return false;
+  return /failed to fetch|networkerror|err_internet_disconnected|network request failed|internet.*disconnected|no internet/i.test(
+    errText,
+  );
+}
 
 const SAAVN_MOBILE_UA =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36';
@@ -140,7 +155,15 @@ function describeMediaError(err: MediaError | null): string {
 }
 
 export function PlayerProvider({ children }: { children: ReactNode }) {
-  const { settings, recentlyPlayed, recordRecentPlay, notifyStatsChanged, showToast } = useLibrary();
+  const {
+    settings,
+    recentlyPlayed,
+    recordRecentPlay,
+    notifyStatsChanged,
+    showToast,
+    clearOfflineToast,
+    triggerOpenLibraryTab,
+  } = useLibrary();
   const { updateAdaptiveFromArtwork } = useTheme();
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -594,6 +617,45 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const showOfflineBanner = useCallback(() => {
+    setIsLoadingAudio(false);
+    setIsPlaying(false);
+    setPlaybackError(null);
+    showToast(OFFLINE_BANNER_MSG, {
+      variant: 'offline',
+      dismissable: true,
+      durationMs: 12000,
+      actionLabel: 'Play Offline',
+      onAction: () => {
+        setIsNowPlayingOpen(false);
+        triggerOpenLibraryTab('local');
+      },
+    });
+  }, [showToast, triggerOpenLibraryTab]);
+
+  const tryPlayMatchingLocalTrack = useCallback(
+    async (target: Track, reqId?: number): Promise<boolean> => {
+      if (target.source === 'local') return false;
+      const localMatch = await findMatchingLocalOfflineTrack(target);
+      if (!localMatch?.streamUrl) return false;
+      if (reqId !== undefined && reqId !== playRequestIdRef.current) return true;
+
+      clearOfflineToast();
+      revokeActiveBlobUrl();
+      setCurrentTrack(localMatch);
+      setCurrentTime(0);
+      setDuration(localMatch.durationSec || target.durationSec || 0);
+      await loadIntoEngine(localMatch, localMatch.streamUrl, { autoPlay: true });
+      if (reqId === undefined || reqId === playRequestIdRef.current) {
+        setIsPlaying(true);
+        setIsLoadingAudio(false);
+        showToast(`Playing offline copy · ${localMatch.title}`);
+      }
+      return true;
+    },
+    [clearOfflineToast, loadIntoEngine, revokeActiveBlobUrl, showToast],
+  );
+
   // Shared error recovery pipeline (offline guard -> JioSaavn step-down -> YouTube client/expiry refresh -> JioSaavn auto-recovery -> Smart Replace)
   const handleStreamError = useCallback(
     async (errText: string, httpStatus?: number) => {
@@ -605,6 +667,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setIsPlaying(false);
         setPlaybackError(`Offline file error: ${errText}`);
         showToast(`Offline file error: ${errText}`, { variant: 'error', durationMs: 8000 });
+        return;
+      }
+
+      if (active.source !== 'local' && isOfflineFailure(errText)) {
+        const matched = await tryPlayMatchingLocalTrack(active);
+        if (!matched) showOfflineBanner();
         return;
       }
 
@@ -696,6 +764,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             } catch (retryLoadErr) {
               const retryMsg =
                 retryLoadErr instanceof Error ? retryLoadErr.message : String(retryLoadErr);
+              if (isOfflineFailure(retryMsg)) {
+                const matched = await tryPlayMatchingLocalTrack(active);
+                if (!matched) showOfflineBanner();
+                return;
+              }
               setIsLoadingAudio(false);
               setIsPlaying(false);
               setPlaybackError(retryMsg || errText);
@@ -708,6 +781,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
               return;
             }
           }
+        }
+
+        if (isDeviceOffline()) {
+          const matched = await tryPlayMatchingLocalTrack(active);
+          if (!matched) showOfflineBanner();
+          return;
         }
 
         // All YouTube retries exhausted — try automatic high-confidence JioSaavn audio fallback
@@ -735,6 +814,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }
       }
 
+      if (isOfflineFailure(errText)) {
+        const matched = await tryPlayMatchingLocalTrack(active);
+        if (!matched) showOfflineBanner();
+        return;
+      }
+
       // 3) Bloomee-style Smart Replace (alternate source closest duration match)
       const replaced = await triggerSmartReplace(active, errText);
       if (!replaced) {
@@ -754,8 +839,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       loadIntoEngine,
       retryTrackWithReset,
       revokeActiveBlobUrl,
+      showOfflineBanner,
       showToast,
       triggerSmartReplace,
+      tryPlayMatchingLocalTrack,
     ],
   );
   handleStreamErrorRef.current = handleStreamError;
@@ -794,6 +881,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (reqId !== playRequestIdRef.current) return;
 
         if (offline?.blob) {
+          clearOfflineToast();
           revokeActiveBlobUrl();
           const objectUrl = URL.createObjectURL(offline.blob);
           activeObjectUrlRef.current = objectUrl;
@@ -820,6 +908,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
         // 1.5) Direct native Android local phone audio (MediaStore content:// or cache file://)
         if (track.source === 'local' && /^(content|file):\/\//i.test(track.streamUrl || '')) {
+          clearOfflineToast();
           setCurrentTrack(track);
           setCurrentTime(0);
           setDuration(track.durationSec || 0);
@@ -828,6 +917,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             setIsPlaying(true);
             setIsLoadingAudio(false);
           }
+          return;
+        }
+
+        // 1.8) Offline guard: try local matching copy first, otherwise show calm Offline Banner + Play Offline
+        if (isDeviceOffline()) {
+          const matched = await tryPlayMatchingLocalTrack(track, reqId);
+          if (reqId !== playRequestIdRef.current) return;
+          if (!matched) showOfflineBanner();
           return;
         }
 
@@ -861,6 +958,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (reqId !== playRequestIdRef.current) return;
 
         if (!playable.streamUrl) {
+          if (isDeviceOffline()) {
+            const matched = await tryPlayMatchingLocalTrack(track, reqId);
+            if (reqId !== playRequestIdRef.current) return;
+            if (!matched) showOfflineBanner();
+            return;
+          }
+
           if (track.source === 'youtube') {
             // Auto-recover via high-confidence JioSaavn audio match (zero dead-ends)
             const saavnBackup = await findJioSaavnFallbackForYouTube(
@@ -885,6 +989,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
               return;
             }
 
+            if (isDeviceOffline()) {
+              const matched = await tryPlayMatchingLocalTrack(track, reqId);
+              if (reqId !== playRequestIdRef.current) return;
+              if (!matched) showOfflineBanner();
+              return;
+            }
+
             const msg = 'Could not resolve playable YouTube stream (check Diagnostics)';
             if (reqId === playRequestIdRef.current) {
               setIsLoadingAudio(false);
@@ -904,6 +1015,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             'Could not resolve audio stream for this track',
           );
           if (!replaced && reqId === playRequestIdRef.current) {
+            if (isDeviceOffline()) {
+              const matched = await tryPlayMatchingLocalTrack(track, reqId);
+              if (reqId !== playRequestIdRef.current) return;
+              if (!matched) showOfflineBanner();
+              return;
+            }
             setIsLoadingAudio(false);
             setIsPlaying(false);
             setPlaybackError('Could not resolve audio stream for this track');
@@ -934,6 +1051,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (reqId === playRequestIdRef.current) {
           const msg = err instanceof Error ? err.message : String(err);
           if (msg && !msg.includes('interrupted') && !msg.includes('aborted')) {
+            if (isOfflineFailure(msg)) {
+              const matched = await tryPlayMatchingLocalTrack(track, reqId);
+              if (reqId !== playRequestIdRef.current) return;
+              if (!matched) showOfflineBanner();
+              return;
+            }
             setIsLoadingAudio(false);
             setPlaybackError(msg);
             showToast(msg, {
@@ -946,7 +1069,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [loadIntoEngine, retryTrackWithReset, revokeActiveBlobUrl, showToast, triggerSmartReplace],
+    [
+      clearOfflineToast,
+      loadIntoEngine,
+      retryTrackWithReset,
+      revokeActiveBlobUrl,
+      showOfflineBanner,
+      showToast,
+      triggerSmartReplace,
+      tryPlayMatchingLocalTrack,
+    ],
   );
   startStreamRef.current = startStream;
 

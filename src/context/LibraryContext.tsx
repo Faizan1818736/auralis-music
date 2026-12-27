@@ -70,8 +70,11 @@ export interface ToastPayload {
   actionLabel?: string;
   onAction?: () => void;
   durationMs?: number;
-  variant?: 'default' | 'error';
+  variant?: 'default' | 'error' | 'offline';
+  dismissable?: boolean;
 }
+
+export type LibraryTabTarget = 'collections' | 'foryou' | 'downloads' | 'local';
 
 interface LibraryContextValue {
   likedSongs: Track[];
@@ -104,10 +107,12 @@ interface LibraryContextValue {
       actionLabel?: string;
       onAction?: () => void;
       durationMs?: number;
-      variant?: 'default' | 'error';
+      variant?: 'default' | 'error' | 'offline';
+      dismissable?: boolean;
     },
   ) => void;
   clearToast: () => void;
+  clearOfflineToast: () => void;
   // Listening stats live revision signal
   statsRevision: number;
   notifyStatsChanged: () => void;
@@ -115,10 +120,13 @@ interface LibraryContextValue {
   pendingSearchQuery: string | null;
   triggerSearchQuery: (query: string) => void;
   clearPendingSearchQuery: () => void;
-  // Quick playlist jump to Library
+  // Quick playlist / tab jump to Library
   pendingPlaylistId: string | null;
   triggerOpenPlaylist: (playlistId: string) => void;
   clearPendingPlaylistId: () => void;
+  pendingLibraryTab: LibraryTabTarget | null;
+  triggerOpenLibraryTab: (tab: LibraryTabTarget) => void;
+  clearPendingLibraryTab: () => void;
   // Offline downloads
   downloads: StoredDownload[];
   downloadingIds: Set<string>;
@@ -209,6 +217,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [statsRevision, setStatsRevision] = useState(0);
   const [pendingSearchQuery, setPendingSearchQuery] = useState<string | null>(null);
   const [pendingPlaylistId, setPendingPlaylistId] = useState<string | null>(null);
+  const [pendingLibraryTab, setPendingLibraryTab] = useState<LibraryTabTarget | null>(null);
 
   const [toastPayload, setToastPayload] = useState<ToastPayload | null>(null);
   const [actionSheetTrack, setActionSheetTrack] = useState<Track | null>(null);
@@ -356,7 +365,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         actionLabel?: string;
         onAction?: () => void;
         durationMs?: number;
-        variant?: 'default' | 'error';
+        variant?: 'default' | 'error' | 'offline';
+        dismissable?: boolean;
       },
     ) => {
       setToastPayload({
@@ -365,12 +375,17 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         onAction: options?.onAction,
         durationMs: options?.durationMs,
         variant: options?.variant,
+        dismissable: options?.dismissable,
       });
     },
     [],
   );
 
   const clearToast = useCallback(() => setToastPayload(null), []);
+  const clearOfflineToast = useCallback(
+    () => setToastPayload((prev) => (prev?.variant === 'offline' ? null : prev)),
+    [],
+  );
   const toast = toastPayload?.message ?? null;
 
   useEffect(() => {
@@ -385,6 +400,11 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const clearPendingSearchQuery = useCallback(() => setPendingSearchQuery(null), []);
   const triggerOpenPlaylist = useCallback((playlistId: string) => setPendingPlaylistId(playlistId), []);
   const clearPendingPlaylistId = useCallback(() => setPendingPlaylistId(null), []);
+  const triggerOpenLibraryTab = useCallback(
+    (tab: LibraryTabTarget) => setPendingLibraryTab(tab),
+    [],
+  );
+  const clearPendingLibraryTab = useCallback(() => setPendingLibraryTab(null), []);
 
   const likedIds = useMemo(() => new Set(likedSongs.map((t) => t.id)), [likedSongs]);
   const pinnedIds = useMemo(() => new Set(pinnedTracks.map((t) => t.id)), [pinnedTracks]);
@@ -821,6 +841,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       toastPayload,
       showToast,
       clearToast,
+      clearOfflineToast,
       statsRevision,
       notifyStatsChanged,
       pendingSearchQuery,
@@ -829,6 +850,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       pendingPlaylistId,
       triggerOpenPlaylist,
       clearPendingPlaylistId,
+      pendingLibraryTab,
+      triggerOpenLibraryTab,
+      clearPendingLibraryTab,
       downloads,
       downloadingIds,
       isDownloaded,
@@ -887,6 +911,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       toastPayload,
       showToast,
       clearToast,
+      clearOfflineToast,
       statsRevision,
       notifyStatsChanged,
       pendingSearchQuery,
@@ -895,6 +920,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       pendingPlaylistId,
       triggerOpenPlaylist,
       clearPendingPlaylistId,
+      pendingLibraryTab,
+      triggerOpenLibraryTab,
+      clearPendingLibraryTab,
       downloads,
       downloadingIds,
       isDownloaded,

@@ -232,6 +232,8 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
               source={currentTrack.source}
               title={currentTrack.title}
               artist={currentTrack.artist}
+              album={currentTrack.album}
+              folder={currentTrack.sourceDetail}
               localUri={currentTrack.streamUrl}
               priorityLocalArt={true}
               alt={currentTrack.title}
