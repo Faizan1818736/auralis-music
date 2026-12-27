@@ -216,6 +216,12 @@ export interface ArtistDetail {
   subtitle?: string;
   artworkUrl: string;
   topSongs: Track[];
+  /** Full Top Songs playlist browseId (`VL...` / `VLOLAK5uy_...`) from YouTube Music shelf bottomEndpoint. */
+  topSongsBrowseId?: string;
   albums: CatalogAlbum[];
+  /** Channel-created playlists ("Playlists by {Artist}"). */
+  artistPlaylists?: CatalogPlaylist[];
+  /** Official playlists featuring the artist ("Featured on"). */
+  featuredPlaylists?: CatalogPlaylist[];
 }
 

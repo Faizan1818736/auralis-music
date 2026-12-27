@@ -1,7 +1,14 @@
-import type { AppSettings, ArtistDetail, CatalogArtist, CatalogProvider, Track } from '../types/music';
+import type {
+  AppSettings,
+  ArtistDetail,
+  CatalogArtist,
+  CatalogPlaylist,
+  CatalogProvider,
+  Track,
+} from '../types/music';
 import { fetchArtistDetail } from './musicProvider';
-import { searchYouTubeMusic } from './youtubeApi';
-import { searchSaavn, searchSaavnArtists } from './saavnApi';
+import { browseYouTubeMusicCollection, searchYouTubeMusic } from './youtubeApi';
+import { searchSaavn, searchSaavnArtists, searchSaavnPlaylists } from './saavnApi';
 
 export interface ArtistProfileTarget {
   name: string;
@@ -10,8 +17,15 @@ export interface ArtistProfileTarget {
   artworkUrl?: string;
 }
 
+export interface ResolvedArtistProfile extends ArtistDetail {
+  artistPlaylists: CatalogPlaylist[];
+  allPlaylists: CatalogPlaylist[];
+  topSongsLoadingMore?: boolean;
+}
+
 const MAX_CACHE_ENTRIES = 50;
-const profileCache = new Map<string, ArtistDetail>();
+const MAX_TOP_SONGS = 60;
+const profileCache = new Map<string, ResolvedArtistProfile>();
 
 function normalizeKey(raw: string): string {
   return raw
@@ -20,16 +34,20 @@ function normalizeKey(raw: string): string {
     .trim();
 }
 
-function getCached(key: string): ArtistDetail | undefined {
+function playlistDedupKey(pl: CatalogPlaylist): string {
+  const id = (pl.browseId || pl.id || '').toLowerCase().replace(/^vl/, '');
+  return `${pl.provider}:${id}`;
+}
+
+function getCached(key: string): ResolvedArtistProfile | undefined {
   const val = profileCache.get(key);
   if (!val) return undefined;
-  // Refresh LRU recency
   profileCache.delete(key);
   profileCache.set(key, val);
   return val;
 }
 
-function setCached(key: string, detail: ArtistDetail): void {
+function setCached(key: string, detail: ResolvedArtistProfile): void {
   if (!key) return;
   if (profileCache.has(key)) {
     profileCache.delete(key);
@@ -61,55 +79,118 @@ function pickBestArtistMatch(targetName: string, candidates: CatalogArtist[]): C
   return best;
 }
 
+function mergeDedupTracks(primary: Track[], extra: Track[], maxCount = MAX_TOP_SONGS): Track[] {
+  const out: Track[] = [];
+  const seenIds = new Set<string>();
+  const seenVids = new Set<string>();
+
+  for (const t of [...primary, ...extra]) {
+    if (!t || !t.id) continue;
+    const vid = t.videoId?.trim() || '';
+    if (seenIds.has(t.id) || (vid && seenVids.has(vid))) continue;
+    seenIds.add(t.id);
+    if (vid) seenVids.add(vid);
+    out.push(t);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+function scorePlaylistRelevance(pl: CatalogPlaylist, artistNorm: string): number {
+  const titleNorm = normalizeKey(pl.title);
+  let score = 0;
+  if (artistNorm && titleNorm.includes(artistNorm)) score += 50;
+  if (/\b(best of|greatest|hits|top|essentials|mix|radio|special|romantic|lo[- ]?fi|classics)\b/i.test(pl.title)) {
+    score += 20;
+  }
+  if (/youtube music/i.test(pl.author || '')) score += 15;
+  if (pl.provider === 'youtube') score += 5;
+  return score;
+}
+
+function dedupeAndRankPlaylists(
+  primary: CatalogPlaylist[],
+  extra: CatalogPlaylist[],
+  excludeKeys: Set<string>,
+  artistName: string,
+  maxCount = 24,
+): CatalogPlaylist[] {
+  const artistNorm = normalizeKey(artistName);
+  const seen = new Set<string>(excludeKeys);
+  const deduped: CatalogPlaylist[] = [];
+
+  for (const pl of primary) {
+    const k = playlistDedupKey(pl);
+    if (!pl.browseId || seen.has(k)) continue;
+    seen.add(k);
+    deduped.push(pl);
+  }
+
+  const rankedExtra: CatalogPlaylist[] = [];
+  for (const pl of extra) {
+    const k = playlistDedupKey(pl);
+    if (!pl.browseId || seen.has(k)) continue;
+    seen.add(k);
+    rankedExtra.push(pl);
+  }
+  rankedExtra.sort((a, b) => scorePlaylistRelevance(b, artistNorm) - scorePlaylistRelevance(a, artistNorm));
+
+  return [...deduped, ...rankedExtra].slice(0, maxCount);
+}
+
 async function fetchFallbackSongsByArtist(
   artistName: string,
   settings: AppSettings,
+  limit = 40,
 ): Promise<Track[]> {
   const target = normalizeKey(artistName);
-  const scoreAndFilter = (tracks: Track[]): Track[] => {
+  const filterByArtist = (tracks: Track[]): Track[] => {
     const matched = tracks.filter((t) => {
       const a = normalizeKey(t.artist);
       return a.includes(target) || target.includes(a);
     });
-    return matched.length >= 3 ? matched : tracks;
+    return matched.length >= 6 ? matched : tracks;
   };
 
   if (settings.sourceMode === 'jiosaavn') {
     const saavn = await searchSaavn(artistName, {
       preferredQuality: settings.preferredQuality,
       apiOverride: settings.saavnApiOverride,
-      limit: 20,
+      limit,
     }).catch(() => []);
-    return scoreAndFilter(saavn);
+    return filterByArtist(saavn);
   }
 
   const ytRes = await searchYouTubeMusic(artistName, 'songs', {
-    limit: 20,
+    limit,
     customInstances: settings.pipedInstances,
   }).catch(() => null);
   const ytSongs = ytRes?.songs || [];
-  if (ytSongs.length > 0) return scoreAndFilter(ytSongs);
+  if (ytSongs.length > 0) return filterByArtist(ytSongs);
 
   if (settings.sourceMode !== 'youtube') {
     const saavn = await searchSaavn(artistName, {
       preferredQuality: settings.preferredQuality,
       apiOverride: settings.saavnApiOverride,
-      limit: 20,
+      limit,
     }).catch(() => []);
-    return scoreAndFilter(saavn);
+    return filterByArtist(saavn);
   }
 
   return [];
 }
 
 /**
- * Resolves a full ArtistDetail from either a direct browseId (`UC...` or JioSaavn artistId)
- * or an artist name string, with LRU caching (max 50 entries) and sparse-metadata fallback.
+ * Resolves an Artist Profile progressively:
+ * 1. Emits initial preview (5 Top Songs + hero metadata + browse playlists) immediately via `onProgress`.
+ * 2. Expands Top Songs in background via `bottomEndpoint` `VL...` /browse (up to 60 songs, with search fallback).
+ * 3. Combines `"Playlists by {Artist}"` + `"Featured on"` + YT/JioSaavn playlist searches (deduped).
  */
 export async function resolveArtistProfile(
   target: ArtistProfileTarget,
   settings: AppSettings,
-): Promise<ArtistDetail> {
+  options?: { onProgress?: (partial: ResolvedArtistProfile) => void; isCancelled?: () => boolean },
+): Promise<ResolvedArtistProfile> {
   const cleanName = target.name.trim();
   const idKey = target.browseId ? `${target.provider || 'youtube'}:${target.browseId}` : '';
   const nameKey = `name:${settings.sourceMode}:${normalizeKey(cleanName)}`;
@@ -123,12 +204,12 @@ export async function resolveArtistProfile(
 
   let detail: ArtistDetail | null = null;
 
-  // 1) Direct browseId lookup when already known
+  // Stage 1A: Direct browseId lookup when known
   if (target.browseId && target.provider) {
     detail = await fetchArtistDetail(target.provider, target.browseId, settings).catch(() => null);
   }
 
-  // 2) Resolve via YouTube Music artist search (UC...) when not strictly JioSaavn-only
+  // Stage 1B: Resolve via YouTube Music artist search (UC...) when not strictly JioSaavn-only
   if ((!detail || detail.topSongs.length === 0) && settings.sourceMode !== 'jiosaavn') {
     const ytSearch = await searchYouTubeMusic(cleanName, 'artists', {
       limit: 6,
@@ -137,7 +218,7 @@ export async function resolveArtistProfile(
     const bestYt = ytSearch ? pickBestArtistMatch(cleanName, ytSearch.artists) : null;
     if (bestYt?.browseId) {
       const ytDetail = await fetchArtistDetail('youtube', bestYt.browseId, settings).catch(() => null);
-      if (ytDetail && (ytDetail.topSongs.length > 0 || ytDetail.albums.length > 0)) {
+      if (ytDetail) {
         detail = {
           ...ytDetail,
           name: ytDetail.name && ytDetail.name !== 'Artist' ? ytDetail.name : bestYt.name || cleanName,
@@ -153,12 +234,14 @@ export async function resolveArtistProfile(
           artworkUrl: bestYt.artworkUrl || target.artworkUrl || '',
           topSongs: [],
           albums: [],
+          artistPlaylists: [],
+          featuredPlaylists: [],
         };
       }
     }
   }
 
-  // 3) JioSaavn artist fallback when YT is unavailable/sparse (or JioSaavn-only mode)
+  // Stage 1C: JioSaavn artist fallback when YT is unavailable/sparse (or JioSaavn-only mode)
   if ((!detail || detail.topSongs.length === 0) && settings.sourceMode !== 'youtube') {
     const saavnArtists = await searchSaavnArtists(cleanName, {
       apiOverride: settings.saavnApiOverride,
@@ -167,7 +250,7 @@ export async function resolveArtistProfile(
     const bestSaavn = pickBestArtistMatch(cleanName, saavnArtists);
     if (bestSaavn?.browseId) {
       const saavnDetail = await fetchArtistDetail('saavn', bestSaavn.browseId, settings).catch(() => null);
-      if (saavnDetail && (saavnDetail.topSongs.length > 0 || saavnDetail.albums.length > 0)) {
+      if (saavnDetail) {
         detail = {
           ...saavnDetail,
           name: saavnDetail.name || bestSaavn.name || cleanName,
@@ -177,32 +260,135 @@ export async function resolveArtistProfile(
     }
   }
 
-  // 4) Graceful song-search fallback if channel browse returned sparse metadata
-  if (!detail) {
-    const fallbackSongs = await fetchFallbackSongsByArtist(cleanName, settings);
-    detail = {
-      id: `artist_fallback_${normalizeKey(cleanName)}`,
-      provider: settings.sourceMode === 'jiosaavn' ? 'saavn' : 'youtube',
-      name: cleanName,
-      subtitle: fallbackSongs.length > 0 ? `${fallbackSongs.length} top songs` : 'Artist',
-      artworkUrl: target.artworkUrl || fallbackSongs[0]?.artworkUrl || '',
-      topSongs: fallbackSongs,
-      albums: [],
-    };
-  } else if (detail.topSongs.length === 0) {
-    const fallbackSongs = await fetchFallbackSongsByArtist(detail.name || cleanName, settings);
-    detail = {
-      ...detail,
-      topSongs: fallbackSongs,
-      artworkUrl: detail.artworkUrl || fallbackSongs[0]?.artworkUrl || '',
-    };
+  const resolvedName = detail?.name && detail.name !== 'Artist' ? detail.name : cleanName;
+  const initialArtistPlaylists = detail?.artistPlaylists || [];
+  const initialFeaturedPlaylists = detail?.featuredPlaylists || [];
+  const artistPlKeys = new Set(initialArtistPlaylists.map(playlistDedupKey));
+  const initialAllPlaylists = dedupeAndRankPlaylists(
+    initialFeaturedPlaylists,
+    [],
+    artistPlKeys,
+    resolvedName,
+  );
+
+  const partial: ResolvedArtistProfile = detail
+    ? {
+        ...detail,
+        name: resolvedName,
+        artworkUrl: detail.artworkUrl || target.artworkUrl || detail.topSongs[0]?.artworkUrl || '',
+        artistPlaylists: initialArtistPlaylists,
+        allPlaylists: initialAllPlaylists,
+        topSongsLoadingMore: true,
+      }
+    : {
+        id: `artist_fallback_${normalizeKey(cleanName)}`,
+        provider: settings.sourceMode === 'jiosaavn' ? 'saavn' : 'youtube',
+        name: cleanName,
+        subtitle: 'Artist',
+        artworkUrl: target.artworkUrl || '',
+        topSongs: [],
+        albums: [],
+        artistPlaylists: [],
+        allPlaylists: [],
+        topSongsLoadingMore: true,
+      };
+
+  // Immediately render Stage 1 preview (5 Top Songs + Hero + browse playlists)
+  if (!options?.isCancelled?.()) {
+    options?.onProgress?.(partial);
   }
 
-  // Cache under both direct id key and name key (LRU max 50)
-  if (detail.topSongs.length > 0 || detail.albums.length > 0) {
-    if (idKey) setCached(idKey, detail);
-    setCached(nameKey, detail);
+  // Stage 2: Parallel full Top Songs expansion + Featured/Community Playlists search
+  const expandTopSongs = async (): Promise<Track[]> => {
+    let expanded: Track[] = partial.topSongs;
+    if (partial.topSongsBrowseId) {
+      const fullCol = await browseYouTubeMusicCollection(
+        partial.topSongsBrowseId,
+        MAX_TOP_SONGS,
+      ).catch(() => null);
+      if (fullCol?.tracks?.length) {
+        expanded = mergeDedupTracks(expanded, fullCol.tracks, MAX_TOP_SONGS);
+      }
+    }
+    // Fallback / supplement if no bottomEndpoint or fewer than 12 songs returned
+    if (expanded.length < 12) {
+      const fallbackSongs = await fetchFallbackSongsByArtist(resolvedName, settings, 40);
+      expanded = mergeDedupTracks(expanded, fallbackSongs, MAX_TOP_SONGS);
+    }
+    return expanded;
+  };
+
+  const fetchAllPlaylists = async (): Promise<CatalogPlaylist[]> => {
+    const found: CatalogPlaylist[] = [];
+    if (settings.sourceMode !== 'jiosaavn') {
+      const ytPlRes = await searchYouTubeMusic(resolvedName, 'playlists', {
+        limit: 20,
+        customInstances: settings.pipedInstances,
+      }).catch(() => null);
+      if (ytPlRes?.playlists?.length) {
+        found.push(...ytPlRes.playlists);
+      }
+    }
+    if (found.length < 4 && settings.sourceMode !== 'youtube') {
+      const saavnPls = await searchSaavnPlaylists(resolvedName, {
+        apiOverride: settings.saavnApiOverride,
+        limit: 15,
+      }).catch(() => []);
+      if (saavnPls.length > 0) found.push(...saavnPls);
+    }
+    return found;
+  };
+
+  const [songsRes, playlistsRes] = await Promise.allSettled([
+    expandTopSongs(),
+    fetchAllPlaylists(),
+  ]);
+
+  const fullTopSongs = songsRes.status === 'fulfilled' ? songsRes.value : partial.topSongs;
+  const searchedPlaylists = playlistsRes.status === 'fulfilled' ? playlistsRes.value : [];
+
+  // If /browse omitted channel playlists, pull any search playlists whose author clearly matches the artist
+  const finalArtistPlaylists = [...initialArtistPlaylists];
+  const seenArtistKeys = new Set(finalArtistPlaylists.map(playlistDedupKey));
+  const artistNorm = normalizeKey(resolvedName);
+  if (finalArtistPlaylists.length === 0 && artistNorm) {
+    for (const pl of searchedPlaylists) {
+      const authorNorm = normalizeKey(pl.author || '');
+      const k = playlistDedupKey(pl);
+      if (
+        authorNorm &&
+        (authorNorm === artistNorm || authorNorm.includes(artistNorm)) &&
+        !seenArtistKeys.has(k) &&
+        !/youtube music|jiosaavn|saavn/i.test(pl.author || '')
+      ) {
+        seenArtistKeys.add(k);
+        finalArtistPlaylists.push(pl);
+        if (finalArtistPlaylists.length >= 16) break;
+      }
+    }
   }
 
-  return detail;
+  const finalAllPlaylists = dedupeAndRankPlaylists(
+    initialFeaturedPlaylists,
+    searchedPlaylists,
+    seenArtistKeys,
+    resolvedName,
+    24,
+  );
+
+  const enriched: ResolvedArtistProfile = {
+    ...partial,
+    topSongs: fullTopSongs,
+    artworkUrl: partial.artworkUrl || fullTopSongs[0]?.artworkUrl || '',
+    artistPlaylists: finalArtistPlaylists,
+    allPlaylists: finalAllPlaylists,
+    topSongsLoadingMore: false,
+  };
+
+  if (enriched.topSongs.length > 0 || enriched.allPlaylists.length > 0 || enriched.artistPlaylists.length > 0) {
+    if (idKey) setCached(idKey, enriched);
+    setCached(nameKey, enriched);
+  }
+
+  return enriched;
 }

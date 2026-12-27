@@ -2633,14 +2633,22 @@ function parseTwoRowItem(r: Record<string, unknown>, idx = 0): CatalogAlbum | Ca
   const { browseId, pageType } = getBrowseMeta(r.navigationEndpoint);
   if (!browseId) return null;
 
-  if (pageType === 'MUSIC_PAGE_TYPE_PLAYLIST' || browseId.startsWith('VL')) {
+  if (
+    pageType === 'MUSIC_PAGE_TYPE_PLAYLIST' ||
+    browseId.startsWith('VL') ||
+    browseId.startsWith('PL') ||
+    browseId.startsWith('RDCLAK')
+  ) {
     const normalizedBrowse = browseId.startsWith('VL') ? browseId : `VL${browseId}`;
+    const countMatch = subRaw.match(/(\d[\d,]*)\s*(?:tracks?|songs?|videos?)/i);
+    const trackCount = countMatch ? Number(countMatch[1].replace(/,/g, '')) : undefined;
     return {
       id: `yt_playlist_${normalizedBrowse}`,
       provider: 'youtube',
       browseId: normalizedBrowse,
       title,
       author: cleanArtistFromSubtitle(parts, 'YouTube Music'),
+      trackCount: Number.isFinite(trackCount) ? trackCount : undefined,
       artworkUrl: thumb || makeFallbackArtwork(title, idx),
       subtitle: subRaw || 'Playlist',
     };
@@ -3232,8 +3240,39 @@ export async function browseYouTubeMusicCollection(
   };
 }
 
+function normalizePlaylistBrowseId(rawId: string): string {
+  const clean = rawId.trim();
+  if (!clean) return '';
+  if (clean.startsWith('MPRE') || clean.startsWith('OLAK')) return clean;
+  return clean.startsWith('VL') ? clean : `VL${clean}`;
+}
+
+function extractBrowseIdFromShelf(shelf: Record<string, unknown>): string {
+  const bottom = shelf.bottomEndpoint as { browseEndpoint?: { browseId?: string } } | undefined;
+  if (bottom?.browseEndpoint?.browseId) return bottom.browseEndpoint.browseId;
+
+  const titleRuns = (shelf.title as YtmTextObj | undefined)?.runs || [];
+  for (const run of titleRuns) {
+    const ep = (run.navigationEndpoint as { browseEndpoint?: { browseId?: string } } | undefined)
+      ?.browseEndpoint;
+    if (ep?.browseId) return ep.browseId;
+  }
+
+  const bottomBtn = (
+    shelf.bottomButton as {
+      buttonRenderer?: { navigationEndpoint?: { browseEndpoint?: { browseId?: string } } };
+    } | undefined
+  )?.buttonRenderer?.navigationEndpoint?.browseEndpoint;
+  if (bottomBtn?.browseId) return bottomBtn.browseId;
+
+  return '';
+}
+
 /**
- * Fetches a YouTube Music Artist (`UC...`) page via `WEB_REMIX` `browse`, returning Top Songs & Albums.
+ * Fetches a YouTube Music Artist (`UC...`) page via `WEB_REMIX` `browse`, supporting both
+ * `singleColumnBrowseResultsRenderer` and `twoColumnBrowseResultsRenderer` layouts.
+ * Returns preview Top Songs, full Top Songs `bottomEndpoint` browseId, Albums (for Search modal
+ * compatibility), channel-created `artistPlaylists`, and official `featuredPlaylists`.
  */
 export async function browseYouTubeMusicArtist(browseId: string): Promise<ArtistDetail | null> {
   const cleanId = browseId.trim();
@@ -3249,15 +3288,21 @@ export async function browseYouTubeMusicArtist(browseId: string): Promise<Artist
   let name = 'Artist';
   let subtitle = 'Artist';
   let artworkUrl = '';
+  let topSongsBrowseId = '';
   const topSongs: Track[] = [];
   const albums: CatalogAlbum[] = [];
+  const artistPlaylists: CatalogPlaylist[] = [];
+  const featuredPlaylists: CatalogPlaylist[] = [];
   const seenSongs = new Set<string>();
   const seenAlbums = new Set<string>();
+  const seenArtistPlaylists = new Set<string>();
+  const seenFeaturedPlaylists = new Set<string>();
+  const pendingPlaylists: CatalogPlaylist[] = [];
 
-  const walk = (node: unknown) => {
+  const processNode = (node: unknown) => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
-      for (const child of node) walk(child);
+      for (const child of node) processNode(child);
       return;
     }
     const obj = node as Record<string, unknown>;
@@ -3279,10 +3324,25 @@ export async function browseYouTubeMusicArtist(browseId: string): Promise<Artist
       if (img) artworkUrl = img;
       return;
     }
+    if (obj.musicHeaderRenderer && typeof obj.musicHeaderRenderer === 'object') {
+      const h = obj.musicHeaderRenderer as Record<string, unknown>;
+      const t = ytmRunsText(h.title);
+      if (t && name === 'Artist') name = t;
+      return;
+    }
     if (obj.musicShelfRenderer && typeof obj.musicShelfRenderer === 'object') {
-      const shelf = obj.musicShelfRenderer as { contents?: unknown[] };
-      if (Array.isArray(shelf.contents)) {
-        for (const item of shelf.contents) {
+      const shelf = obj.musicShelfRenderer as Record<string, unknown>;
+      const shelfTitle = ytmRunsText(shelf.title as YtmTextObj | undefined).toLowerCase();
+      const contents = Array.isArray(shelf.contents) ? shelf.contents : [];
+      const isSongsShelf =
+        !shelfTitle || shelfTitle.includes('song') || shelfTitle.includes('top');
+
+      if (isSongsShelf) {
+        const shelfBrowseId = extractBrowseIdFromShelf(shelf);
+        if (shelfBrowseId && !topSongsBrowseId) {
+          topSongsBrowseId = normalizePlaylistBrowseId(shelfBrowseId);
+        }
+        for (const item of contents) {
           const mrli = (item as { musicResponsiveListItemRenderer?: Record<string, unknown> })
             ?.musicResponsiveListItemRenderer;
           if (!mrli) continue;
@@ -3299,33 +3359,102 @@ export async function browseYouTubeMusicArtist(browseId: string): Promise<Artist
     }
     if (obj.musicCarouselShelfRenderer && typeof obj.musicCarouselShelfRenderer === 'object') {
       const shelf = obj.musicCarouselShelfRenderer as {
-        header?: { musicCarouselShelfBasicHeaderRenderer?: { title?: YtmTextObj } };
+        header?: {
+          musicCarouselShelfBasicHeaderRenderer?: {
+            title?: YtmTextObj;
+            moreContentButton?: { buttonRenderer?: { navigationEndpoint?: unknown } };
+          };
+        };
         contents?: unknown[];
       };
-      const shelfTitle = ytmRunsText(shelf.header?.musicCarouselShelfBasicHeaderRenderer?.title).toLowerCase();
-      if (
-        (shelfTitle.includes('album') || shelfTitle.includes('single') || shelfTitle.includes('ep') || shelfTitle === '') &&
-        Array.isArray(shelf.contents)
-      ) {
-        for (const item of shelf.contents) {
-          const twoRow = (item as { musicTwoRowItemRenderer?: Record<string, unknown> })
-            ?.musicTwoRowItemRenderer;
-          if (!twoRow) continue;
-          const parsed = parseTwoRowItem(twoRow, albums.length);
-          if (parsed && 'artist' in parsed && !seenAlbums.has(parsed.id) && albums.length < 20) {
+      const shelfTitle = ytmRunsText(
+        shelf.header?.musicCarouselShelfBasicHeaderRenderer?.title,
+      ).toLowerCase();
+      const contents = Array.isArray(shelf.contents) ? shelf.contents : [];
+
+      const isArtistPlaylistShelf =
+        (shelfTitle.includes('playlist') && !shelfTitle.includes('featured')) ||
+        shelfTitle.includes('playlists by');
+      const isFeaturedShelf =
+        shelfTitle.includes('featured on') ||
+        shelfTitle.includes('appears on') ||
+        shelfTitle.includes('featured');
+      const isAlbumShelf =
+        shelfTitle.includes('album') || shelfTitle.includes('single') || shelfTitle.includes('ep');
+
+      for (const item of contents) {
+        const twoRow = (item as { musicTwoRowItemRenderer?: Record<string, unknown> })
+          ?.musicTwoRowItemRenderer;
+        if (!twoRow) continue;
+        const parsed = parseTwoRowItem(twoRow, albums.length + artistPlaylists.length + featuredPlaylists.length);
+        if (!parsed) continue;
+
+        if ('artist' in parsed) {
+          if ((isAlbumShelf || !shelfTitle) && !seenAlbums.has(parsed.id) && albums.length < 20) {
             seenAlbums.add(parsed.id);
             albums.push(parsed);
           }
+          continue;
+        }
+
+        // Playlist item
+        const normKey = parsed.browseId.toLowerCase();
+        if (isArtistPlaylistShelf) {
+          if (!seenArtistPlaylists.has(normKey) && artistPlaylists.length < 20) {
+            seenArtistPlaylists.add(normKey);
+            artistPlaylists.push(parsed);
+          }
+        } else if (isFeaturedShelf) {
+          if (!seenFeaturedPlaylists.has(normKey) && featuredPlaylists.length < 20) {
+            seenFeaturedPlaylists.add(normKey);
+            featuredPlaylists.push(parsed);
+          }
+        } else {
+          pendingPlaylists.push(parsed);
         }
       }
       return;
     }
     for (const val of Object.values(obj)) {
-      if (val && typeof val === 'object') walk(val);
+      if (val && typeof val === 'object') processNode(val);
     }
   };
 
-  walk(data);
+  // Explicitly traverse header + both singleColumn and twoColumn layouts
+  const root = data as Record<string, unknown>;
+  if (root.header) processNode(root.header);
+  const contents = root.contents as Record<string, unknown> | undefined;
+  const twoCol = contents?.twoColumnBrowseResultsRenderer as Record<string, unknown> | undefined;
+  const singleCol = contents?.singleColumnBrowseResultsRenderer as Record<string, unknown> | undefined;
+
+  if (twoCol) {
+    if (twoCol.tabs) processNode(twoCol.tabs);
+    if (twoCol.secondaryContents) processNode(twoCol.secondaryContents);
+  } else if (singleCol) {
+    if (singleCol.tabs) processNode(singleCol.tabs);
+  } else {
+    processNode(data);
+  }
+
+  // Classify any untitled carousel playlists by checking whether author matches the artist name
+  const artistLower = name.toLowerCase().trim();
+  for (const pl of pendingPlaylists) {
+    const key = pl.browseId.toLowerCase();
+    const authorLower = (pl.author || '').toLowerCase();
+    if (
+      artistLower &&
+      artistLower !== 'artist' &&
+      (authorLower.includes(artistLower) || pl.subtitle?.toLowerCase().includes(artistLower))
+    ) {
+      if (!seenArtistPlaylists.has(key) && !seenFeaturedPlaylists.has(key)) {
+        seenArtistPlaylists.add(key);
+        artistPlaylists.push(pl);
+      }
+    } else if (!seenFeaturedPlaylists.has(key) && !seenArtistPlaylists.has(key)) {
+      seenFeaturedPlaylists.add(key);
+      featuredPlaylists.push(pl);
+    }
+  }
 
   return {
     id: `yt_artist_${cleanId}`,
@@ -3334,7 +3463,10 @@ export async function browseYouTubeMusicArtist(browseId: string): Promise<Artist
     subtitle,
     artworkUrl: artworkUrl || topSongs[0]?.artworkUrl || makeFallbackArtwork(name),
     topSongs,
+    topSongsBrowseId: topSongsBrowseId || undefined,
     albums,
+    artistPlaylists,
+    featuredPlaylists,
   };
 }
 
