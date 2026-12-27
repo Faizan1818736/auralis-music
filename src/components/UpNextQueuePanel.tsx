@@ -159,6 +159,7 @@ function QueueSwipeRow({
         {/* Dedicated Grip Handle (`touch-action: none` ONLY on the handle so scrolling stays buttery smooth) */}
         <button
           type="button"
+          data-drag-handle="true"
           aria-label={`Drag to reorder ${track.title}`}
           onPointerDown={(e) => onHandlePointerDown(e, pos)}
           style={{ touchAction: 'none' }}
@@ -371,7 +372,10 @@ export function UpNextQueuePanel() {
   };
 
   return (
-    <div className="h-full min-h-0 flex flex-col overflow-hidden">
+    <div
+      data-queue-dragging={draggingPos !== null ? 'true' : undefined}
+      className="h-full min-h-0 flex flex-col overflow-hidden"
+    >
       {/* Pinned Compact 3-Segment Algorithm Switcher Pill */}
       <div className="shrink-0 pt-1 pb-3">
         <div className="flex items-center gap-1 rounded-full bg-white/[0.08] border border-white/10 p-1">
@@ -395,7 +399,10 @@ export function UpNextQueuePanel() {
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-4 pb-2">
+      <div
+        data-swipe-scroll-container="true"
+        className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-4 pb-2"
+      >
         <div>
           <p className="text-[11px] font-bold uppercase tracking-wider text-white/50 mb-2">
             Playing Now

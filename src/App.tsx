@@ -13,6 +13,7 @@ import { ActionSheet } from './components/ActionSheet';
 import { EqualizerModal } from './components/EqualizerModal';
 import { SleepTimerModal } from './components/SleepTimerModal';
 import { AccountModal } from './components/AccountModal';
+import { ArtistProfileModal } from './components/ArtistProfileModal';
 import { NowPlayingSheet } from './components/NowPlayingSheet';
 import { HomeScreen } from './screens/HomeScreen';
 import { SearchScreen } from './screens/SearchScreen';
@@ -71,6 +72,8 @@ function AuralisShell() {
     closeSleepTimer,
     isAccountModalOpen,
     closeAccountModal,
+    artistProfileTarget,
+    closeArtistProfile,
     pendingPlaylistId,
     showToast,
   } = useLibrary();
@@ -148,11 +151,18 @@ function AuralisShell() {
         {activeTab === 'settings' && <SettingsScreen />}
       </main>
 
-      <FloatingDock activeTab={activeTab} onSelectTab={setActiveTab} />
+      <FloatingDock
+        activeTab={activeTab}
+        onSelectTab={(tab) => {
+          closeArtistProfile();
+          setActiveTab(tab);
+        }}
+      />
       <ActionSheet />
       <EqualizerModal isOpen={isEqOpen} onClose={closeEq} />
       <SleepTimerModal isOpen={isSleepTimerOpen} onClose={closeSleepTimer} onToast={showToast} />
       <AccountModal isOpen={isAccountModalOpen} onClose={closeAccountModal} onSuccess={showToast} />
+      <ArtistProfileModal target={artistProfileTarget} onClose={closeArtistProfile} />
       <NowPlayingSheet />
       <ToastBanner />
     </div>

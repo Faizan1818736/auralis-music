@@ -24,6 +24,7 @@ import {
 } from '../services/downloadStore';
 import { ensurePlayableTrack } from '../services/musicProvider';
 import { fetchSyncedLyrics } from '../services/lyricsApi';
+import type { ArtistProfileTarget } from '../services/artistProfileService';
 import type { User } from 'firebase/auth';
 import { subscribeAuthState } from '../services/authService';
 import {
@@ -151,6 +152,10 @@ interface LibraryContextValue {
   isAccountModalOpen: boolean;
   openAccountModal: () => void;
   closeAccountModal: () => void;
+  // Artist profile overlay
+  artistProfileTarget: ArtistProfileTarget | null;
+  openArtistProfile: (target: ArtistProfileTarget) => void;
+  closeArtistProfile: () => void;
 }
 
 const LibraryContext = createContext<LibraryContextValue | null>(null);
@@ -213,6 +218,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [cloudSync, setCloudSync] = useState<CloudSyncStatus>(() => getCloudSyncStatus());
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [artistProfileTarget, setArtistProfileTarget] = useState<ArtistProfileTarget | null>(null);
 
   // Subscribe to Firebase Auth & Cloud Sync status once at app root
   useEffect(() => {
@@ -781,6 +787,11 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const closeSleepTimer = useCallback(() => setIsSleepTimerOpen(false), []);
   const openAccountModal = useCallback(() => setIsAccountModalOpen(true), []);
   const closeAccountModal = useCallback(() => setIsAccountModalOpen(false), []);
+  const openArtistProfile = useCallback(
+    (target: ArtistProfileTarget) => setArtistProfileTarget(target),
+    [],
+  );
+  const closeArtistProfile = useCallback(() => setArtistProfileTarget(null), []);
 
   const value = useMemo(
     () => ({
@@ -845,6 +856,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       isAccountModalOpen,
       openAccountModal,
       closeAccountModal,
+      artistProfileTarget,
+      openArtistProfile,
+      closeArtistProfile,
     }),
     [
       likedSongs,
@@ -908,6 +922,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       isAccountModalOpen,
       openAccountModal,
       closeAccountModal,
+      artistProfileTarget,
+      openArtistProfile,
+      closeArtistProfile,
     ],
   );
 

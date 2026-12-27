@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Download,
   Heart,
   ListEnd,
@@ -20,6 +21,7 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  User,
   Volume2,
   X,
 } from 'lucide-react';
@@ -43,6 +45,7 @@ import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
 import { useBackHandler } from '../utils/backNavigation';
+import { parseTrackArtists, type ParsedArtist } from '../utils/artistParser';
 import { formatTime } from '../utils/format';
 import { triggerHaptic } from '../utils/haptics';
 import { Capacitor } from '@capacitor/core';
@@ -88,6 +91,7 @@ export function NowPlayingSheet() {
     removeDownload,
     openActionSheet,
     openSleepTimer,
+    openArtistProfile,
     showToast,
   } = useLibrary();
   const {
@@ -104,6 +108,7 @@ export function NowPlayingSheet() {
   useEffect(() => sleepTimerService.subscribe(setSleepSnap), []);
 
   const [mode, setMode] = useState<SheetMode>('artwork');
+  const [artistPickerOpen, setArtistPickerOpen] = useState(false);
   const [lyrics, setLyrics] = useState<LyricsData | null>(null);
   const [loadingLyrics, setLoadingLyrics] = useState(false);
   const [lyricsPos, setLyricsPos] = useState<{
@@ -143,6 +148,8 @@ export function NowPlayingSheet() {
 
   // Zero-rerender direct DOM swipe-down / horizontal artwork swipe & reactive beat-pop refs
   const sheetRef = useRef<HTMLDivElement | null>(null);
+  const drawerPanelRef = useRef<HTMLDivElement | null>(null);
+  const drawerCloseTimerRef = useRef<number | null>(null);
   const artworkPopRef = useRef<HTMLDivElement | null>(null);
   const innerGlowRef = useRef<HTMLDivElement | null>(null);
   const outerGlowRef = useRef<HTMLDivElement | null>(null);
@@ -165,6 +172,12 @@ export function NowPlayingSheet() {
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
   const userScrollingLyricsRef = useRef(0);
 
+  // Priority 90 — Close multi-artist picker before Queue/Lyrics or Now Playing
+  useBackHandler(isNowPlayingOpen && artistPickerOpen, 90, () => {
+    setArtistPickerOpen(false);
+    return true;
+  });
+
   // Priority 80 — Inside Now Playing: close Lyrics or Queue back to main cover view
   useBackHandler(isNowPlayingOpen && mode !== 'artwork', 80, () => {
     setMode('artwork');
@@ -185,6 +198,7 @@ export function NowPlayingSheet() {
       }
       document.body.style.overflow = 'hidden';
     } else {
+      setArtistPickerOpen(false);
       document.body.style.overflow = '';
     }
     return () => {
@@ -347,11 +361,212 @@ export function NowPlayingSheet() {
   useEffect(() => {
     if (!isNowPlayingOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeNowPlaying();
+      if (e.key === 'Escape') {
+        if (artistPickerOpen) {
+          setArtistPickerOpen(false);
+        } else if (mode !== 'artwork') {
+          setMode('artwork');
+        } else {
+          closeNowPlaying();
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isNowPlayingOpen, closeNowPlaying]);
+  }, [isNowPlayingOpen, artistPickerOpen, mode, closeNowPlaying]);
+
+  useEffect(() => {
+    setArtistPickerOpen(false);
+  }, [currentTrack?.id]);
+
+  // Native { passive: false } scroll-safe swipe-down & swipe-right-back for Queue & Lyrics
+  useEffect(() => {
+    const el = drawerPanelRef.current;
+    if (!isNowPlayingOpen || mode === 'artwork' || !el) return;
+
+    el.style.transition = 'none';
+    el.style.transform = 'translate3d(0, 0, 0)';
+    el.style.opacity = '1';
+
+    let active = false;
+    let owner: 'none' | 'close-y' | 'close-x' | 'scroll' = 'none';
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let lastDx = 0;
+    let lastDy = 0;
+    let startedOnHandle = false;
+    let initialScrollTop = 0;
+
+    const resetPanel = (animate: boolean) => {
+      if (drawerCloseTimerRef.current !== null) {
+        window.clearTimeout(drawerCloseTimerRef.current);
+        drawerCloseTimerRef.current = null;
+      }
+      el.style.transition = animate
+        ? 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease'
+        : 'none';
+      el.style.transform = 'translate3d(0, 0, 0)';
+      el.style.opacity = '1';
+    };
+
+    const dismissPanel = (axis: 'x' | 'y') => {
+      triggerHaptic('light');
+      el.style.transition =
+        'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.20s ease';
+      el.style.transform =
+        axis === 'x' ? 'translate3d(100%, 0, 0)' : 'translate3d(0, 100%, 0)';
+      el.style.opacity = '0';
+      if (drawerCloseTimerRef.current !== null) {
+        window.clearTimeout(drawerCloseTimerRef.current);
+      }
+      drawerCloseTimerRef.current = window.setTimeout(() => {
+        drawerCloseTimerRef.current = null;
+        setMode('artwork');
+      }, 180);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const target = e.target as HTMLElement | null;
+      // Zero conflict with Queue drag-to-reorder handle, active reorder drag, or text inputs
+      if (
+        target?.closest('[data-drag-handle]') ||
+        target?.closest('[aria-label^="Drag to reorder"]') ||
+        target?.closest('input, textarea, select') ||
+        el.querySelector('[data-queue-dragging="true"]')
+      ) {
+        active = false;
+        owner = 'none';
+        return;
+      }
+
+      const touch = e.touches[0];
+      startedOnHandle = Boolean(target?.closest('[data-drawer-handle]'));
+      const scrollEl = el.querySelector<HTMLElement>('[data-swipe-scroll-container]');
+      initialScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      startTime = performance.now();
+      lastDx = 0;
+      lastDy = 0;
+      owner = 'none';
+      active = true;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!active || e.touches.length !== 1) return;
+      if (el.querySelector('[data-queue-dragging="true"]')) {
+        active = false;
+        owner = 'none';
+        resetPanel(true);
+        return;
+      }
+
+      const touch = e.touches[0];
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+      lastDx = dx;
+      lastDy = dy;
+
+      if (owner === 'scroll') return;
+
+      if (owner === 'none') {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+
+        // Deliberate rightward swipe-back closes regardless of scroll position
+        if (dx > 0 && dx > Math.abs(dy) * 1.5) {
+          owner = 'close-x';
+          el.style.transition = 'none';
+        } else if (dy > 0 && dy > Math.abs(dx) && (startedOnHandle || initialScrollTop <= 0)) {
+          // Downward swipe closes when started on top drag handle or when list began at top
+          owner = 'close-y';
+          el.style.transition = 'none';
+        } else {
+          owner = 'scroll';
+          return;
+        }
+      }
+
+      if (owner === 'close-y') {
+        if (e.cancelable) e.preventDefault();
+        const clampedY = Math.max(0, dy);
+        el.style.transform = `translate3d(0, ${clampedY}px, 0)`;
+        el.style.opacity = String(Math.max(0.35, 1 - clampedY / 360));
+      } else if (owner === 'close-x') {
+        if (e.cancelable) e.preventDefault();
+        const clampedX = Math.max(0, dx);
+        el.style.transform = `translate3d(${clampedX}px, 0, 0)`;
+        el.style.opacity = String(Math.max(0.35, 1 - clampedX / 340));
+      }
+    };
+
+    const onTouchEnd = () => {
+      if (!active) return;
+      active = false;
+      const dt = Math.max(1, performance.now() - startTime);
+      if (owner === 'close-y') {
+        const clampedY = Math.max(0, lastDy);
+        const velocityY = clampedY / dt;
+        if (clampedY > 70 || (clampedY > 32 && velocityY > 0.45)) {
+          dismissPanel('y');
+        } else {
+          resetPanel(true);
+        }
+      } else if (owner === 'close-x') {
+        const clampedX = Math.max(0, lastDx);
+        const velocityX = clampedX / dt;
+        if (clampedX > 70 || (clampedX > 32 && velocityX > 0.45)) {
+          dismissPanel('x');
+        } else {
+          resetPanel(true);
+        }
+      }
+      owner = 'none';
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+      if (drawerCloseTimerRef.current !== null) {
+        window.clearTimeout(drawerCloseTimerRef.current);
+        drawerCloseTimerRef.current = null;
+      }
+    };
+  }, [isNowPlayingOpen, mode]);
+
+  const parsedArtists = useMemo<ParsedArtist[]>(
+    () => (currentTrack ? parseTrackArtists(currentTrack) : []),
+    [currentTrack?.artist, currentTrack?.artists, currentTrack?.source],
+  );
+
+  const handleSelectArtist = (artist: ParsedArtist) => {
+    setArtistPickerOpen(false);
+    closeNowPlaying();
+    openArtistProfile({
+      name: artist.name,
+      browseId: artist.browseId,
+      provider: artist.provider,
+      artworkUrl: parsedArtists.length === 1 ? currentTrack?.artworkUrl : undefined,
+    });
+  };
+
+  const handleArtistTap = () => {
+    if (parsedArtists.length === 0) return;
+    triggerHaptic('light');
+    if (parsedArtists.length === 1) {
+      handleSelectArtist(parsedArtists[0]);
+      return;
+    }
+    setArtistPickerOpen(true);
+  };
 
   if (!isNowPlayingOpen || !currentTrack) return null;
 
@@ -983,8 +1198,24 @@ export function NowPlayingSheet() {
             </div>
           )}
 
+          {mode !== 'artwork' && (
+            <div
+              ref={drawerPanelRef}
+              className="flex flex-col h-full min-h-0 will-change-[transform,opacity]"
+              style={{ transform: 'translate3d(0, 0, 0)', opacity: 1 }}
+            >
+              {/* Subtle top drag pill for swipe-down / swipe-back return to Now Playing */}
+              <div
+                data-drawer-handle="true"
+                aria-label="Drag down to return to player"
+                className="shrink-0 flex flex-col items-center justify-center pt-0.5 pb-2 cursor-grab active:cursor-grabbing"
+                style={{ touchAction: 'none' }}
+              >
+                <div className="h-1 w-10 rounded-full bg-white/30" />
+              </div>
+
           {mode === 'lyrics' && (
-            <div className="flex flex-col h-full min-h-0">
+            <div className="flex flex-col flex-1 min-h-0">
               {/* Lyrics Source Badge + Timing Nudge + Explain & Try Next Source Buttons */}
               <div className="shrink-0 flex flex-col gap-1.5 pb-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1090,6 +1321,7 @@ export function NowPlayingSheet() {
               {/* Zero backdrop-filter scrollable lyrics view */}
               <div
                 ref={lyricsContainerRef}
+                data-swipe-scroll-container="true"
                 onScroll={() => {
                   userScrollingLyricsRef.current = Date.now();
                 }}
@@ -1160,7 +1392,13 @@ export function NowPlayingSheet() {
             </div>
           )}
 
-          {mode === 'queue' && <UpNextQueuePanel />}
+          {mode === 'queue' && (
+            <div className="flex-1 min-h-0">
+              <UpNextQueuePanel />
+            </div>
+          )}
+            </div>
+          )}
         </div>
 
         {/* Bounded 60 FPS Vertical-Ray Spectrum Wave Strip (strictly above title/controls, zero overlap) */}
@@ -1199,9 +1437,21 @@ export function NowPlayingSheet() {
               >
                 {currentTrack.title}
               </h2>
-              <p className="truncate text-[14.5px] font-medium text-white/68 mt-0.5">
-                {currentTrack.artist}
-              </p>
+              {parsedArtists.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={handleArtistTap}
+                  aria-label={`View artist ${currentTrack.artist}`}
+                  className="inline-flex items-center gap-0.5 max-w-full min-h-[28px] -ml-0.5 px-0.5 text-[14.5px] font-medium text-white/72 hover:text-white active:opacity-60 transition-opacity text-left"
+                >
+                  <span className="truncate">{currentTrack.artist}</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-white/45 shrink-0" />
+                </button>
+              ) : (
+                <p className="truncate text-[14.5px] font-medium text-white/68 mt-0.5 min-h-[28px] flex items-center">
+                  {currentTrack.artist}
+                </p>
+              )}
             </div>
 
             {appStyle !== 'youtube_music' && (
@@ -1581,6 +1831,56 @@ export function NowPlayingSheet() {
           )}
         </div>
       </div>
+
+      {/* Multi-Artist Picker Bottom Sheet */}
+      {artistPickerOpen && parsedArtists.length > 1 && (
+        <div
+          className="fixed inset-0 z-[130] flex items-end justify-center bg-black/65 animate-fade-in"
+          role="dialog"
+          aria-modal="true"
+          aria-label="View Artist"
+          onClick={() => setArtistPickerOpen(false)}
+        >
+          <div
+            className="w-full max-w-[520px] rounded-t-[28px] ios-glass-strong border-t border-white/15 px-5 pt-4 shadow-2xl max-h-[70dvh] overflow-y-auto overscroll-contain"
+            style={{ paddingBottom: 'calc(max(env(safe-area-inset-bottom, 0px), 56px) + 16px)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/25" />
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <p className="font-display text-[17px] font-bold text-white">View Artist</p>
+              <button
+                type="button"
+                onClick={() => setArtistPickerOpen(false)}
+                aria-label="Close"
+                className="p-1.5 rounded-full text-white/60 hover:text-white hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {parsedArtists.map((artist) => (
+                <button
+                  key={`${artist.provider || 'any'}_${artist.browseId || artist.name}`}
+                  type="button"
+                  onClick={() => handleSelectArtist(artist)}
+                  className="w-full flex items-center justify-between gap-3 rounded-2xl ios-glass-tile px-3.5 py-3 text-left hover:bg-white/15 active:scale-[0.985] transition-transform"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-full bg-[rgba(var(--accent-rgb),0.18)] border border-[rgba(var(--accent-rgb),0.32)] flex items-center justify-center shrink-0">
+                      <User className="w-4 h-4 text-[var(--accent-primary)]" />
+                    </div>
+                    <span className="truncate text-[14.5px] font-semibold text-white">
+                      {artist.name}
+                    </span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-white/45 shrink-0" />
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

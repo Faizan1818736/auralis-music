@@ -36,6 +36,8 @@ export interface Track {
   source: MusicSource;
   title: string;
   artist: string;
+  /** Optional structured artists metadata (with browseId/provider when known). */
+  artists?: { name: string; browseId?: string; provider?: CatalogProvider }[];
   album: string;
   durationSec: number;
   artworkUrl: string;
