@@ -100,7 +100,6 @@ export function NowPlayingSheet() {
     appStyle,
     reactiveLightsMode,
     lightsIntensity,
-    lightsStyle,
   } = useTheme();
   const [sleepSnap, setSleepSnap] = useState<SleepTimerSnapshot>(() =>
     sleepTimerService.getSnapshot(),
@@ -876,7 +875,7 @@ export function NowPlayingSheet() {
         )}
       </div>
 
-      {/* Single beat-reactive loop driving album pulse/tilt, two glow layers, vinyl kick, and optional backdrop aura */}
+      {/* Single beat-reactive loop driving album pulse/tilt, two static cover glow layers, and vinyl kick */}
       {reactiveLightsMode !== 'off' && (
         <ReactiveAuraLayer
           mode={reactiveLightsMode}
@@ -890,7 +889,6 @@ export function NowPlayingSheet() {
           isPlaying={isPlaying}
           isVisible={isNowPlayingOpen}
           adaptivePalette={adaptivePalette}
-          showBackdropAura={lightsStyle === 'aura' || lightsStyle === 'both'}
           artworkPopRef={artworkPopRef}
           innerGlowRef={innerGlowRef}
           outerGlowRef={outerGlowRef}
@@ -1402,9 +1400,7 @@ export function NowPlayingSheet() {
         </div>
 
         {/* Bounded 60 FPS Vertical-Ray Spectrum Wave Strip (strictly above title/controls, zero overlap) */}
-        {mode === 'artwork' &&
-          reactiveLightsMode !== 'off' &&
-          (lightsStyle === 'wave' || lightsStyle === 'both') && (
+        {mode === 'artwork' && reactiveLightsMode !== 'off' && (
             <div className="shrink-0 -mx-6">
               <SpectrumWaveLayer
                 mode={reactiveLightsMode}

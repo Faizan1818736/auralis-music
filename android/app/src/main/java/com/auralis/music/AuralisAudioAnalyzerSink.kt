@@ -1,5 +1,6 @@
 package com.auralis.music
 
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -18,6 +19,7 @@ import kotlin.math.sqrt
  * Ultra-lightweight, strictly read-only Media3 PCM tap for live beat & mood reactive lighting.
  * - Immediately returns in handleBuffer() when visualizerActive == false (0% extra CPU).
  * - Uses buffer.asReadOnlyBuffer() so original PCM samples, position, and limit are untouched.
+ * - Supports 8-bit, 16-bit, 24-bit packed, 32-bit int, and 32-bit float little-endian PCM.
  * - Runs O(N) sample-strided DSP (zero FFT / heap allocations inside the audio callback).
  * - Emits throttled ~30 FPS frames through an AtomicBoolean-gated callback.
  */
@@ -34,13 +36,15 @@ class AuralisAudioAnalyzerSink(
     var visualizerActive: Boolean = false
 
     @Volatile
-    private var sampleRateHz: Int = 44100
+    var sampleRateHz: Int = 44100
+        private set
 
     @Volatile
     private var channelCount: Int = 2
 
     @Volatile
-    private var encoding: Int = C.ENCODING_PCM_16BIT
+    var encoding: Int = C.ENCODING_INVALID
+        private set
 
     // 1-pole LPF (<160 Hz) for bass
     private var bassLpState = 0.0
@@ -105,28 +109,49 @@ class AuralisAudioAnalyzerSink(
         this.sampleRateHz = if (sampleRateHz > 0) sampleRateHz else 44100
         this.channelCount = if (channelCount > 0) channelCount else 2
         this.encoding = encoding
-        // Reset filter states on seek/track change without breaking active listening
+        // Reset filter & onset baseline states on seek/track change without breaking active listening
         bassLpState = 0.0
         midHpPrevIn = 0.0
         midHpPrevOut = 0.0
         midLpState = 0.0
+        avgBass1200Ms = 0.05
         currentBeatSpike = 0.0
         lastOnsetMs = 0L
+    }
+
+    private fun readSampleNormalized(buf: ByteBuffer, byteOffset: Int, enc: Int): Double {
+        return when (enc) {
+            C.ENCODING_PCM_16BIT -> buf.getShort(byteOffset).toDouble() / 32768.0
+            C.ENCODING_PCM_FLOAT -> buf.getFloat(byteOffset).toDouble()
+            C.ENCODING_PCM_24BIT -> {
+                val b0 = buf.get(byteOffset).toInt() and 0xFF
+                val b1 = buf.get(byteOffset + 1).toInt() and 0xFF
+                val b2 = buf.get(byteOffset + 2).toInt() // signed MSB for sign extension
+                val sample24 = (b2 shl 16) or (b1 shl 8) or b0
+                sample24.toDouble() / 8388608.0
+            }
+            C.ENCODING_PCM_32BIT -> buf.getInt(byteOffset).toDouble() / 2147483648.0
+            C.ENCODING_PCM_8BIT -> ((buf.get(byteOffset).toInt() and 0xFF) - 128).toDouble() / 128.0
+            else -> 0.0
+        }
     }
 
     override fun handleBuffer(buffer: ByteBuffer) {
         if (!visualizerActive) return
 
         try {
-            val bytesPerSample = when (encoding) {
+            val enc = encoding
+            val bytesPerSample = when (enc) {
+                C.ENCODING_PCM_8BIT -> 1
                 C.ENCODING_PCM_16BIT -> 2
-                C.ENCODING_PCM_FLOAT -> 4
+                C.ENCODING_PCM_24BIT -> 3
+                C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
                 else -> return
             }
             val channels = channelCount
             if (channels <= 0) return
 
-            val readBuf = buffer.asReadOnlyBuffer().order(ByteOrder.nativeOrder())
+            val readBuf = buffer.asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN)
             val remainingBytes = readBuf.remaining()
             val frameSizeBytes = bytesPerSample * channels
             if (remainingBytes < frameSizeBytes) return
@@ -151,25 +176,14 @@ class AuralisAudioAnalyzerSink(
             var sumMidSq = 0.0
             var count = 0
 
-            val isFloat = encoding == C.ENCODING_PCM_FLOAT
             var frameIdx = 0
             while (frameIdx < totalFrames) {
                 val byteOffset = startPos + frameIdx * frameSizeBytes
-                var mono = 0.0
-                if (isFloat) {
-                    val s0 = readBuf.getFloat(byteOffset).toDouble()
-                    mono = if (channels >= 2) {
-                        0.5 * (s0 + readBuf.getFloat(byteOffset + 4).toDouble())
-                    } else {
-                        s0
-                    }
+                val s0 = readSampleNormalized(readBuf, byteOffset, enc)
+                var mono = if (channels >= 2) {
+                    0.5 * (s0 + readSampleNormalized(readBuf, byteOffset + bytesPerSample, enc))
                 } else {
-                    val s0 = readBuf.getShort(byteOffset).toDouble() / 32768.0
-                    mono = if (channels >= 2) {
-                        0.5 * (s0 + readBuf.getShort(byteOffset + 2).toDouble() / 32768.0)
-                    } else {
-                        s0
-                    }
+                    s0
                 }
 
                 // Guard against NaN / Inf in decoded float buffers
@@ -204,7 +218,7 @@ class AuralisAudioAnalyzerSink(
             val normBass = clamp01(rmsBass * 3.6)
             val normMid = clamp01(rmsMid * 4.4)
 
-            val nowMs = System.currentTimeMillis()
+            val nowMs = SystemClock.elapsedRealtime()
 
             // Rolling 1.2s average bass for onset detection
             val alpha1200 = clamp01(dtSec / 1.2)

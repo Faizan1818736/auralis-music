@@ -11,7 +11,6 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LocalDownloadPlugin.class);
         registerPlugin(NativeAudioPlugin.class);
         registerPlugin(YouTubeCipherPlugin.class);
-        registerPlugin(StemSplitterPlugin.class);
         super.onCreate(savedInstanceState);
         DisplayRefreshPlugin.applySavedRefreshRate(this);
     }

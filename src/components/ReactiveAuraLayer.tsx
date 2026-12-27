@@ -8,15 +8,11 @@ import {
   type ReactiveLightsSignal,
 } from '../services/visualizerBridge';
 import {
-  buildMoodPalette,
   classifyLiveMood,
   detectMetadataMood,
-  extractArtworkMoodColors,
   extractVibrantGlowColor,
-  mixRgb,
   parseRgbString,
   rgbToCss,
-  type ArtworkColors,
   type LightingMood,
   type RgbTuple,
 } from '../utils/moodLighting';
@@ -26,13 +22,12 @@ export { subscribeReactiveLightsSignal, type ReactiveLightsSignal };
 interface ReactiveAuraLayerProps {
   mode: ReactiveLightsMode;
   intensityPct: number;
-  appStyle: AppStyleId;
+  appStyle?: AppStyleId;
   track: Track;
   lyricsHint?: string;
   isPlaying: boolean;
   isVisible: boolean;
   adaptivePalette: ExtractedPalette;
-  showBackdropAura?: boolean;
   artworkPopRef?: RefObject<HTMLDivElement | null>;
   innerGlowRef?: RefObject<HTMLDivElement | null>;
   outerGlowRef?: RefObject<HTMLDivElement | null>;
@@ -42,30 +37,26 @@ interface ReactiveAuraLayerProps {
 const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0);
 
 /**
- * Single GPU-composited beat-reactive animation loop (zero React re-renders per frame).
+ * Single GPU-composited beat-reactive album-art motion loop (zero React re-renders per frame).
  * Drives:
- *  - Optional backdrop ambient halo (when `showBackdropAura` is true)
  *  - Album art pulse wrapper (`perspective(800px) translate3d(0,0,env*6px) rotate(tilt) scale(...)`)
  *  - Two static glow layers behind artwork (`opacity` 0.35–0.90 + `scale` only, never box-shadow/blur)
- *  - Vinyl disc beat speed kick via Web Animations `updatePlaybackRate()` (never edits animation-duration)
+ *  - Vinyl disc beat speed kick via Web Animations `updatePlaybackRate()`
+ * Backdrop Aura halo layer has been removed for cleaner OLED visuals and lower GPU cost.
  */
 export function ReactiveAuraLayer({
   mode,
   intensityPct,
-  appStyle,
   track,
   lyricsHint,
   isPlaying,
   isVisible,
   adaptivePalette,
-  showBackdropAura = true,
   artworkPopRef,
   innerGlowRef,
   outerGlowRef,
   vinylSpinRef,
 }: ReactiveAuraLayerProps) {
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const artColorsRef = useRef<ArtworkColors | null>(null);
   const glowRgbRef = useRef<RgbTuple>(parseRgbString(adaptivePalette.primaryRgb, [94, 181, 255]));
   const metaMoodRef = useRef<LightingMood>('romantic');
   const wakeRef = useRef<(() => void) | null>(null);
@@ -75,7 +66,6 @@ export function ReactiveAuraLayer({
     isPlaying,
     isVisible,
     adaptivePalette,
-    showBackdropAura,
     artworkPopRef,
     innerGlowRef,
     outerGlowRef,
@@ -87,7 +77,6 @@ export function ReactiveAuraLayer({
     isPlaying,
     isVisible,
     adaptivePalette,
-    showBackdropAura,
     artworkPopRef,
     innerGlowRef,
     outerGlowRef,
@@ -96,9 +85,9 @@ export function ReactiveAuraLayer({
 
   useEffect(() => {
     wakeRef.current?.();
-  }, [isPlaying, intensityPct, mode, showBackdropAura]);
+  }, [isPlaying, intensityPct, mode]);
 
-  // Extract track mood colors + 32x32 lifted vivid glow color (ignoring late results)
+  // Extract track metadata mood + 32x32 lifted vivid cover glow color (ignoring late results)
   useEffect(() => {
     if (mode === 'off') return;
     let cancelled = false;
@@ -106,13 +95,6 @@ export function ReactiveAuraLayer({
 
     const artUrl = track.artworkUrl || track.originalArtworkUrl;
     const fallbackAccent = parseRgbString(adaptivePalette.primaryRgb, [94, 181, 255]);
-
-    extractArtworkMoodColors(track.id, artUrl, adaptivePalette).then((colors) => {
-      if (!cancelled) {
-        artColorsRef.current = colors;
-        wakeRef.current?.();
-      }
-    });
 
     extractVibrantGlowColor(track.id, artUrl, fallbackAccent).then((rgb) => {
       if (!cancelled) {
@@ -169,13 +151,6 @@ export function ReactiveAuraLayer({
     let disposed = false;
     let rafId = 0;
 
-    let curC1: RgbTuple = [94, 181, 255];
-    let curC2: RgbTuple = [46, 214, 161];
-    let curBright = 0.72;
-    let curBeatGain = 0.58;
-    let curAuraOpacity = propsRef.current.isPlaying ? 0.38 : 0.14;
-    let initializedColors = false;
-
     // Beat-reactive album motion state (zero allocations, frame-rate independent)
     let env = 0;
     let slowEnergy = 0;
@@ -213,8 +188,6 @@ export function ReactiveAuraLayer({
         mode: curMode,
         intensityPct: curPct,
         isPlaying: playing,
-        adaptivePalette: pal,
-        showBackdropAura: showAura,
         artworkPopRef: popRef,
         innerGlowRef: innerRef,
         outerGlowRef: outerRef,
@@ -265,8 +238,12 @@ export function ReactiveAuraLayer({
 
       // Two static glow layers behind artwork: opacity 0.35–0.90 while playing + scale (~35px outer travel)
       const glowDrive = clamp01(Math.max(env, bass * 0.7) * Math.min(1.2, userGain));
-      const targetInnerOp = playing ? (0.35 + glowDrive * 0.55) * (curMode === 'subtle' ? 0.72 : 1.0) : 0;
-      const targetOuterOp = playing ? (0.35 + glowDrive * 0.45) * (curMode === 'subtle' ? 0.65 : 0.92) : 0;
+      const targetInnerOp = playing
+        ? (0.35 + glowDrive * 0.55) * (curMode === 'subtle' ? 0.72 : 1.0)
+        : 0;
+      const targetOuterOp = playing
+        ? (0.35 + glowDrive * 0.45) * (curMode === 'subtle' ? 0.65 : 0.92)
+        : 0;
       const glowTau = playing ? 0.09 : 0.24;
       glowOpacityInner += (targetInnerOp - glowOpacityInner) * (1 - Math.exp(-dt / glowTau));
       glowOpacityOuter += (targetOuterOp - glowOpacityOuter) * (1 - Math.exp(-dt / glowTau));
@@ -274,7 +251,7 @@ export function ReactiveAuraLayer({
       if (!playing && glowOpacityOuter < 0.008) glowOpacityOuter = 0;
 
       const innerScale = 1.04 + glowDrive * 0.08 * modeScale;
-      const outerScale = 1.06 + glowDrive * 0.22 * modeScale; // up to ~35px travel on 300px art
+      const outerScale = 1.06 + glowDrive * 0.22 * modeScale;
 
       if (innerRef?.current) {
         innerRef.current.style.opacity = Math.min(0.9, glowOpacityInner).toFixed(3);
@@ -297,7 +274,11 @@ export function ReactiveAuraLayer({
       }
       vinylRate += (1 - vinylRate) * (1 - Math.exp(-dtMs / 180));
       if (Math.abs(vinylRate - 1) < 0.01) vinylRate = 1;
-      if (vinylEl && Math.abs(vinylRate - lastAppliedVinylRate) >= 0.015 && typeof vinylEl.getAnimations === 'function') {
+      if (
+        vinylEl &&
+        Math.abs(vinylRate - lastAppliedVinylRate) >= 0.015 &&
+        typeof vinylEl.getAnimations === 'function'
+      ) {
         const anims = vinylEl.getAnimations();
         for (const anim of anims) {
           if (typeof anim.updatePlaybackRate === 'function') {
@@ -305,44 +286,6 @@ export function ReactiveAuraLayer({
           }
         }
         lastAppliedVinylRate = vinylRate;
-      }
-
-      // Optional ambient backdrop halo
-      const el = rootRef.current;
-      if (showAura && el) {
-        const art = artColorsRef.current || {
-          primary: pal.primaryRgb.split(',').map(Number) as RgbTuple,
-          secondary: pal.secondaryRgb.split(',').map(Number) as RgbTuple,
-          shadow: pal.tertiaryRgb.split(',').map(Number) as RgbTuple,
-        };
-        const targetPalette = buildMoodPalette(activeMood, art);
-
-        if (!initializedColors) {
-          curC1 = targetPalette.c1;
-          curC2 = targetPalette.c2;
-          curBright = targetPalette.baseBrightness;
-          curBeatGain = targetPalette.beatGain;
-          initializedColors = true;
-        } else {
-          const colorAlpha = 1 - Math.exp(-dt / 0.55);
-          curC1 = mixRgb(curC1, targetPalette.c1, colorAlpha);
-          curC2 = mixRgb(curC2, targetPalette.c2, colorAlpha);
-          curBright += (targetPalette.baseBrightness - curBright) * colorAlpha;
-          curBeatGain += (targetPalette.beatGain - curBeatGain) * colorAlpha;
-        }
-
-        const modeBase = curMode === 'subtle' ? 0.36 : 0.58;
-        const targetOpacity = playing
-          ? Math.min(0.62, (0.22 + bass * 0.22 + beat * curBeatGain * 0.20) * curBright * modeBase * userGain * 1.4)
-          : 0.12;
-        const opTau = targetOpacity > curAuraOpacity ? 0.08 : 0.22;
-        curAuraOpacity += (targetOpacity - curAuraOpacity) * (1 - Math.exp(-dt / opTau));
-
-        const auraScale = 1 + bass * 0.10 * userGain + beat * curBeatGain * 0.07 * userGain;
-        el.style.setProperty('--aura-opacity', curAuraOpacity.toFixed(3));
-        el.style.setProperty('--aura-scale', auraScale.toFixed(4));
-        el.style.setProperty('--aura-c1', rgbToCss(curC1));
-        el.style.setProperty('--aura-c2', rgbToCss(curC2));
       }
 
       const motionSettled =
@@ -381,35 +324,5 @@ export function ReactiveAuraLayer({
     };
   }, [mode, isVisible]);
 
-  if (mode === 'off' || !showBackdropAura) return null;
-
-  return (
-    <div
-      ref={rootRef}
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0 overflow-hidden z-[1]"
-      style={{
-        ['--aura-opacity' as string]: '0.30',
-        ['--aura-scale' as string]: '1',
-        ['--aura-c1' as string]: adaptivePalette.primaryRgb,
-        ['--aura-c2' as string]: adaptivePalette.secondaryRgb,
-      }}
-    >
-      {/* Single lightweight ambient halo behind the artwork/disc (no mix-blend-screen, no blur filter) */}
-      <div
-        className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full will-change-transform ${
-          appStyle === 'vinyl_studio'
-            ? 'top-[34%] w-[92vw] max-w-[400px]'
-            : 'top-[32%] w-[94vw] max-w-[420px]'
-        } aspect-square`}
-        style={{
-          opacity: 'var(--aura-opacity)',
-          transform: 'translate3d(-50%, -50%, 0) scale(var(--aura-scale))',
-          left: appStyle === 'vinyl_studio' ? '54%' : '50%',
-          background:
-            'radial-gradient(circle, rgba(var(--aura-c1), 0.68) 0%, rgba(var(--aura-c2), 0.24) 44%, transparent 72%)',
-        }}
-      />
-    </div>
-  );
+  return null;
 }

@@ -8,11 +8,11 @@ android {
         applicationId "com.auralis.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 4
-        versionName "1.3.0"
+        versionCode 5
+        versionName "1.4.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            abiFilters 'arm64-v8a', 'armeabi-v7a'
+            abiFilters 'arm64-v8a'
         }
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -20,14 +20,9 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
-    sourceSets {
-        main {
-            jniLibs.srcDirs += layout.buildDirectory.dir("sherpa-jniLibs").get().asFile
-        }
-    }
     packagingOptions {
         jniLibs {
-            useLegacyPackaging = true
+            useLegacyPackaging = false
         }
     }
     compileOptions {
@@ -68,61 +63,6 @@ android {
     }
 }
 
-def sherpaVersion = '2.0.4'
-def sherpaCacheDir = layout.buildDirectory.dir("sherpa-cache").get().asFile
-def sherpaAarFile = new File(sherpaCacheDir, "sherpa-onnx-${sherpaVersion}.aar")
-def sherpaJniDir = layout.buildDirectory.dir("sherpa-jniLibs").get().asFile
-def sherpaUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${sherpaVersion}/sherpa-onnx-${sherpaVersion}.aar"
-
-tasks.register('prepareSherpaOnnxLibs') {
-    description = 'Downloads sherpa-onnx v2.0.4 AAR and extracts only arm64-v8a & armeabi-v7a .so libs (no ONNX weights)'
-    outputs.dir(sherpaJniDir)
-    doLast {
-        sherpaCacheDir.mkdirs()
-        if (!sherpaAarFile.exists() || sherpaAarFile.length() < 10_000_000L) {
-            logger.lifecycle("Downloading sherpa-onnx-${sherpaVersion}.aar...")
-            def conn = new URL(sherpaUrl).openConnection()
-            conn.setRequestProperty('User-Agent', 'Gradle-Auralis')
-            conn.setConnectTimeout(30000)
-            conn.setReadTimeout(120000)
-            conn.getInputStream().withCloseable { input ->
-                sherpaAarFile.withOutputStream { output ->
-                    output << input
-                }
-            }
-        }
-        def allowedEntries = [
-            'jni/arm64-v8a/libonnxruntime.so',
-            'jni/arm64-v8a/libsherpa-onnx-c-api.so',
-            'jni/armeabi-v7a/libonnxruntime.so',
-            'jni/armeabi-v7a/libsherpa-onnx-c-api.so'
-        ] as Set
-        def zipFile = new java.util.zip.ZipFile(sherpaAarFile)
-        try {
-            allowedEntries.each { entryName ->
-                def entry = zipFile.getEntry(entryName)
-                if (entry == null) {
-                    throw new GradleException("Missing expected native lib inside sherpa-onnx AAR: ${entryName}")
-                }
-                def relPath = entryName.substring('jni/'.length())
-                def outFile = new File(sherpaJniDir, relPath)
-                if (!outFile.exists() || outFile.length() != entry.size) {
-                    outFile.parentFile.mkdirs()
-                    zipFile.getInputStream(entry).withCloseable { input ->
-                        outFile.withOutputStream { output ->
-                            output << input
-                        }
-                    }
-                }
-            }
-        } finally {
-            zipFile.close()
-        }
-    }
-}
-
-preBuild.dependsOn('prepareSherpaOnnxLibs')
-
 repositories {
     flatDir{
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
@@ -137,8 +77,6 @@ dependencies {
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation "androidx.media3:media3-exoplayer:1.5.1"
     implementation "androidx.media:media:1.7.0"
-    implementation 'net.java.dev.jna:jna:5.14.0@aar'
-    implementation 'org.apache.commons:commons-compress:1.27.1'
     implementation project(':cipher')
     implementation 'com.jakewharton.timber:timber:5.0.1'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'

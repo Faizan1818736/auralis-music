@@ -21,8 +21,6 @@ export type GlassMode = 'crystal' | 'frosted' | 'oled-solid';
 
 export type ReactiveLightsMode = 'off' | 'subtle' | 'vibrant';
 
-export type LightsStyle = 'wave' | 'aura' | 'both';
-
 export type AlgoMode = 'youtube' | 'spotify' | 'hybrid';
 
 export type RepeatMode = 'off' | 'all' | 'one';

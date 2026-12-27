@@ -104,6 +104,8 @@ export interface NativePlaybackStateResult {
   pausedAtEndOfMediaItem?: boolean;
   audioOffloadActive?: boolean;
   audioOffloadEnabled?: boolean;
+  pcmEncoding?: number;
+  sampleRateHz?: number;
   appliedLoudnessDb?: number;
   loudnessNormEnabled?: boolean;
   loudnessNormLevel?: 'quiet' | 'normal' | 'loud';

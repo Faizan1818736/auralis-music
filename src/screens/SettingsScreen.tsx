@@ -38,7 +38,6 @@ import type {
   AlgoMode,
   AudioQuality,
   GlassMode,
-  LightsStyle,
   LoudnessLevel,
   ReactiveLightsMode,
   SourceMode,
@@ -142,13 +141,7 @@ const GLASS_OPTIONS: { id: GlassMode; label: string; desc: string }[] = [
 const REACTIVE_LIGHTS_OPTIONS: { id: ReactiveLightsMode; label: string; desc: string }[] = [
   { id: 'off', label: 'Off', desc: '0% overhead' },
   { id: 'subtle', label: 'Subtle', desc: 'Gentle glow' },
-  { id: 'vibrant', label: 'Vibrant', desc: 'Full beat aura' },
-];
-
-const LIGHTS_STYLE_OPTIONS: { id: LightsStyle; label: string; desc: string }[] = [
-  { id: 'wave', label: 'Wave', desc: 'Spectrum rays' },
-  { id: 'aura', label: 'Aura', desc: 'Soft halo' },
-  { id: 'both', label: 'Both', desc: 'Halo + wave' },
+  { id: 'vibrant', label: 'Vibrant', desc: 'Full beat pulse' },
 ];
 
 const QUALITY_OPTIONS: { id: AudioQuality; label: string; desc: string }[] = [
@@ -252,8 +245,6 @@ export function SettingsScreen() {
     setReactiveLightsMode,
     lightsIntensity,
     setLightsIntensity,
-    lightsStyle,
-    setLightsStyle,
   } = useTheme();
   const { settings, updateSettings, showToast, openEq, downloads, totalDownloadBytes, clearAllHistory } =
     useLibrary();
@@ -414,7 +405,6 @@ export function SettingsScreen() {
     'auralis_glass_blur',
     'auralis_reactive_lights',
     'auralis_lights_intensity',
-    'auralis_lights_style',
     'auralis_not_interested_v1',
     'auralis_eq_state',
     'auralis_lyrics_offsets',
@@ -833,43 +823,6 @@ export function SettingsScreen() {
               <span>50%</span>
               <span>Default (140%)</span>
               <span>200%</span>
-            </div>
-          </div>
-
-          {/* Light Style Selector */}
-          <div className="space-y-2 pt-2">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[12.5px] font-semibold text-white/90">Light Style</p>
-              <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-white/75">
-                {LIGHTS_STYLE_OPTIONS.find((s) => s.id === lightsStyle)?.label || 'Wave'}
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              {LIGHTS_STYLE_OPTIONS.map((opt) => {
-                const active = lightsStyle === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    id={`lights-style-${opt.id}`}
-                    onClick={() => {
-                      triggerHaptic('light');
-                      setLightsStyle(opt.id);
-                      showToast(`Light Style: ${opt.label}`);
-                    }}
-                    className={`rounded-2xl py-2.5 px-2 min-h-[54px] text-center transition-colors transition-transform active:scale-95 border ${
-                      active
-                        ? 'bg-accent border-transparent shadow-md'
-                        : 'bg-white/[0.05] border-white/10 text-white/85 hover:bg-white/10'
-                    }`}
-                  >
-                    <p className="text-[12px] font-bold leading-tight">{opt.label}</p>
-                    <p className={`text-[10px] mt-0.5 ${active ? 'opacity-85' : 'text-white/65'}`}>
-                      {opt.desc}
-                    </p>
-                  </button>
-                );
-              })}
             </div>
           </div>
         </div>
@@ -1814,6 +1767,12 @@ export function SettingsScreen() {
                   <span className="text-white font-semibold">
                     {(lightsSignal?.peak ?? 0).toFixed(2)}
                   </span>
+                  {nativeEngineDiag?.sampleRateHz
+                    ? ` · ${Math.round(nativeEngineDiag.sampleRateHz / 100) / 10}kHz`
+                    : ''}
+                  {nativeEngineDiag?.pcmEncoding !== undefined && nativeEngineDiag.pcmEncoding > 0
+                    ? ` (enc ${nativeEngineDiag.pcmEncoding})`
+                    : ''}
                 </p>
               </div>
             ) : (

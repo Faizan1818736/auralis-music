@@ -145,7 +145,6 @@ public class NativeAudioPlugin extends Plugin {
     private AuralisAudioAnalyzerSink analyzerSink;
     private volatile boolean jsVisualizerRequested = false;
     private volatile boolean appInForeground = true;
-    private volatile boolean stemsActive = false;
 
     // Android built-in Equalizer, BassBoost & LoudnessEnhancer attached dynamically to ExoPlayer's audioSessionId
     private Equalizer equalizer;
@@ -370,7 +369,6 @@ public class NativeAudioPlugin extends Plugin {
         if (!audioOffloadEnabled) return false;
         if (appInForeground || jsVisualizerRequested) return false;
         if (eqEnabled || bassBoostStrength > 0) return false;
-        if (stemsActive) return false;
         if (Math.abs(playbackSpeed - 1.0f) >= 0.01f) return false;
         if (currentLoudnessGainMb > 0) return false;
         return true;
@@ -383,10 +381,11 @@ public class NativeAudioPlugin extends Plugin {
             return;
         }
         boolean desired = isAudioOffloadEligible();
-        if (desired == audioOffloadActive) return;
+        boolean wasOffloadActive = audioOffloadActive;
+        if (desired == wasOffloadActive) return;
 
-        // Zero mid-song stutter rule: only apply transitions on track change / paused / idle,
-        // EXCEPT when turning offload OFF so visualizer/EQ/boost/stems resume immediately!
+        // Zero mid-song stutter rule: only enable offload on track change / paused / idle,
+        // EXCEPT when turning offload OFF so visualizer/EQ/boost resume immediately!
         if (desired && !allowWhilePlaying && player.isPlaying()) {
             return;
         }
@@ -409,6 +408,12 @@ public class NativeAudioPlugin extends Plugin {
                 .build();
             player.setTrackSelectionParameters(params);
             audioOffloadActive = desired;
+
+            // Force Media3 out of an active hardware-offloaded AudioTrack back into TeeAudioProcessor
+            if (!desired && wasOffloadActive && player.isPlaying()) {
+                long posMs = Math.max(0L, player.getCurrentPosition());
+                player.seekTo(posMs);
+            }
         } catch (Exception ignored) {
             audioOffloadActive = false;
         }
@@ -1297,6 +1302,9 @@ public class NativeAudioPlugin extends Plugin {
         }
         fadeVolumeFactor = 1.0f;
         lastPausedAtEndOfMediaItem = false;
+        if (appInForeground) {
+            applyAudioOffloadPreference(false);
+        }
         attachAudioEffectsIfNeeded(player.getAudioSessionId());
         applyEffectiveVolume();
         player.setPlayWhenReady(true);
@@ -1578,27 +1586,13 @@ public class NativeAudioPlugin extends Plugin {
         final boolean fg = Boolean.TRUE.equals(call.getBoolean("isForeground", true));
         runOnUi(() -> {
             appInForeground = fg;
-            if (fg && jsVisualizerRequested) {
-                // Disable offload immediately when user opens app with visualizer active
-                applyAudioOffloadPreference(false);
-            } else if (!fg) {
-                applyAudioOffloadPreference(false);
-            }
+            // Always disable hardware offload when entering foreground (not only when visualizer is open)
+            applyAudioOffloadPreference(false);
             updateVisualizerActiveState();
             JSObject res = new JSObject();
             res.put("isForeground", appInForeground);
             res.put("audioOffloadActive", audioOffloadActive);
             call.resolve(res);
-        });
-    }
-
-    @PluginMethod
-    public void setStemsActive(PluginCall call) {
-        final boolean active = Boolean.TRUE.equals(call.getBoolean("active", false));
-        runOnUi(() -> {
-            stemsActive = active;
-            applyAudioOffloadPreference(false);
-            call.resolve(new JSObject().put("active", stemsActive));
         });
     }
 
@@ -1858,6 +1852,8 @@ public class NativeAudioPlugin extends Plugin {
                 data.put("pausedAtEndOfMediaItem", false);
                 data.put("audioOffloadActive", false);
                 data.put("audioOffloadEnabled", audioOffloadEnabled);
+                data.put("pcmEncoding", analyzerSink != null ? analyzerSink.getEncoding() : C.ENCODING_INVALID);
+                data.put("sampleRateHz", analyzerSink != null ? analyzerSink.getSampleRateHz() : 0);
                 data.put("appliedLoudnessDb", 0.0);
                 data.put("loudnessNormEnabled", loudnessNormEnabled);
                 data.put("loudnessNormLevel", loudnessNormLevel);
@@ -1879,6 +1875,8 @@ public class NativeAudioPlugin extends Plugin {
                 data.put("pausedAtEndOfMediaItem", lastPausedAtEndOfMediaItem);
                 data.put("audioOffloadActive", audioOffloadActive);
                 data.put("audioOffloadEnabled", audioOffloadEnabled);
+                data.put("pcmEncoding", analyzerSink != null ? analyzerSink.getEncoding() : C.ENCODING_INVALID);
+                data.put("sampleRateHz", analyzerSink != null ? analyzerSink.getSampleRateHz() : 0);
                 data.put("appliedLoudnessDb", appliedLoudnessDb);
                 data.put("loudnessNormEnabled", loudnessNormEnabled);
                 data.put("loudnessNormLevel", loudnessNormLevel);
@@ -2086,9 +2084,8 @@ public class NativeAudioPlugin extends Plugin {
     protected void handleOnResume() {
         super.handleOnResume();
         appInForeground = true;
-        if (jsVisualizerRequested) {
-            applyAudioOffloadPreference(false);
-        }
+        // Always disable hardware offload when returning to foreground (not only when visualizer is open)
+        applyAudioOffloadPreference(false);
         updateVisualizerActiveState();
         if (player != null) {
             pushNotificationImmediate();

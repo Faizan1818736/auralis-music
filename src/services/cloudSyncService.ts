@@ -52,7 +52,6 @@ interface SyncPrefs {
   glassBlur?: string;
   reactiveLights?: string;
   lightsIntensity?: string;
-  lightsStyle?: string;
   eqState?: string;
   settings?: Record<string, unknown>;
 }
@@ -89,7 +88,6 @@ const SYNC_DATA_KEYS = [
   'auralis_glass_blur',
   'auralis_reactive_lights',
   'auralis_lights_intensity',
-  'auralis_lights_style',
   'auralis_eq_state',
 ] as const;
 
@@ -547,7 +545,6 @@ function buildLocalSnapshot(): SyncPayload {
       glassBlur: readString('auralis_glass_blur'),
       reactiveLights: readString('auralis_reactive_lights'),
       lightsIntensity: readString('auralis_lights_intensity'),
-      lightsStyle: readString('auralis_lights_style'),
       eqState: readString('auralis_eq_state'),
       settings: syncableSettings,
     },
@@ -732,7 +729,6 @@ function applySnapshotToLocalStorage(snap: SyncPayload): void {
       if (p.reactiveLights) localStorage.setItem('auralis_reactive_lights', p.reactiveLights);
       if (p.lightsIntensity !== undefined)
         localStorage.setItem('auralis_lights_intensity', p.lightsIntensity);
-      if (p.lightsStyle) localStorage.setItem('auralis_lights_style', p.lightsStyle);
       if (p.eqState) localStorage.setItem('auralis_eq_state', p.eqState);
 
       if (p.settings && typeof p.settings === 'object') {
