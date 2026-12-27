@@ -319,6 +319,9 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
               key={id}
               type="button"
               id={`nav-${id}`}
+              onMouseDown={(e) => {
+                if (id === 'search' && active) e.preventDefault();
+              }}
               onClick={() => {
                 if (!active) triggerHaptic('light');
                 onSelectTab(id);

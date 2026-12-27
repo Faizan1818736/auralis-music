@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 import type { AppTab } from './types/music';
@@ -6,7 +7,7 @@ import { initOtaOnBoot } from './services/otaUpdater';
 import { dispatchBackNavigation, useBackHandler } from './utils/backNavigation';
 import { ThemeProvider } from './context/ThemeContext';
 import { LibraryProvider, useLibrary } from './context/LibraryContext';
-import { PlayerProvider } from './context/PlayerContext';
+import { PlayerProvider, usePlayer } from './context/PlayerContext';
 import { AmbientMesh } from './components/AmbientMesh';
 import { FloatingDock } from './components/FloatingDock';
 import { ActionSheet } from './components/ActionSheet';
@@ -16,7 +17,7 @@ import { AccountModal } from './components/AccountModal';
 import { ArtistProfileModal } from './components/ArtistProfileModal';
 import { NowPlayingSheet } from './components/NowPlayingSheet';
 import { HomeScreen } from './screens/HomeScreen';
-import { SearchScreen } from './screens/SearchScreen';
+import { SearchScreen, focusSearchInput } from './screens/SearchScreen';
 import { LibraryScreen } from './screens/LibraryScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 
@@ -28,7 +29,7 @@ function ToastBanner() {
   return (
     <div
       className="fixed inset-x-0 z-[150] flex justify-center px-4 pointer-events-none"
-      style={{ top: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 0.75rem)' }}
+      style={{ top: 'calc(var(--auralis-status-bar) + 0.5rem)' }}
     >
       <div
         role={isError ? 'alert' : 'status'}
@@ -65,6 +66,8 @@ function ToastBanner() {
 
 function AuralisShell() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const lastSearchTapRef = useRef(0);
+  const { isNowPlayingOpen } = usePlayer();
   const {
     isEqOpen,
     closeEq,
@@ -77,6 +80,35 @@ function AuralisShell() {
     pendingPlaylistId,
     showToast,
   } = useLibrary();
+
+  const handleSelectTab = useCallback(
+    (tab: AppTab) => {
+      closeArtistProfile();
+      if (tab === 'search') {
+        const now = Date.now();
+        const isAlreadySearch = activeTab === 'search';
+        const isDoubleTap = !isAlreadySearch && now - lastSearchTapRef.current <= 400;
+        lastSearchTapRef.current = now;
+
+        if (isAlreadySearch) {
+          focusSearchInput();
+          return;
+        }
+
+        flushSync(() => {
+          setActiveTab('search');
+        });
+        if (isDoubleTap) {
+          focusSearchInput();
+        }
+        return;
+      }
+
+      lastSearchTapRef.current = 0;
+      setActiveTab(tab);
+    },
+    [activeTab, closeArtistProfile],
+  );
 
   useEffect(() => {
     if (pendingPlaylistId) {
@@ -129,6 +161,19 @@ function AuralisShell() {
     <div className="relative min-h-screen w-full overflow-x-clip">
       <AmbientMesh />
 
+      {/* Global opaque status-bar shield (hidden when full-screen Now Playing is open) */}
+      {!isNowPlayingOpen && (
+        <div
+          aria-hidden="true"
+          className="fixed top-0 left-0 right-0 pointer-events-none"
+          style={{
+            height: 'var(--auralis-status-bar)',
+            zIndex: 45,
+            backgroundColor: 'var(--bg-base, #08090d)',
+          }}
+        />
+      )}
+
       <main
         className="relative z-10 mx-auto w-full max-w-[560px] min-h-screen"
         style={{ overscrollBehaviorY: 'contain' }}
@@ -151,13 +196,7 @@ function AuralisShell() {
         {activeTab === 'settings' && <SettingsScreen />}
       </main>
 
-      <FloatingDock
-        activeTab={activeTab}
-        onSelectTab={(tab) => {
-          closeArtistProfile();
-          setActiveTab(tab);
-        }}
-      />
+      <FloatingDock activeTab={activeTab} onSelectTab={handleSelectTab} />
       <ActionSheet />
       <EqualizerModal isOpen={isEqOpen} onClose={closeEq} />
       <SleepTimerModal isOpen={isSleepTimerOpen} onClose={closeSleepTimer} onToast={showToast} />

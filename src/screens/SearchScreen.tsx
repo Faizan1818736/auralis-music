@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   BookmarkPlus,
   Clock,
@@ -29,6 +30,46 @@ import { TrackArtwork } from '../components/TrackArtwork';
 import { TrackRow } from '../components/TrackRow';
 import { AiDjModal } from '../components/AiDjModal';
 import { CatalogDetailModal, type CatalogDetailTarget } from '../components/CatalogDetailModal';
+
+/**
+ * Synchronously scroll Search to top, focus #search-input within the caller's
+ * user-gesture activation chain (required by Android WebView to open the soft
+ * keyboard), and invoke Capacitor Keyboard.show() if registered natively.
+ */
+export function focusSearchInput(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  try {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  } catch {
+    // ignore scroll errors
+  }
+
+  const input = document.getElementById('search-input') as HTMLInputElement | null;
+  if (!input || input.disabled || input.readOnly) return;
+
+  try {
+    input.focus({ preventScroll: true });
+    input.click();
+  } catch {
+    input.focus();
+  }
+
+  try {
+    const capPlugins = (
+      Capacitor as unknown as {
+        Plugins?: { Keyboard?: { show?: () => Promise<void> } };
+      }
+    ).Plugins;
+    const maybePromise = capPlugins?.Keyboard?.show?.();
+    if (maybePromise && typeof maybePromise.catch === 'function') {
+      maybePromise.catch(() => {});
+    }
+  } catch {
+    // Keyboard plugin not registered — native WebView focus handles it
+  }
+}
 
 const CATEGORY_OPTIONS: { id: SearchCategory; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -488,8 +529,18 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
         </button>
       </header>
 
-      {/* Sticky Glass Search Bar + YouTube Music–Style Category Pills */}
-      <div className="sticky top-0 z-20 -mx-4 px-4 pt-1 pb-3">
+      {/* Sticky Opaque Search Bar + YouTube Music–Style Category Pills */}
+      <div
+        className="sticky z-30 -mx-4 px-4"
+        style={{
+          top: 'var(--auralis-status-bar)',
+          paddingTop: '8px',
+          paddingBottom: '10px',
+          backgroundColor: 'var(--bg-base, #08090d)',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+          boxShadow: '0 10px 20px -12px var(--bg-base, #08090d)',
+        }}
+      >
         <div className="ios-glass rounded-[22px] flex items-center gap-2.5 pl-3.5 pr-1.5 py-1.5 focus-within:border-[var(--accent-primary)]/70 focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/25 transition-colors">
           <Search className="w-[18px] h-[18px] text-white/65 shrink-0" />
           <input
