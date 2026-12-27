@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Code2,
   Download,
   Eye,
   EyeOff,
@@ -127,8 +126,6 @@ import {
 import { Capacitor } from '@capacitor/core';
 
 const APP_VERSION_LABEL = 'v1.4.0';
-const DEV_OPTIONS_KEY = 'auralis_dev_options';
-const DEV_UNLOCK_TAPS = 5;
 
 const LOUDNESS_LEVEL_OPTIONS: { id: LoudnessLevel; label: string; desc: string }[] = [
   { id: 'quiet', label: 'Quiet', desc: '-3 dB target' },
@@ -172,15 +169,15 @@ const QUALITY_OPTIONS: { id: AudioQuality; label: string; desc: string }[] = [
   { id: '96k', label: '96 kbps', desc: 'Data saver' },
 ];
 
-type SettingsSubPage = 'playback' | 'display' | 'storage' | 'ai' | 'about' | 'developer';
+type SettingsSubPage = 'playback' | 'display' | 'storage' | 'ai' | 'advanced' | 'about';
 
 const SUB_PAGE_TITLES: Record<SettingsSubPage, string> = {
   playback: 'Playback & Audio',
   display: 'Content & Display',
   storage: 'Downloads & Storage',
   ai: 'AI & Recommendations',
+  advanced: 'Advanced & Diagnostics',
   about: 'About & Updates',
-  developer: 'Developer Options',
 };
 
 interface SearchIndexItem {
@@ -188,7 +185,6 @@ interface SearchIndexItem {
   desc: string;
   page: SettingsSubPage;
   keywords: string;
-  devOnly?: boolean;
 }
 
 const SETTINGS_SEARCH_INDEX: SearchIndexItem[] = [
@@ -203,6 +199,9 @@ const SETTINGS_SEARCH_INDEX: SearchIndexItem[] = [
   { label: 'Color Theme', desc: '5 curated themes', page: 'display', keywords: 'theme adaptive emerald sapphire gold amethyst' },
   { label: 'App Style', desc: 'Auralis Special, YT Music, Spotify, Vinyl', page: 'display', keywords: 'style layout spotify youtube vinyl' },
   { label: 'Glass Mode', desc: 'Crystal, Frosted, Solid OLED', page: 'display', keywords: 'glass crystal frosted oled' },
+  { label: 'Glass Blur Intensity', desc: '0–32px blur slider', page: 'display', keywords: 'blur slider glass px fps' },
+  { label: 'Reduce Glass Blur (Max FPS)', desc: 'Disable backdrop blur for max FPS', page: 'display', keywords: 'reduce blur max fps performance' },
+  { label: 'Display Refresh Rate', desc: 'Auto, 120 Hz, 90 Hz, 60 Hz', page: 'display', keywords: 'refresh rate hz 120 90 60 fps display' },
   { label: 'Reactive Player Lights', desc: 'Wave & beat-reactive artwork motion', page: 'display', keywords: 'wave spectrum lights beat reactive intensity' },
   { label: 'Lyrics & Romanization', desc: 'Original, Romanized or Dual script', page: 'display', keywords: 'lyrics romanize urdu hindi punjabi transliteration aa' },
   { label: 'Haptic Feedback', desc: 'Vibration on taps and switches', page: 'display', keywords: 'haptic vibration touch' },
@@ -211,22 +210,13 @@ const SETTINGS_SEARCH_INDEX: SearchIndexItem[] = [
   { label: 'Clear Search & Listening History', desc: 'Reset searches, stats & Speed Dial cache', page: 'storage', keywords: 'clear history cache reset search stats' },
   { label: 'Recommendation Algorithm', desc: 'YT Radio, Spotify-Style or Hybrid', page: 'ai', keywords: 'recommendation algorithm radio hybrid spotify reccobeats' },
   { label: 'Gemini API Key & Model', desc: 'BYOK key for AI DJ & Explain Lyrics', page: 'ai', keywords: 'gemini ai dj key model explain' },
-  { label: 'App Version & OTA Updates', desc: `Version ${APP_VERSION_LABEL} & update checker`, page: 'about', keywords: 'version update ota about bundle developer' },
-  { label: 'Display Refresh Rate', desc: 'Auto, 120 Hz, 90 Hz, 60 Hz', page: 'developer', keywords: 'refresh rate hz 120 90 60 fps display', devOnly: true },
-  { label: 'Glass Blur Intensity', desc: '0–32px blur slider', page: 'developer', keywords: 'blur slider glass px fps', devOnly: true },
-  { label: 'Reduce Glass Blur (Max FPS)', desc: 'Disable backdrop blur for max FPS', page: 'developer', keywords: 'reduce blur max fps performance', devOnly: true },
-  { label: 'Native Audio Engine Diagnostics', desc: 'Queue, MediaSession, Offload, PCM & Visualizer Feed', page: 'developer', keywords: 'diagnostics native exoplayer pcm offload visualizer feed', devOnly: true },
-  { label: 'API Diagnostics & Endpoints', desc: 'Range checks, reset YT session, custom URLs', page: 'developer', keywords: 'api diagnostics range youtube piped jiosaavn override', devOnly: true },
-  { label: 'Google Sign-In Diagnostics', desc: 'Auth Web Client ID & last error log', page: 'developer', keywords: 'google auth login error 28444', devOnly: true },
+  { label: 'Native Audio Engine Diagnostics', desc: 'Queue, MediaSession, Offload, PCM & Visualizer Feed', page: 'advanced', keywords: 'diagnostics native exoplayer pcm offload visualizer feed advanced' },
+  { label: 'Reactive Lights Signal', desc: 'Live native frame telemetry & FPS', page: 'advanced', keywords: 'reactive lights signal frames bass beat fps' },
+  { label: 'Recommendation Engine Diagnostics', desc: 'ReccoBeats status & negative seeds', page: 'advanced', keywords: 'recommendation diagnostics reccobeats seeds' },
+  { label: 'API Diagnostics & Endpoints', desc: 'Range checks, reset YT session, custom URLs', page: 'advanced', keywords: 'api diagnostics range youtube piped jiosaavn override reset session' },
+  { label: 'Google Sign-In Diagnostics', desc: 'Auth Web Client ID & last error log', page: 'advanced', keywords: 'google auth login error 28444' },
+  { label: 'App Version & OTA Updates', desc: `Version ${APP_VERSION_LABEL} & update checker`, page: 'about', keywords: 'version update ota about bundle' },
 ];
-
-function readDevOptionsEnabled(): boolean {
-  try {
-    return localStorage.getItem(DEV_OPTIONS_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
 
 export function SettingsScreen() {
   const {
@@ -257,12 +247,9 @@ export function SettingsScreen() {
   // Drill-down navigation state (auto-resets to null whenever user leaves & returns to Settings)
   const [activeSubPage, setActiveSubPage] = useState<SettingsSubPage | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [devOptionsEnabled, setDevOptionsEnabled] = useState<boolean>(readDevOptionsEnabled);
   const [romanizeMode, setRomanizeModeState] = useState<RomanizeDisplayMode>(() =>
     getRomanizeDisplayMode(),
   );
-  const versionTapCountRef = useRef(0);
-  const versionTapTimerRef = useRef<number | null>(null);
 
   const [testing, setTesting] = useState(false);
   const [diag, setDiag] = useState<DiagnosticResult | null>(null);
@@ -308,11 +295,6 @@ export function SettingsScreen() {
     setActiveSubPage(null);
     setSearchQuery('');
     window.scrollTo({ top: 0, behavior: 'auto' });
-    return () => {
-      if (versionTapTimerRef.current !== null) {
-        window.clearTimeout(versionTapTimerRef.current);
-      }
-    };
   }, []);
 
   const openSubPage = (page: SettingsSubPage) => {
@@ -322,7 +304,7 @@ export function SettingsScreen() {
   };
 
   useEffect(() => {
-    if (!isNative || activeSubPage !== 'developer') return;
+    if (!isNative || activeSubPage !== 'advanced') return;
     if (typeof NativeAudio.getPlaybackState !== 'function') return;
     let cancelled = false;
     const poll = () => {
@@ -404,50 +386,6 @@ export function SettingsScreen() {
       window.removeEventListener(ROMANIZE_MODE_EVENT, onRomanizeEvt);
     };
   }, []);
-
-  const handleVersionTap = () => {
-    triggerHaptic('light');
-    if (devOptionsEnabled) {
-      showToast('Developer Options already enabled');
-      return;
-    }
-    versionTapCountRef.current += 1;
-    if (versionTapTimerRef.current !== null) {
-      window.clearTimeout(versionTapTimerRef.current);
-    }
-    versionTapTimerRef.current = window.setTimeout(() => {
-      versionTapCountRef.current = 0;
-    }, 2500);
-
-    const remaining = DEV_UNLOCK_TAPS - versionTapCountRef.current;
-    if (remaining <= 0) {
-      versionTapCountRef.current = 0;
-      try {
-        localStorage.setItem(DEV_OPTIONS_KEY, 'true');
-      } catch {
-        // ignore
-      }
-      setDevOptionsEnabled(true);
-      showToast('Developer Options enabled');
-    } else if (remaining <= 2) {
-      showToast(
-        `${remaining} ${remaining === 1 ? 'tap' : 'taps'} away from Developer Options`,
-        { durationMs: 1400 },
-      );
-    }
-  };
-
-  const handleDisableDevOptions = () => {
-    triggerHaptic('light');
-    try {
-      localStorage.setItem(DEV_OPTIONS_KEY, 'false');
-    } catch {
-      // ignore
-    }
-    setDevOptionsEnabled(false);
-    setActiveSubPage(null);
-    showToast('Developer Options hidden');
-  };
 
   const handleBlurSliderChange = (nextPx: number) => {
     setGlassBlurPx(nextPx);
@@ -645,15 +583,13 @@ export function SettingsScreen() {
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
-    return SETTINGS_SEARCH_INDEX.filter((item) => {
-      if (item.devOnly && !devOptionsEnabled) return false;
-      return (
+    return SETTINGS_SEARCH_INDEX.filter(
+      (item) =>
         item.label.toLowerCase().includes(q) ||
         item.desc.toLowerCase().includes(q) ||
-        item.keywords.toLowerCase().includes(q)
-      );
-    });
-  }, [searchQuery, devOptionsEnabled]);
+        item.keywords.toLowerCase().includes(q),
+    );
+  }, [searchQuery]);
 
   const effectiveBlurLabel = settings.reduceBlur || glassBlurPx === 0 ? 'Off' : `${glassBlurPx}px`;
   const hapticsOn = settings.hapticsEnabled ?? true;
@@ -701,16 +637,16 @@ export function SettingsScreen() {
 
   return (
     <div className="px-4 pb-dock space-y-4">
-      {/* Sticky Safe-Area Top Header (never scrolls behind Android status bar icons) */}
+      {/* Sticky Safe-Area Top Header (never clips behind Android status bar icons) */}
       <header
-        className="sticky top-0 z-30 -mx-4 px-4 pb-3 border-b border-white/[0.07]"
+        className="sticky top-0 z-20 -mx-4 px-4 pb-3 border-b border-white/[0.08]"
         style={{
-          paddingTop: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 0.65rem)',
+          paddingTop: 'max(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)), 36px)',
           backgroundColor: 'var(--bg-base, #08090d)',
         }}
       >
         {activeSubPage ? (
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 pt-1.5">
             <button
               type="button"
               onClick={() => {
@@ -727,7 +663,7 @@ export function SettingsScreen() {
             </h1>
           </div>
         ) : (
-          <div>
+          <div className="pt-1.5">
             <h1 className="font-display text-[26px] sm:text-[30px] font-extrabold tracking-tight text-white leading-tight">
               Settings
             </h1>
@@ -805,7 +741,7 @@ export function SettingsScreen() {
               {renderMenuRow(
                 'display',
                 'Content & Display',
-                `${activeThemeName} · ${activeStyleName} · Lyrics: ${activeRomanizeLabel}`,
+                `${activeThemeName} · ${activeStyleName} · ${settings.preferredRefreshHz === 0 ? 'Auto Hz' : `${settings.preferredRefreshHz} Hz`} · ${activeRomanizeLabel}`,
                 Palette,
               )}
               {renderMenuRow(
@@ -821,19 +757,20 @@ export function SettingsScreen() {
                 Sparkles,
               )}
               {renderMenuRow(
+                'advanced',
+                'Advanced & Diagnostics',
+                isNative
+                  ? `Native engine · ${nativeQueueArmed} queued · Offload & API checks`
+                  : 'Native engine, offload, API & auth diagnostics',
+                Activity,
+                'bg-amber-500/15 text-amber-300',
+              )}
+              {renderMenuRow(
                 'about',
                 'About & Updates',
                 `${APP_VERSION_LABEL} (${bundleId}) · Check updates`,
                 Info,
               )}
-              {devOptionsEnabled &&
-                renderMenuRow(
-                  'developer',
-                  'Developer Options',
-                  'Audio diagnostics, refresh rate & blur tuning',
-                  Code2,
-                  'bg-amber-500/15 text-amber-300',
-                )}
             </section>
           )}
         </div>
@@ -1319,6 +1256,105 @@ export function SettingsScreen() {
             </div>
           </div>
 
+          {/* Live Glass Blur Intensity Slider */}
+          <div className="space-y-2.5 pt-3 border-t border-white/10">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[var(--accent-primary)]" />
+                <h3 className="text-[13.5px] font-bold text-white">Glass Blur Intensity</h3>
+              </div>
+              <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11.5px] font-mono font-bold text-[var(--accent-primary)] tabular-nums">
+                {effectiveBlurLabel}
+              </span>
+            </div>
+            <input
+              id="glass-blur-slider"
+              type="range"
+              min={0}
+              max={32}
+              step={2}
+              value={settings.reduceBlur ? 0 : glassBlurPx}
+              onChange={(e) => handleBlurSliderChange(Number(e.target.value))}
+              aria-label="Glass Blur Intensity"
+              className="w-full h-2 rounded-full appearance-none bg-white/15 accent-[var(--accent-primary)] cursor-pointer"
+            />
+            <div className="flex items-center justify-between text-[11px] text-white/65 tabular-nums">
+              <span>Off (0px)</span>
+              <span>Default (18px)</span>
+              <span>Max (32px)</span>
+            </div>
+          </div>
+
+          {/* Reduce Glass Blur Toggle */}
+          <label className="flex items-center justify-between gap-3 pt-3 border-t border-white/10 cursor-pointer">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Zap className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-semibold text-white">
+                  Reduce Glass Blur (Max FPS)
+                </p>
+                <p className="text-[11.5px] text-white/65">
+                  Disables backdrop blur everywhere for ultra-snappy scrolling
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.reduceBlur}
+              onClick={handleToggleReduceBlur}
+              className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+                settings.reduceBlur ? 'bg-[var(--accent-primary)]' : 'bg-white/20'
+              }`}
+            >
+              <span
+                className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                  settings.reduceBlur ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </label>
+
+          {/* Display Refresh Rate (single-line pills via whitespace-nowrap) */}
+          <div className="space-y-2.5 pt-3 border-t border-white/10">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Gauge className="w-4 h-4 text-[var(--accent-primary)]" />
+                <h3 className="text-[13.5px] font-bold text-white">Display Refresh Rate</h3>
+              </div>
+              {nativeDisplay && activeHz && (
+                <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-bold text-[var(--accent-primary)] tabular-nums whitespace-nowrap">
+                  {activeHz} Hz active
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {[0, ...supportedHz].map((hz) => {
+                const active = settings.preferredRefreshHz === hz;
+                return (
+                  <button
+                    key={hz}
+                    type="button"
+                    id={`refresh-${hz}`}
+                    onClick={() => handleSelectRefreshRate(hz)}
+                    className={`flex-1 min-w-[74px] min-h-[42px] whitespace-nowrap rounded-2xl py-2 px-3 text-center text-[13px] font-bold transition-colors transition-transform active:scale-95 border tabular-nums ${
+                      active
+                        ? 'bg-accent border-transparent shadow-md'
+                        : 'bg-white/[0.05] border-white/10 text-white/85 hover:bg-white/10'
+                    }`}
+                  >
+                    {hz === 0 ? 'Auto' : `${hz} Hz`}
+                  </button>
+                );
+              })}
+            </div>
+            {!nativeDisplay && (
+              <p className="text-[11px] text-white/65">
+                Rates auto-detect from your phone display inside the Android APK.
+              </p>
+            )}
+          </div>
+
           {/* Color Theme */}
           <div className="space-y-2.5 pt-3 border-t border-white/10">
             <div className="flex items-center gap-2">
@@ -1748,7 +1784,7 @@ export function SettingsScreen() {
       )}
 
       {/* =====================================================================
-          SUB-PAGE 5: ABOUT & UPDATES (5-Tap Hidden Developer Options Unlock)
+          SUB-PAGE 5: ABOUT & UPDATES
          ===================================================================== */}
       {activeSubPage === 'about' && (
         <div className="space-y-4 animate-fade-in">
@@ -1768,25 +1804,14 @@ export function SettingsScreen() {
               </div>
             </div>
 
-            {/* 5-Tap App Version Row */}
-            <button
-              type="button"
-              id="app-version-unlock-row"
-              onClick={handleVersionTap}
-              className="w-full rounded-2xl bg-white/[0.05] border border-white/10 px-3.5 py-3 flex items-center justify-between gap-3 text-left active:bg-white/[0.1] transition-colors select-none"
-            >
+            <div className="w-full rounded-2xl bg-white/[0.05] border border-white/10 px-3.5 py-3 flex items-center justify-between gap-3">
               <div>
                 <p className="text-[13px] font-bold text-white">App Version</p>
                 <p className="text-[11px] text-white/55 font-mono mt-0.5">
                   {APP_VERSION_LABEL} · Bundle {bundleId}
                 </p>
               </div>
-              {devOptionsEnabled && (
-                <span className="rounded-full bg-amber-500/15 border border-amber-400/30 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                  Dev On
-                </span>
-              )}
-            </button>
+            </div>
           </section>
 
           {/* OTA App Updates (core logic 100% untouched) */}
@@ -1867,136 +1892,10 @@ export function SettingsScreen() {
       )}
 
       {/* =====================================================================
-          SUB-PAGE 6: HIDDEN DEVELOPER OPTIONS
+          SUB-PAGE 6: ADVANCED & DIAGNOSTICS
          ===================================================================== */}
-      {activeSubPage === 'developer' && devOptionsEnabled && (
+      {activeSubPage === 'advanced' && (
         <div className="space-y-4 animate-fade-in">
-          {/* Master Toggle */}
-          <section className="ios-surface rounded-[26px] p-4">
-            <label className="flex items-center justify-between gap-3 cursor-pointer">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Code2 className="w-4 h-4 text-amber-300 shrink-0" />
-                <div className="min-w-0">
-                  <p className="text-[13.5px] font-bold text-white">Show Developer Options</p>
-                  <p className="text-[11.5px] text-white/60">
-                    Turn off to hide this menu (re-enable with 5 taps on App Version)
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={devOptionsEnabled}
-                onClick={handleDisableDevOptions}
-                className="relative w-12 h-7 rounded-full transition-colors shrink-0 bg-amber-400"
-              >
-                <span className="absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform translate-x-5" />
-              </button>
-            </label>
-          </section>
-
-          {/* Rendering & Performance Tuning */}
-          <section className="ios-surface rounded-[26px] p-4 space-y-5">
-            {/* Display Refresh Rate (single-line pills via whitespace-nowrap) */}
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Gauge className="w-4 h-4 text-[var(--accent-primary)]" />
-                  <h3 className="text-[13.5px] font-bold text-white">Display Refresh Rate</h3>
-                </div>
-                {nativeDisplay && activeHz && (
-                  <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-bold text-[var(--accent-primary)] tabular-nums whitespace-nowrap">
-                    {activeHz} Hz active
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {[0, ...supportedHz].map((hz) => {
-                  const active = settings.preferredRefreshHz === hz;
-                  return (
-                    <button
-                      key={hz}
-                      type="button"
-                      id={`refresh-${hz}`}
-                      onClick={() => handleSelectRefreshRate(hz)}
-                      className={`flex-1 min-w-[74px] min-h-[42px] whitespace-nowrap rounded-2xl py-2 px-3 text-center text-[13px] font-bold transition-colors transition-transform active:scale-95 border tabular-nums ${
-                        active
-                          ? 'bg-accent border-transparent shadow-md'
-                          : 'bg-white/[0.05] border-white/10 text-white/85 hover:bg-white/10'
-                      }`}
-                    >
-                      {hz === 0 ? 'Auto' : `${hz} Hz`}
-                    </button>
-                  );
-                })}
-              </div>
-              {!nativeDisplay && (
-                <p className="text-[11px] text-white/65">
-                  Rates auto-detect from your phone display inside the Android APK.
-                </p>
-              )}
-            </div>
-
-            {/* Live Glass Blur Intensity Slider */}
-            <div className="space-y-2.5 pt-3 border-t border-white/10">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-[var(--accent-primary)]" />
-                  <h3 className="text-[13.5px] font-bold text-white">Glass Blur Intensity</h3>
-                </div>
-                <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11.5px] font-mono font-bold text-[var(--accent-primary)] tabular-nums">
-                  {effectiveBlurLabel}
-                </span>
-              </div>
-              <input
-                id="glass-blur-slider"
-                type="range"
-                min={0}
-                max={32}
-                step={2}
-                value={settings.reduceBlur ? 0 : glassBlurPx}
-                onChange={(e) => handleBlurSliderChange(Number(e.target.value))}
-                aria-label="Glass Blur Intensity"
-                className="w-full h-2 rounded-full appearance-none bg-white/15 accent-[var(--accent-primary)] cursor-pointer"
-              />
-              <div className="flex items-center justify-between text-[11px] text-white/65 tabular-nums">
-                <span>Off (0px)</span>
-                <span>Default (18px)</span>
-                <span>Max (32px)</span>
-              </div>
-            </div>
-
-            {/* Reduce Glass Blur Toggle */}
-            <label className="flex items-center justify-between gap-3 pt-3 border-t border-white/10 cursor-pointer">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Zap className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
-                <div className="min-w-0">
-                  <p className="text-[13.5px] font-semibold text-white">
-                    Reduce Glass Blur (Max FPS)
-                  </p>
-                  <p className="text-[11.5px] text-white/65">
-                    Disables backdrop blur everywhere for ultra-snappy scrolling
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={settings.reduceBlur}
-                onClick={handleToggleReduceBlur}
-                className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
-                  settings.reduceBlur ? 'bg-[var(--accent-primary)]' : 'bg-white/20'
-                }`}
-              >
-                <span
-                  className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
-                    settings.reduceBlur ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </label>
-          </section>
-
           {/* Native Audio Engine & API Diagnostics */}
           <section className="ios-surface rounded-[26px] p-4 space-y-3">
             <div className="flex items-center justify-between gap-3">
