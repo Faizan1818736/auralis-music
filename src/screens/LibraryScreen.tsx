@@ -35,6 +35,7 @@ import {
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useBackHandler } from '../utils/backNavigation';
+import { scrollActiveViewToTop } from '../utils/scrollToTop';
 import { TrackArtwork } from '../components/TrackArtwork';
 import { TrackRow } from '../components/TrackRow';
 import { WrappedModal } from '../components/WrappedModal';
@@ -118,7 +119,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
       const detail = (ev as CustomEvent<{ tab?: string }>).detail;
       if (detail?.tab !== 'library') return;
       setView({ type: 'root' });
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      scrollActiveViewToTop('smooth');
     };
     window.addEventListener('auralis:tab-reselect', onTabReselect);
     return () => window.removeEventListener('auralis:tab-reselect', onTabReselect);

@@ -49,6 +49,7 @@ import type {
 import { APP_STYLE_OPTIONS, THEME_OPTIONS, useTheme } from '../context/ThemeContext';
 import { useLibrary } from '../context/LibraryContext';
 import { useBackHandler } from '../utils/backNavigation';
+import { scrollActiveViewToTop } from '../utils/scrollToTop';
 import { triggerHaptic } from '../utils/haptics';
 import {
   getRomanizeDisplayMode,
@@ -295,7 +296,7 @@ export function SettingsScreen() {
   useEffect(() => {
     setActiveSubPage(null);
     setSearchQuery('');
-    window.scrollTo({ top: 0, behavior: 'auto' });
+    scrollActiveViewToTop('instant');
   }, []);
 
   // Re-tapping active Settings bottom-nav icon pops sub-page back to root & smoothly scrolls to top
@@ -305,7 +306,7 @@ export function SettingsScreen() {
       if (detail?.tab !== 'settings') return;
       setNotInterestedOpen(false);
       setActiveSubPage(null);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      scrollActiveViewToTop('smooth');
     };
     window.addEventListener('auralis:tab-reselect', onTabReselect);
     return () => window.removeEventListener('auralis:tab-reselect', onTabReselect);
@@ -314,7 +315,7 @@ export function SettingsScreen() {
   const openSubPage = (page: SettingsSubPage) => {
     triggerHaptic('light');
     setActiveSubPage(page);
-    window.scrollTo({ top: 0, behavior: 'auto' });
+    scrollActiveViewToTop('instant');
   };
 
   useEffect(() => {

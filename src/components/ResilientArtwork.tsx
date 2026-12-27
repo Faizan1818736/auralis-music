@@ -3,6 +3,11 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { Music } from 'lucide-react';
 import type { MusicSource } from '../types/music';
 import { updateStoredTrackArtwork } from '../services/statsStore';
+import {
+  isWebViewLocalOrInlineUrl,
+  resolveLocalArtworkFallback,
+  toWebViewImageSrc,
+} from '../services/localArtwork';
 
 export interface ResilientArtworkProps {
   src: string;
@@ -12,6 +17,8 @@ export interface ResilientArtworkProps {
   source?: MusicSource;
   title?: string;
   artist?: string;
+  localUri?: string;
+  priorityLocalArt?: boolean;
   className?: string;
   imgClassName?: string;
   isActive?: boolean;
@@ -42,7 +49,7 @@ export function triggerGlobalArtworkRetry(): void {
 }
 
 function markUrlLoaded(url: string): void {
-  if (!url || url.startsWith('data:')) return;
+  if (!url || isWebViewLocalOrInlineUrl(url)) return;
   if (loadedArtworkUrls.has(url)) {
     loadedArtworkUrls.delete(url);
     loadedArtworkUrls.add(url);
@@ -78,11 +85,7 @@ function isPipedProxyUrl(url: string): boolean {
 }
 
 function normalizeHttps(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('data:')) return trimmed;
-  if (trimmed.startsWith('//')) return `https:${trimmed}`;
-  return trimmed.replace(/^http:\/\//i, 'https://');
+  return toWebViewImageSrc(raw);
 }
 
 function extractYouTubeVideoId(
@@ -120,12 +123,16 @@ function buildArtworkCandidates(
     if (!u) return;
     const norm = normalizeHttps(u);
     if (!norm) return;
-    if (isPipedProxyUrl(norm)) return;
+    if (!isWebViewLocalOrInlineUrl(norm) && isPipedProxyUrl(norm)) return;
     if (!list.includes(norm)) list.push(norm);
   };
 
   push(rawSrc);
   push(rawFallback);
+
+  if (source === 'local') {
+    return list;
+  }
 
   // Normalize lh3.googleusercontent.com sizing if malformed or overly large
   for (const base of [rawSrc, rawFallback]) {
@@ -171,11 +178,17 @@ function isLetterboxed4x3YtThumb(url: string): boolean {
 
 function isUrlInstantlyReady(url: string): boolean {
   if (!url) return false;
-  return url.startsWith('data:') || loadedArtworkUrls.has(url);
+  return url.startsWith('data:') || url.startsWith('blob:') || loadedArtworkUrls.has(url);
 }
 
 async function rescueArtworkViaNativeHttp(url: string): Promise<string | null> {
-  if (!Capacitor.isNativePlatform() || !/^https?:\/\//i.test(url)) return null;
+  if (
+    !Capacitor.isNativePlatform() ||
+    !/^https?:\/\//i.test(url) ||
+    isWebViewLocalOrInlineUrl(url)
+  ) {
+    return null;
+  }
   const cached = getRescuedCached(url);
   if (cached) return cached;
   try {
@@ -215,6 +228,10 @@ export const ResilientArtwork = memo(function ResilientArtwork({
   alt,
   trackId,
   source,
+  title,
+  artist,
+  localUri,
+  priorityLocalArt = false,
   className = '',
   imgClassName = '',
   isActive = false,
@@ -231,17 +248,22 @@ export const ResilientArtwork = memo(function ResilientArtwork({
   const firstCandidate = candidates[0] || '';
   const initialLoaded = isUrlInstantlyReady(firstCandidate);
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [idx, setIdx] = useState(0);
   const [rescuedUri, setRescuedUri] = useState<string | null>(null);
   const [isLoaded, setIsLoaded] = useState(initialLoaded);
   const [hasFailed, setHasFailed] = useState(candidates.length === 0);
+  const [needsLocalFallback, setNeedsLocalFallback] = useState(
+    source === 'local' && candidates.length === 0,
+  );
+  const localFallbackTriedRef = useRef(false);
 
   // Refs for strict failed-only retry guard without stale closures
   const statusRef = useRef({
     isLoaded: initialLoaded,
     hasFailed: candidates.length === 0,
-    prevKey: `${trackId || ''}::${normalizedSrc}`,
+    prevKey: `${trackId || ''}::${normalizedSrc}::${localUri || ''}`,
     prevRetryKey: retryKey,
   });
   statusRef.current.isLoaded = isLoaded;
@@ -272,10 +294,12 @@ export const ResilientArtwork = memo(function ResilientArtwork({
     }
     retriedOnceRef.current = false;
     rescueTriedRef.current = false;
+    localFallbackTriedRef.current = false;
     reportedSrcRef.current = '';
     setRescuedUri(null);
     setIdx(0);
     setHasFailed(false);
+    setNeedsLocalFallback(source === 'local' && candidates.length === 0);
     setIsLoaded(isUrlInstantlyReady(candidates[0] || ''));
   };
 
@@ -297,9 +321,9 @@ export const ResilientArtwork = memo(function ResilientArtwork({
     };
   }, []);
 
-  // Reset ONLY when normalized artwork URL or trackId genuinely changes to a different image
+  // Reset ONLY when normalized artwork URL, trackId, or localUri genuinely changes
   useEffect(() => {
-    const identityKey = `${trackId || ''}::${normalizedSrc}`;
+    const identityKey = `${trackId || ''}::${normalizedSrc}::${localUri || ''}`;
     if (statusRef.current.prevKey === identityKey) {
       // Same track & URL — if explicit retryKey changed, retry ONLY if currently failed
       if (statusRef.current.prevRetryKey !== retryKey) {
@@ -318,6 +342,7 @@ export const ResilientArtwork = memo(function ResilientArtwork({
     }
     retriedOnceRef.current = false;
     rescueTriedRef.current = false;
+    localFallbackTriedRef.current = false;
     reportedSrcRef.current = '';
     setRescuedUri(null);
 
@@ -327,25 +352,84 @@ export const ResilientArtwork = memo(function ResilientArtwork({
       setIdx(cachedLoadedIdx);
       setHasFailed(false);
       setIsLoaded(true);
+      setNeedsLocalFallback(false);
       return;
     }
 
     setIdx(0);
     setHasFailed(candidates.length === 0);
     setIsLoaded(false);
-  }, [normalizedSrc, trackId, candidatesKey, retryKey, candidates]);
+    setNeedsLocalFallback(source === 'local' && candidates.length === 0);
+  }, [normalizedSrc, trackId, localUri, source, candidatesKey, retryKey, candidates]);
+
+  // Lazy Tier 2 (cache match) + Tier 3 (ID3v2/MP4 header cover) resolution for local songs
+  useEffect(() => {
+    if (source !== 'local' || !needsLocalFallback || localFallbackTriedRef.current) return;
+    if (!localUri && !title) return;
+
+    let cancelled = false;
+    const run = () => {
+      if (cancelled || localFallbackTriedRef.current) return;
+      localFallbackTriedRef.current = true;
+      void resolveLocalArtworkFallback({ uri: localUri, title, artist }).then((resolved) => {
+        if (cancelled || !mountedRef.current) return;
+        if (resolved) {
+          setRescuedUri(resolved);
+          setHasFailed(false);
+          setIsLoaded(true);
+          setNeedsLocalFallback(false);
+          onResolvedSrc?.(resolved);
+        } else {
+          setHasFailed(true);
+          setIsLoaded(false);
+          setNeedsLocalFallback(false);
+        }
+      });
+    };
+
+    if (priorityLocalArt || isActive || typeof IntersectionObserver !== 'function') {
+      run();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const el = containerRef.current;
+    if (!el) {
+      run();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          run();
+        }
+      },
+      { rootMargin: '120px' },
+    );
+    observer.observe(el);
+
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [source, needsLocalFallback, localUri, title, artist, priorityLocalArt, isActive, onResolvedSrc]);
 
   // Synchronously flip isLoaded=true if DOM <img> already completed from browser cache
   useEffect(() => {
     const img = imgRef.current;
+    const activeUrl = rescuedUri || candidates[idx] || '';
     if (
       !isLoaded &&
       !hasFailed &&
       img?.complete &&
-      img.naturalWidth > 120
+      img.naturalWidth > (activeUrl.includes('ytimg.com') ? 120 : 0)
     ) {
-      const url = rescuedUri || candidates[idx] || '';
-      if (url) markUrlLoaded(url);
+      if (activeUrl) markUrlLoaded(activeUrl);
       setIsLoaded(true);
       setHasFailed(false);
     }
@@ -353,14 +437,14 @@ export const ResilientArtwork = memo(function ResilientArtwork({
 
   // Automatically retry genuinely failed artwork when connectivity returns
   useEffect(() => {
-    if (!hasFailed) return;
+    if (!hasFailed || source === 'local') return;
     const onOnline = () => {
       if (!mountedRef.current) return;
       retryIfFailed.current();
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
-  }, [hasFailed]);
+  }, [hasFailed, source]);
 
   const currentUrl = rescuedUri || candidates[idx] || '';
   const shouldCrop4x3 = Boolean(!rescuedUri && currentUrl && isLetterboxed4x3YtThumb(currentUrl));
@@ -369,6 +453,16 @@ export const ResilientArtwork = memo(function ResilientArtwork({
     if (idx + 1 < candidates.length) {
       setIsLoaded(isUrlInstantlyReady(candidates[idx + 1] || ''));
       setIdx((prev) => prev + 1);
+      return;
+    }
+
+    if (source === 'local') {
+      if (!localFallbackTriedRef.current && (localUri || title)) {
+        setNeedsLocalFallback(true);
+      } else {
+        setHasFailed(true);
+        setIsLoaded(false);
+      }
       return;
     }
 
@@ -433,14 +527,14 @@ export const ResilientArtwork = memo(function ResilientArtwork({
     ) {
       reportedSrcRef.current = healedUrl;
       onResolvedSrc?.(healedUrl);
-      if (trackId && !healedUrl.startsWith('data:')) {
+      if (trackId && !isWebViewLocalOrInlineUrl(healedUrl)) {
         updateStoredTrackArtwork(trackId, healedUrl);
       }
     }
   };
 
   return (
-    <div className={`relative overflow-hidden bg-white/[0.05] shrink-0 ${className}`}>
+    <div ref={containerRef} className={`relative overflow-hidden bg-white/[0.05] shrink-0 ${className}`}>
       {!isLoaded && !hasFailed && (
         <div
           aria-hidden="true"

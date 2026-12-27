@@ -1147,6 +1147,10 @@ export function NowPlayingSheet() {
                         fallbackSrc={currentTrack.localArtwork ? currentTrack.artworkUrl : currentTrack.originalArtworkUrl}
                         trackId={currentTrack.id}
                         source={currentTrack.source}
+                        title={currentTrack.title}
+                        artist={currentTrack.artist}
+                        localUri={currentTrack.streamUrl}
+                        priorityLocalArt={true}
                         alt={currentTrack.title}
                         className="w-full h-full rounded-full"
                         onResolvedSrc={(healedUrl) => {
@@ -1176,6 +1180,10 @@ export function NowPlayingSheet() {
                       fallbackSrc={currentTrack.localArtwork ? currentTrack.artworkUrl : currentTrack.originalArtworkUrl}
                       trackId={currentTrack.id}
                       source={currentTrack.source}
+                      title={currentTrack.title}
+                      artist={currentTrack.artist}
+                      localUri={currentTrack.streamUrl}
+                      priorityLocalArt={true}
                       alt={currentTrack.title}
                       className="w-full h-full rounded-2xl"
                       onResolvedSrc={(healedUrl) => {
@@ -1227,6 +1235,10 @@ export function NowPlayingSheet() {
                     fallbackSrc={currentTrack.localArtwork ? currentTrack.artworkUrl : currentTrack.originalArtworkUrl}
                     trackId={currentTrack.id}
                     source={currentTrack.source}
+                    title={currentTrack.title}
+                    artist={currentTrack.artist}
+                    localUri={currentTrack.streamUrl}
+                    priorityLocalArt={true}
                     alt={currentTrack.title}
                     className={`w-full h-full border border-white/12 ${
                       appStyle === 'auralis_special' ? 'rounded-[26px]' : 'rounded-xl'

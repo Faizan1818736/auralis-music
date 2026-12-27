@@ -32,6 +32,7 @@ import {
 } from '../services/voiceInput';
 import { triggerHaptic } from '../utils/haptics';
 import { dedupeTracks } from '../utils/dedupe';
+import { scrollActiveViewToTop } from '../utils/scrollToTop';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useBackHandler } from '../utils/backNavigation';
@@ -41,22 +42,14 @@ import { AiDjModal } from '../components/AiDjModal';
 import { CatalogDetailModal, type CatalogDetailTarget } from '../components/CatalogDetailModal';
 
 /**
- * Synchronously scroll Search to top, focus #search-input within the caller's
- * user-gesture activation chain (required by Android WebView to open the soft
- * keyboard), and invoke Capacitor Keyboard.show() if registered natively.
+ * Synchronously scroll Search to top (unless caller already initiated smooth scroll),
+ * focus #search-input within the user-gesture activation chain (required by Android
+ * WebView to open the soft keyboard), and invoke Capacitor Keyboard.show() if present.
  */
-export function focusSearchInput(opts?: { smooth?: boolean }): void {
+export function focusSearchInput(opts?: { smooth?: boolean; skipScroll?: boolean }): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
-  try {
-    if (opts?.smooth) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } else {
-      window.scrollTo({ top: 0, behavior: 'auto' });
-      document.documentElement.scrollTop = 0;
-      document.body.scrollTop = 0;
-    }
-  } catch {
-    // ignore scroll errors
+  if (!opts?.skipScroll) {
+    scrollActiveViewToTop(opts?.smooth ? 'smooth' : 'instant');
   }
 
   const input = document.getElementById('search-input') as HTMLInputElement | null;
@@ -282,13 +275,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
 
   // Always reset Search scroll position to top cleanly when returning from another tab
   useEffect(() => {
-    try {
-      window.scrollTo({ top: 0, behavior: 'auto' });
-      document.documentElement.scrollTop = 0;
-      document.body.scrollTop = 0;
-    } catch {
-      // ignore
-    }
+    scrollActiveViewToTop('instant');
     return () => {
       voiceSessionRef.current?.stop(true);
       voiceSessionRef.current = null;

@@ -10,6 +10,7 @@ import { LibraryProvider, useLibrary } from './context/LibraryContext';
 import { PlayerProvider, usePlayer } from './context/PlayerContext';
 import { LocalAudio } from './services/nativePlugins';
 import { deviceAudioToTrack } from './utils/localAudioTrack';
+import { scrollActiveViewToTop } from './utils/scrollToTop';
 import { AmbientMesh } from './components/AmbientMesh';
 import { FloatingDock } from './components/FloatingDock';
 import { ActionSheet } from './components/ActionSheet';
@@ -85,6 +86,20 @@ function AuralisShell() {
     showToast,
   } = useLibrary();
 
+  const handleTabReselect = useCallback((tab: AppTab) => {
+    if (tab === 'search') {
+      // Smooth-scroll FIRST, then focus with preventScroll so focus never fights the scroll animation
+      scrollActiveViewToTop('smooth');
+      focusSearchInput({ skipScroll: true });
+      return;
+    }
+
+    if (tab === 'library' || tab === 'settings') {
+      window.dispatchEvent(new CustomEvent('auralis:tab-reselect', { detail: { tab } }));
+    }
+    scrollActiveViewToTop('smooth');
+  }, []);
+
   const handleSelectTab = useCallback(
     (tab: AppTab) => {
       closeArtistProfile();
@@ -96,7 +111,7 @@ function AuralisShell() {
         lastSearchTapRef.current = now;
 
         if (isSameTab) {
-          focusSearchInput({ smooth: true });
+          handleTabReselect('search');
           return;
         }
 
@@ -104,7 +119,7 @@ function AuralisShell() {
           setActiveTab('search');
         });
         if (isDoubleTap) {
-          focusSearchInput({ smooth: false });
+          focusSearchInput({ skipScroll: false });
         }
         return;
       }
@@ -112,16 +127,13 @@ function AuralisShell() {
       lastSearchTapRef.current = 0;
 
       if (isSameTab) {
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('auralis:tab-reselect', { detail: { tab } }));
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }
+        handleTabReselect(tab);
         return;
       }
 
       setActiveTab(tab);
     },
-    [activeTab, closeArtistProfile],
+    [activeTab, closeArtistProfile, handleTabReselect],
   );
 
   useEffect(() => {
