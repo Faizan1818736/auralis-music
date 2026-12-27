@@ -28,6 +28,12 @@ import { triggerHaptic } from '../utils/haptics';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useBackHandler } from '../utils/backNavigation';
+import {
+  isVoiceInputSupported,
+  openVoiceAppSettings,
+  startVoiceSession,
+  type VoiceSessionController,
+} from '../services/voiceInput';
 import { TrackArtwork } from './TrackArtwork';
 
 interface AiDjModalProps {
@@ -35,34 +41,6 @@ interface AiDjModalProps {
   onClose: () => void;
   onGoToSettings?: () => void;
 }
-
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
-}
-
-interface SpeechRecognitionResultLike {
-  isFinal: boolean;
-  0: SpeechRecognitionAlternativeLike;
-}
-
-interface SpeechRecognitionEventLike {
-  results: ArrayLike<SpeechRecognitionResultLike>;
-}
-
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  maxAlternatives: number;
-  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((ev: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
 interface DjTurn {
   id: string;
@@ -87,15 +65,6 @@ const VIBE_CHIPS = [
   'Fresh Punjabi & Bollywood gym hits',
   'Chill study lo-fi',
 ];
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
-}
 
 function readVoiceReplyPref(): boolean {
   try {
@@ -131,10 +100,11 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(readVoiceReplyPref);
   const [isListening, setIsListening] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
+  const [micPermanentlyDenied, setMicPermanentlyDenied] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const voiceSessionRef = useRef<VoiceSessionController | null>(null);
   const transcriptRef = useRef('');
   const cancelVoiceRef = useRef(false);
   const editOnlyVoiceRef = useRef(false);
@@ -236,14 +206,18 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
   const stopListening = useCallback((mode: 'send' | 'cancel' | 'edit') => {
     cancelVoiceRef.current = mode === 'cancel';
     editOnlyVoiceRef.current = mode === 'edit';
+    const session = voiceSessionRef.current;
+    if (mode === 'cancel') {
+      voiceSessionRef.current = null;
+      setIsListening(false);
+      setInterimTranscript('');
+    }
     try {
-      if (mode === 'cancel') {
-        recognitionRef.current?.abort();
-      } else {
-        recognitionRef.current?.stop();
-      }
+      session?.stop(mode === 'cancel');
     } catch {
-      // ignore
+      voiceSessionRef.current = null;
+      setIsListening(false);
+      setInterimTranscript('');
     }
   }, []);
 
@@ -461,8 +435,7 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
       return;
     }
 
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
+    if (!isVoiceInputSupported()) {
       showToast('Voice input is not supported in this browser/WebView');
       return;
     }
@@ -474,6 +447,7 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
     transcriptRef.current = '';
     setInterimTranscript('');
     setErrorMsg(null);
+    setMicPermanentlyDenied(false);
 
     // Automatically pause music while mic is listening
     if (isPlayingRef.current) {
@@ -483,33 +457,32 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
       pausedForMicRef.current = false;
     }
 
-    try {
-      const rec = new Ctor();
-      rec.lang = 'en-IN';
-      rec.interimResults = true;
-      rec.continuous = false;
-      rec.maxAlternatives = 1;
-
-      rec.onresult = (ev) => {
-        let combined = '';
-        for (let i = 0; i < ev.results.length; i += 1) {
-          combined += ev.results[i][0]?.transcript || '';
-        }
-        transcriptRef.current = combined.trim();
+    setIsListening(true);
+    let handledResult = false;
+    void startVoiceSession({
+      locale: 'en-IN',
+      onPartial: (text) => {
+        transcriptRef.current = text.trim();
         setInterimTranscript(transcriptRef.current);
-      };
-
-      rec.onerror = (ev) => {
-        const code = ev.error || '';
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setErrorMsg('Microphone permission denied. Allow mic access in Android Settings.');
-        } else if (code !== 'aborted' && code !== 'no-speech') {
-          setErrorMsg(`Voice input error: ${code}`);
+      },
+      onResult: (text) => {
+        const clean = text.trim();
+        if (clean) {
+          handledResult = true;
+          transcriptRef.current = clean;
+          setInterimTranscript(clean);
         }
-      };
-
-      rec.onend = () => {
-        recognitionRef.current = null;
+      },
+      onError: (message, permanentlyDenied) => {
+        voiceSessionRef.current = null;
+        setIsListening(false);
+        setInterimTranscript('');
+        setMicPermanentlyDenied(permanentlyDenied);
+        setErrorMsg(message);
+        resumeIfPausedForMic();
+      },
+      onEnd: () => {
+        voiceSessionRef.current = null;
         setIsListening(false);
         const spoken = transcriptRef.current.trim();
         setInterimTranscript('');
@@ -526,22 +499,28 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
           window.setTimeout(() => inputRef.current?.focus(), 60);
           return;
         }
-        if (spoken) {
-          setPrompt(spoken);
-          void runDj(spoken, false);
+        if (spoken || handledResult) {
+          if (spoken) {
+            setPrompt(spoken);
+            void runDj(spoken, false);
+          } else {
+            resumeIfPausedForMic();
+          }
         } else {
           resumeIfPausedForMic();
         }
-      };
-
-      recognitionRef.current = rec;
-      setIsListening(true);
-      rec.start();
-    } catch (err) {
-      setIsListening(false);
-      resumeIfPausedForMic();
-      showToast(`Mic failed: ${err instanceof Error ? err.message : 'unavailable'}`);
-    }
+      },
+    })
+      .then((controller) => {
+        voiceSessionRef.current = controller;
+      })
+      .catch((err) => {
+        voiceSessionRef.current = null;
+        setIsListening(false);
+        setInterimTranscript('');
+        resumeIfPausedForMic();
+        setErrorMsg(err instanceof Error ? err.message : 'Microphone unavailable');
+      });
   };
 
   const handleTopUpTurn = async (turn: DjTurn) => {
@@ -626,7 +605,7 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
   if (!isOpen || typeof document === 'undefined') return null;
 
   const keyReady = hasGeminiKey();
-  const micSupported = Boolean(getSpeechRecognitionCtor());
+  const micSupported = isVoiceInputSupported();
 
   return createPortal(
     <div
@@ -735,7 +714,7 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
                 </button>
               </form>
 
-              {isListening && (
+              {isListening && !errorMsg && (
                 <div className="flex items-center justify-between gap-2 rounded-xl bg-rose-500/12 border border-rose-400/25 px-3 py-1.5 text-[11.5px] text-rose-100">
                   <span className="truncate">
                     Listening in English / Hindi / Haryanvi…
@@ -959,9 +938,18 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
               )}
 
               {errorMsg && (
-                <p className="text-xs text-rose-300 bg-rose-500/12 border border-rose-400/25 rounded-2xl p-3">
-                  {errorMsg}
-                </p>
+                <div className="text-xs text-rose-200 bg-rose-500/12 border border-rose-400/25 rounded-2xl p-3 space-y-2">
+                  <p>{errorMsg}</p>
+                  {micPermanentlyDenied && (
+                    <button
+                      type="button"
+                      onClick={() => void openVoiceAppSettings()}
+                      className="inline-flex items-center rounded-full bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/35 px-3 py-1.5 text-[11.5px] font-bold text-white active:scale-95 transition-transform"
+                    >
+                      Open Settings
+                    </button>
+                  )}
+                </div>
               )}
 
               <div ref={scrollEndRef} />

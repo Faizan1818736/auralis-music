@@ -7,7 +7,9 @@ import { initOtaOnBoot } from './services/otaUpdater';
 import { dispatchBackNavigation, useBackHandler } from './utils/backNavigation';
 import { ThemeProvider } from './context/ThemeContext';
 import { LibraryProvider, useLibrary } from './context/LibraryContext';
-import { PlayerProvider } from './context/PlayerContext';
+import { PlayerProvider, usePlayer } from './context/PlayerContext';
+import { LocalAudio } from './services/nativePlugins';
+import { deviceAudioToTrack } from './utils/localAudioTrack';
 import { AmbientMesh } from './components/AmbientMesh';
 import { FloatingDock } from './components/FloatingDock';
 import { ActionSheet } from './components/ActionSheet';
@@ -67,6 +69,9 @@ function ToastBanner() {
 function AuralisShell() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const lastSearchTapRef = useRef(0);
+  const { playTrack } = usePlayer();
+  const playTrackRef = useRef(playTrack);
+  playTrackRef.current = playTrack;
   const {
     isEqOpen,
     closeEq,
@@ -119,6 +124,44 @@ function AuralisShell() {
   useEffect(() => {
     void initOtaOnBoot();
   }, []);
+
+  // Handle "Open with Auralis" (ACTION_VIEW audio/*) for both cold and warm starts
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let active = true;
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+
+    const playOpenedAudio = (raw: Parameters<typeof deviceAudioToTrack>[0]) => {
+      if (!raw || !raw.uri) return;
+      const track = deviceAudioToTrack(raw);
+      void playTrackRef.current(track, [track]);
+      showToast(`Opened “${track.title}”`);
+    };
+
+    LocalAudio.addListener('localAudioOpened', (item) => {
+      if (active) playOpenedAudio(item);
+    })
+      .then((handle) => {
+        if (active) listenerHandle = handle;
+        else void handle.remove();
+      })
+      .catch(() => {});
+
+    LocalAudio.consumePendingExternalAudio()
+      .then((res) => {
+        if (active && res?.track) {
+          playOpenedAudio(res.track);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      if (listenerHandle) {
+        void listenerHandle.remove();
+      }
+    };
+  }, [showToast]);
 
   // Priority 20 — Non-Home tabs return to Home
   useBackHandler(activeTab !== 'home', 20, () => {

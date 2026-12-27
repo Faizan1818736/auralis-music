@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -13,13 +14,17 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Search,
   Shuffle,
+  Smartphone,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
-import type { Playlist } from '../types/music';
+import type { Playlist, Track } from '../types/music';
 import { formatBytes } from '../services/downloadStore';
+import { LocalAudio } from '../services/nativePlugins';
+import { deviceAudioToTrack } from '../utils/localAudioTrack';
 import {
   buildMadeForYouMix,
   getCachedMadeForYou,
@@ -66,6 +71,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
     pendingPlaylistId,
     clearPendingPlaylistId,
     openActionSheet,
+    showToast,
   } = useLibrary();
   const { playTrack, playCollection, currentTrack, isPlaying } = usePlayer();
 
@@ -110,6 +116,79 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
   const [refreshingMix, setRefreshingMix] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Native Android MediaStore local music state
+  const isNative = Capacitor.isNativePlatform();
+  const [deviceTracks, setDeviceTracks] = useState<Track[]>([]);
+  const [scanningDevice, setScanningDevice] = useState(false);
+  const [hasScannedDevice, setHasScannedDevice] = useState(false);
+  const [devicePermissionDenied, setDevicePermissionDenied] = useState(false);
+  const [showShortClips, setShowShortClips] = useState(false);
+  const [localFilter, setLocalFilter] = useState('');
+
+  const scanDeviceMusic = useCallback(
+    async (includeShort: boolean, silent = false) => {
+      if (!isNative) return;
+      setScanningDevice(true);
+      try {
+        const res = await LocalAudio.scanLocalAudio({ minDurationSec: includeShort ? 0 : 15 });
+        setHasScannedDevice(true);
+        if (!res.permissionGranted) {
+          setDevicePermissionDenied(true);
+          setDeviceTracks([]);
+          return;
+        }
+        setDevicePermissionDenied(false);
+        const mapped = (res.tracks || []).map(deviceAudioToTrack);
+        setDeviceTracks(mapped);
+        if (!silent) {
+          showToast(
+            mapped.length > 0
+              ? `Found ${mapped.length} song${mapped.length === 1 ? '' : 's'} on phone`
+              : 'No audio files found on phone',
+          );
+        }
+      } catch (err) {
+        if (!silent) {
+          showToast(
+            `Scan failed: ${err instanceof Error ? err.message : 'unavailable'}`,
+            { variant: 'error' },
+          );
+        }
+      } finally {
+        setScanningDevice(false);
+      }
+    },
+    [isNative, showToast],
+  );
+
+  // Auto-load phone music silently when opening Local tab if permission is already granted
+  useEffect(() => {
+    if (!isNative || tab !== 'local' || hasScannedDevice || scanningDevice) return;
+    let active = true;
+    LocalAudio.checkPermission()
+      .then((perm) => {
+        if (active && perm.granted) {
+          void scanDeviceMusic(showShortClips, true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isNative, tab, hasScannedDevice, scanningDevice, showShortClips, scanDeviceMusic]);
+
+  const filteredDeviceTracks = useMemo(() => {
+    const q = localFilter.trim().toLowerCase();
+    if (!q) return deviceTracks;
+    return deviceTracks.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.artist.toLowerCase().includes(q) ||
+        (t.album || '').toLowerCase().includes(q) ||
+        (t.sourceDetail || '').toLowerCase().includes(q),
+    );
+  }, [deviceTracks, localFilter]);
 
   const topStats = useMemo(() => getTopTracks(25), [statsRevision]);
   const favoriteArtists = useMemo(() => getFavoriteArtists(6), [statsRevision]);
@@ -907,46 +986,218 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
       {/* TAB 4: Local Device Music */}
       {tab === 'local' && (
         <section className="space-y-4">
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="w-full ios-surface rounded-[24px] p-4 flex items-center justify-center gap-2 text-[14px] font-bold text-white hover:bg-white/10 active:scale-[0.985] transition-transform transition-colors"
-          >
-            <FolderOpen className="w-5 h-5 text-[var(--accent-primary)]" />
-            + Import Local Songs (MP3 / M4A / FLAC)
-          </button>
+          {/* Primary Action Buttons */}
+          <div className={`grid gap-2.5 ${isNative ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            {isNative && (
+              <button
+                type="button"
+                disabled={scanningDevice}
+                onClick={() => void scanDeviceMusic(showShortClips, false)}
+                className="ios-surface rounded-[22px] p-3.5 flex items-center justify-center gap-2 text-[13px] font-bold text-white hover:bg-white/10 active:scale-[0.985] transition-transform disabled:opacity-60"
+              >
+                {scanningDevice ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-primary)]" />
+                ) : (
+                  <Smartphone className="w-4 h-4 text-[var(--accent-primary)]" />
+                )}
+                {scanningDevice ? 'Scanning…' : 'Scan Device Music'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="ios-surface rounded-[22px] p-3.5 flex items-center justify-center gap-2 text-[13px] font-bold text-white hover:bg-white/10 active:scale-[0.985] transition-transform"
+            >
+              <FolderOpen className="w-4 h-4 text-[var(--accent-primary)]" />
+              Pick Audio Files
+            </button>
+          </div>
 
-          {localTracks.length === 0 ? (
+          {/* Native Android MediaStore Device Songs */}
+          {isNative && (
+            <div className="space-y-3">
+              {devicePermissionDenied && (
+                <div className="ios-surface rounded-[24px] p-5 text-center space-y-3 border border-amber-400/20">
+                  <p className="font-display text-[15px] font-bold text-white">
+                    Audio access needed
+                  </p>
+                  <p className="text-xs text-white/65">
+                    Allow music & audio permission so Auralis can list songs stored on your phone.
+                  </p>
+                  <div className="flex items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void scanDeviceMusic(showShortClips, false)}
+                      className="rounded-full px-4 py-2 text-xs font-bold bg-accent active:scale-95 transition-transform"
+                    >
+                      Allow & Scan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void LocalAudio.openAppSettings().catch(() => {})}
+                      className="rounded-full px-4 py-2 text-xs font-semibold ios-glass-tile text-white active:scale-95 transition-transform"
+                    >
+                      Open Settings
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(hasScannedDevice || deviceTracks.length > 0) && !devicePermissionDenied && (
+                <>
+                  {/* Controls Row: Filter, Count, Short-clip Toggle, Play All & Shuffle */}
+                  <div className="ios-surface rounded-[22px] p-3 space-y-2.5">
+                    <div className="flex items-center gap-2 rounded-xl bg-white/[0.06] border border-white/10 px-3 py-1.5">
+                      <Search className="w-4 h-4 text-white/50 shrink-0" />
+                      <input
+                        type="search"
+                        value={localFilter}
+                        onChange={(e) => setLocalFilter(e.target.value)}
+                        placeholder="Filter by title, artist, or folder…"
+                        className="w-full bg-transparent text-[13.5px] text-white placeholder:text-white/40 focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+                      />
+                      {localFilter && (
+                        <button
+                          type="button"
+                          onClick={() => setLocalFilter('')}
+                          aria-label="Clear filter"
+                          className="p-0.5 text-white/55 hover:text-white"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[12px] font-medium text-white/65 px-1">
+                        {filteredDeviceTracks.length} song{filteredDeviceTracks.length === 1 ? '' : 's'} on phone
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !showShortClips;
+                          setShowShortClips(next);
+                          void scanDeviceMusic(next, true);
+                        }}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border transition-colors ${
+                          showShortClips
+                            ? 'bg-[rgba(var(--accent-rgb),0.2)] border-[var(--accent-primary)]/45 text-[var(--accent-primary)]'
+                            : 'bg-white/[0.05] border-white/12 text-white/65'
+                        }`}
+                      >
+                        {showShortClips ? 'Showing short clips' : 'Hide clips <15s'}
+                      </button>
+                    </div>
+
+                    {filteredDeviceTracks.length > 0 && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => playTrack(filteredDeviceTracks[0], filteredDeviceTracks)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-[12.5px] font-bold bg-accent active:scale-95 transition-transform"
+                        >
+                          <Play className="w-3.5 h-3.5" fill="currentColor" />
+                          Play All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const shuffled = [...filteredDeviceTracks].sort(() => Math.random() - 0.5);
+                            playTrack(shuffled[0], shuffled);
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-[12.5px] font-semibold ios-glass-tile text-white active:scale-95 transition-transform"
+                        >
+                          <Shuffle className="w-3.5 h-3.5" />
+                          Shuffle
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {filteredDeviceTracks.length === 0 ? (
+                    <div className="ios-surface rounded-[24px] p-6 text-center">
+                      <p className="font-display text-[15px] font-bold text-white">
+                        {localFilter.trim() ? 'No matching songs' : 'No audio files found'}
+                      </p>
+                      <p className="text-xs text-white/60 mt-1">
+                        {localFilter.trim()
+                          ? 'Try a different title, artist, or folder name.'
+                          : 'Add MP3/M4A/FLAC files to your phone or toggle short clips above.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-0.5">
+                      {filteredDeviceTracks.map((track) => {
+                        const displayTrack: Track = track.sourceDetail
+                          ? { ...track, artist: `${track.artist} • ${track.sourceDetail}` }
+                          : track;
+                        return (
+                          <TrackRow
+                            key={track.id}
+                            track={displayTrack}
+                            isActive={currentTrack?.id === track.id}
+                            isPlaying={isPlaying}
+                            onPlay={() => playTrack(track, filteredDeviceTracks)}
+                            onMore={() => openActionSheet(track)}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Manually Imported / Picked Files (SD cards / custom folders / Web fallback) */}
+          {localTracks.length > 0 && (
+            <div className="space-y-1.5 pt-2">
+              <p className="text-[12px] font-bold uppercase tracking-wider text-white/50 px-2">
+                Imported Files ({localTracks.length})
+              </p>
+              <div className="flex flex-col gap-0.5">
+                {localTracks.map((item) => (
+                  <div key={item.trackId} className="flex items-center gap-1">
+                    <div className="flex-1 min-w-0">
+                      <TrackRow
+                        track={item.track}
+                        isActive={currentTrack?.id === item.trackId}
+                        isPlaying={isPlaying}
+                        onPlay={() => playTrack(item.track, localTrackList)}
+                        onMore={() => openActionSheet(item.track)}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Remove local track ${item.track.title}`}
+                      onClick={() => removeLocalTrack(item.trackId)}
+                      className="p-2 rounded-full text-white/40 hover:text-rose-300 hover:bg-rose-500/15 transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {!isNative && localTracks.length === 0 && (
             <div className="ios-surface rounded-[26px] p-8 text-center">
               <FolderOpen className="w-10 h-10 mx-auto text-white/25 mb-3" />
               <p className="font-display text-base font-bold text-white">No local files imported</p>
               <p className="text-sm text-white/65 mt-1">
-                Import MP3, M4A, or FLAC files stored on your device to play them right inside Auralis.
+                Pick MP3, M4A, or FLAC files stored on your device to play them right inside Auralis.
               </p>
             </div>
-          ) : (
-            <div className="flex flex-col gap-0.5">
-              {localTracks.map((item) => (
-                <div key={item.trackId} className="flex items-center gap-1">
-                  <div className="flex-1 min-w-0">
-                    <TrackRow
-                      track={item.track}
-                      isActive={currentTrack?.id === item.trackId}
-                      isPlaying={isPlaying}
-                      onPlay={() => playTrack(item.track, localTrackList)}
-                      onMore={() => openActionSheet(item.track)}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={`Remove local track ${item.track.title}`}
-                    onClick={() => removeLocalTrack(item.trackId)}
-                    className="p-2 rounded-full text-white/40 hover:text-rose-300 hover:bg-rose-500/15 transition-colors shrink-0"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
+          )}
+
+          {isNative && !hasScannedDevice && !devicePermissionDenied && localTracks.length === 0 && (
+            <div className="ios-surface rounded-[26px] p-7 text-center">
+              <Smartphone className="w-10 h-10 mx-auto text-white/25 mb-3" />
+              <p className="font-display text-base font-bold text-white">Play music on your phone</p>
+              <p className="text-sm text-white/65 mt-1">
+                Tap <strong>Scan Device Music</strong> to load offline MP3, M4A, FLAC & WhatsApp audio files, or open any song directly with Auralis.
+              </p>
             </div>
           )}
         </section>

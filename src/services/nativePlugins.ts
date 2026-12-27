@@ -277,10 +277,86 @@ export interface YouTubeCipherPluginInterface {
   onStreamRejected(): Promise<StreamRejectedResponse>;
 }
 
+export interface VoiceInputPartialEvent {
+  text: string;
+}
+
+export interface VoiceInputResultEvent {
+  text: string;
+}
+
+export interface VoiceInputErrorEvent {
+  code: number;
+  message: string;
+  permanentlyDenied?: boolean;
+}
+
+export interface VoiceInputPluginInterface {
+  checkPermission(): Promise<{
+    granted: boolean;
+    permanentlyDenied: boolean;
+    available: boolean;
+  }>;
+  startListening(options?: { locale?: string }): Promise<{
+    started: boolean;
+    mode?: string;
+    permanentlyDenied?: boolean;
+    message?: string;
+  }>;
+  stopListening(options?: { cancel?: boolean }): Promise<{ stopped: boolean }>;
+  openAppSettings(): Promise<{ opened: boolean }>;
+  addListener(
+    eventName: 'voicePartial',
+    listenerFunc: (data: VoiceInputPartialEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'voiceResult',
+    listenerFunc: (data: VoiceInputResultEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'voiceError',
+    listenerFunc: (data: VoiceInputErrorEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'voiceEnd',
+    listenerFunc: (data: Record<string, never>) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
+export interface DeviceAudioItem {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  uri: string;
+  albumArtUri: string;
+  folder: string;
+  sizeBytes: number;
+  dateAdded: number;
+}
+
+export interface LocalAudioPluginInterface {
+  checkPermission(): Promise<{ granted: boolean }>;
+  openAppSettings(): Promise<{ opened: boolean }>;
+  scanLocalAudio(options?: { minDurationSec?: number }): Promise<{
+    permissionGranted: boolean;
+    tracks: DeviceAudioItem[];
+    count: number;
+  }>;
+  consumePendingExternalAudio(): Promise<{ track: DeviceAudioItem | null }>;
+  addListener(
+    eventName: 'localAudioOpened',
+    listenerFunc: (data: DeviceAudioItem) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
 export const DisplayRefresh = registerPlugin<DisplayRefreshPluginInterface>('DisplayRefresh');
 export const LocalDownload = registerPlugin<LocalDownloadPluginInterface>('LocalDownload');
 export const NativeAudio = registerPlugin<NativeAudioPluginInterface>('NativeAudio');
 export const YouTubeCipher = registerPlugin<YouTubeCipherPluginInterface>('YouTubeCipher');
+export const VoiceInput = registerPlugin<VoiceInputPluginInterface>('VoiceInput');
+export const LocalAudio = registerPlugin<LocalAudioPluginInterface>('LocalAudio');
 
 export function isPluginAvailable(name: string): boolean {
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable(name);

@@ -375,7 +375,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       const startPositionSec =
         options.startPositionSec && options.startPositionSec > 0 ? options.startPositionSec : 0;
       const autoPlay = options.autoPlay ?? true;
-      const useNative = Capacitor.isNativePlatform() && /^https?:\/\//i.test(streamUrl);
+      const useNative =
+        Capacitor.isNativePlatform() && /^(https?|content|file):\/\//i.test(streamUrl);
 
       activeEngineRef.current = useNative ? 'native' : 'web';
       visualizerBridge.setActiveEngine(activeEngineRef.current);
@@ -810,6 +811,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           setCurrentTime(0);
           setDuration(track.durationSec || 0);
           await loadIntoEngine(offlineTrack, objectUrl, { autoPlay: true });
+          if (reqId === playRequestIdRef.current) {
+            setIsPlaying(true);
+            setIsLoadingAudio(false);
+          }
+          return;
+        }
+
+        // 1.5) Direct native Android local phone audio (MediaStore content:// or cache file://)
+        if (track.source === 'local' && /^(content|file):\/\//i.test(track.streamUrl || '')) {
+          setCurrentTrack(track);
+          setCurrentTime(0);
+          setDuration(track.durationSec || 0);
+          await loadIntoEngine(track, track.streamUrl, { autoPlay: true });
           if (reqId === playRequestIdRef.current) {
             setIsPlaying(true);
             setIsLoadingAudio(false);
@@ -1300,7 +1314,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [isPlaying, pausePlayback, resumePlayback]);
 
   const isTrackStreamFresh = useCallback((t: Track): boolean => {
-    if (!t.streamUrl || !/^https?:\/\//i.test(t.streamUrl)) return false;
+    if (!t.streamUrl || !/^(https?|content|file):\/\//i.test(t.streamUrl)) return false;
     if (t.source === 'youtube' && isStreamUrlExpired(t.streamUrl, t.streamExpiresAt)) {
       return false;
     }
@@ -1355,7 +1369,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const sourceMode = stateRef.current.settings.sourceMode || 'both';
     const resolvedItems = await Promise.all(
       candidates.map(async (cand): Promise<Track | null> => {
-        if (cand.source === 'local') return null;
+        if (cand.source === 'local') {
+          return /^(content|file):\/\//i.test(cand.streamUrl || '') ? cand : null;
+        }
         if (sourceMode === 'youtube' && cand.source === 'saavn') return null;
         if (sourceMode === 'jiosaavn' && cand.source === 'youtube') return null;
 

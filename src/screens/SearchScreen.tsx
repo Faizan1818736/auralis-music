@@ -6,6 +6,8 @@ import {
   Disc3,
   Heart,
   Loader2,
+  Mic,
+  MicOff,
   Play,
   Search,
   Sparkles,
@@ -22,6 +24,13 @@ import type {
   Track,
 } from '../types/music';
 import { fetchCollectionDetail, unifiedCatalogSearch } from '../services/musicProvider';
+import {
+  isVoiceInputSupported,
+  openVoiceAppSettings,
+  startVoiceSession,
+  type VoiceSessionController,
+} from '../services/voiceInput';
+import { triggerHaptic } from '../utils/haptics';
 import { dedupeTracks } from '../utils/dedupe';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
@@ -117,7 +126,7 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
     toggleLike,
     showToast,
   } = useLibrary();
-  const { playSingleWithRadio, playCollection, currentTrack, isPlaying } = usePlayer();
+  const { playSingleWithRadio, playCollection, togglePlayPause, currentTrack, isPlaying } = usePlayer();
 
   const sourceMode = settings.sourceMode || 'both';
   const visibleCategories = useMemo(() => {
@@ -137,12 +146,150 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
   const [detailTarget, setDetailTarget] = useState<CatalogDetailTarget | null>(null);
   const [playingTopCollection, setPlayingTopCollection] = useState(false);
 
+  // Voice search state
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voicePartial, setVoicePartial] = useState('');
+  const [voiceError, setVoiceError] = useState<{ message: string; permanentlyDenied: boolean } | null>(null);
+
   const inputRef = useRef<HTMLInputElement | null>(null);
   const searchSeqRef = useRef(0);
+  const voiceSessionRef = useRef<VoiceSessionController | null>(null);
+  const voiceCancelRef = useRef(false);
+  const voiceGotResultRef = useRef(false);
+  const pausedForVoiceRef = useRef(false);
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
   const chipCacheRef = useRef<{
     query: string;
     chips: Partial<Record<Exclude<SearchCategory, 'all'>, string>>;
   }>({ query: '', chips: {} });
+
+  const resumeIfPausedForVoice = () => {
+    if (pausedForVoiceRef.current) {
+      pausedForVoiceRef.current = false;
+      if (!isPlayingRef.current) {
+        togglePlayPause();
+      }
+    }
+  };
+
+  const stopVoiceSearch = (cancel: boolean) => {
+    voiceCancelRef.current = cancel;
+    const session = voiceSessionRef.current;
+    if (cancel) {
+      voiceSessionRef.current = null;
+      setVoiceListening(false);
+      setVoicePartial('');
+    }
+    try {
+      session?.stop(cancel);
+    } catch {
+      voiceSessionRef.current = null;
+      setVoiceListening(false);
+      setVoicePartial('');
+    }
+  };
+
+  const handleToggleVoiceSearch = () => {
+    if (voiceListening) {
+      stopVoiceSearch(false);
+      return;
+    }
+    if (!isVoiceInputSupported()) {
+      showToast('Voice search is not supported in this browser');
+      return;
+    }
+    triggerHaptic('light');
+    voiceCancelRef.current = false;
+    voiceGotResultRef.current = false;
+    setVoiceError(null);
+    setVoicePartial('');
+
+    if (isPlayingRef.current) {
+      pausedForVoiceRef.current = true;
+      togglePlayPause();
+    } else {
+      pausedForVoiceRef.current = false;
+    }
+
+    setVoiceListening(true);
+    let lastSpoken = '';
+    void startVoiceSession({
+      locale: 'en-IN',
+      onPartial: (text) => {
+        lastSpoken = text.trim();
+        setVoicePartial(lastSpoken);
+      },
+      onResult: (text) => {
+        const clean = text.trim();
+        if (clean) {
+          voiceGotResultRef.current = true;
+          lastSpoken = clean;
+          setVoicePartial(clean);
+        }
+      },
+      onError: (message, permanentlyDenied) => {
+        voiceSessionRef.current = null;
+        setVoiceListening(false);
+        setVoicePartial('');
+        setVoiceError({ message, permanentlyDenied });
+        resumeIfPausedForVoice();
+      },
+      onEnd: () => {
+        voiceSessionRef.current = null;
+        setVoiceListening(false);
+        setVoicePartial('');
+        if (voiceCancelRef.current) {
+          voiceCancelRef.current = false;
+          resumeIfPausedForVoice();
+          return;
+        }
+        const finalText = lastSpoken.trim();
+        if (finalText) {
+          setVoiceError(null);
+          setQuery(finalText);
+          addRecentSearch(finalText);
+          inputRef.current?.blur();
+          // Keep music paused only briefly — user tapped mic to search a new song
+          if (!voiceGotResultRef.current) {
+            resumeIfPausedForVoice();
+          } else {
+            pausedForVoiceRef.current = false;
+          }
+        } else {
+          resumeIfPausedForVoice();
+        }
+      },
+    })
+      .then((controller) => {
+        voiceSessionRef.current = controller;
+      })
+      .catch((err) => {
+        voiceSessionRef.current = null;
+        setVoiceListening(false);
+        setVoicePartial('');
+        resumeIfPausedForVoice();
+        setVoiceError({
+          message: err instanceof Error ? err.message : 'Microphone unavailable',
+          permanentlyDenied: false,
+        });
+      });
+  };
+
+  // Always reset Search scroll position to top cleanly when returning from another tab
+  useEffect(() => {
+    try {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    } catch {
+      // ignore
+    }
+    return () => {
+      voiceSessionRef.current?.stop(true);
+      voiceSessionRef.current = null;
+    };
+  }, []);
 
   // Reset from Videos if user switches to JioSaavn-only mode
   useEffect(() => {
@@ -537,26 +684,88 @@ export function SearchScreen({ onGoToSettings }: SearchScreenProps) {
             ref={inputRef}
             id="search-input"
             type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Songs, artists, albums, playlists…"
+            value={voiceListening ? voicePartial : query}
+            readOnly={voiceListening}
+            onChange={(e) => {
+              if (voiceError) setVoiceError(null);
+              setQuery(e.target.value);
+            }}
+            placeholder={
+              voiceListening ? 'Listening… speak song or artist' : 'Songs, artists, albums, playlists…'
+            }
             className="w-full py-1.5 bg-transparent text-[15px] text-white placeholder:text-white/45 focus:outline-none [&::-webkit-search-cancel-button]:hidden"
           />
           {loading ? (
-            <span className="min-w-[40px] min-h-[40px] flex items-center justify-center shrink-0">
+            <span className="min-w-[38px] min-h-[38px] flex items-center justify-center shrink-0">
               <Loader2 className="w-[18px] h-[18px] text-[var(--accent-primary)] animate-spin" />
             </span>
-          ) : query ? (
+          ) : query && !voiceListening ? (
             <button
               type="button"
               onClick={() => setQuery('')}
               aria-label="Clear search"
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-white/75 hover:text-white hover:bg-white/12 active:scale-90 transition-transform"
+              className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-full text-white/75 hover:text-white hover:bg-white/12 active:scale-90 transition-transform shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
           ) : null}
+          {isVoiceInputSupported() && (
+            <button
+              type="button"
+              onClick={handleToggleVoiceSearch}
+              aria-label={voiceListening ? 'Stop voice search' : 'Voice search'}
+              className={`min-w-[38px] min-h-[38px] flex items-center justify-center rounded-full shrink-0 active:scale-90 transition-transform transition-colors ${
+                voiceListening
+                  ? 'bg-rose-500 text-white animate-pulse shadow-[0_0_16px_rgba(244,63,94,0.6)]'
+                  : 'bg-white/[0.08] text-[var(--accent-primary)] hover:bg-white/15 hover:text-white'
+              }`}
+            >
+              {voiceListening ? <MicOff className="w-[17px] h-[17px]" /> : <Mic className="w-[17px] h-[17px]" />}
+            </button>
+          )}
         </div>
+
+        {/* Compact Live Voice Search Pulse / Error Feedback */}
+        {voiceListening && !voiceError && (
+          <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl bg-rose-500/15 border border-rose-400/30 px-3.5 py-2 text-[12px] text-rose-100">
+            <span className="min-w-0 truncate flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping shrink-0" />
+              {voicePartial ? `“${voicePartial}”` : 'Listening (English / Hindi)…'}
+            </span>
+            <button
+              type="button"
+              onClick={() => stopVoiceSearch(true)}
+              className="shrink-0 rounded-full bg-white/12 px-2.5 py-0.5 text-[11px] font-semibold text-white"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {voiceError && (
+          <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl bg-rose-500/15 border border-rose-400/30 px-3.5 py-2 text-[11.5px] text-rose-100">
+            <span className="min-w-0 flex-1 break-words">{voiceError.message}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {voiceError.permanentlyDenied && (
+                <button
+                  type="button"
+                  onClick={() => void openVoiceAppSettings()}
+                  className="rounded-full bg-rose-500/30 px-2.5 py-0.5 text-[11px] font-bold text-white"
+                >
+                  Settings
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setVoiceError(null)}
+                aria-label="Dismiss voice error"
+                className="p-1 rounded-full text-rose-200/80 hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Clean Horizontally Scrollable Category Pill Bar */}
         <div className="flex items-center gap-2 mt-3 overflow-x-auto no-scrollbar">

@@ -765,7 +765,10 @@ public class NativeAudioPlugin extends Plugin {
         final String cleanUrl = artworkUrl != null ? artworkUrl.trim() : "";
         final long seq = artworkRequestSeq.incrementAndGet();
 
-        if (cleanUrl.isEmpty() || !cleanUrl.startsWith("http")) {
+        if (
+            cleanUrl.isEmpty() ||
+            (!cleanUrl.startsWith("http") && !cleanUrl.startsWith("content://") && !cleanUrl.startsWith("file://"))
+        ) {
             currentArtworkBitmap = null;
             lastFetchedArtworkUrl = "";
             pushNotificationImmediate();
@@ -794,32 +797,41 @@ public class NativeAudioPlugin extends Plugin {
             Bitmap downloaded = null;
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(cleanUrl);
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(6000);
-                conn.setReadTimeout(6000);
-                conn.setInstanceFollowRedirects(true);
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) AuralisMusic");
-                conn.connect();
-                int code = conn.getResponseCode();
-                if (code >= 200 && code < 300) {
-                    try (InputStream in = conn.getInputStream()) {
-                        Bitmap raw = BitmapFactory.decodeStream(in);
-                        if (raw != null) {
-                            // Downscale large images to keep notification IPC memory tiny
-                            int maxDim = 512;
-                            if (raw.getWidth() > maxDim || raw.getHeight() > maxDim) {
-                                float scale = Math.min((float) maxDim / raw.getWidth(), (float) maxDim / raw.getHeight());
-                                int nw = Math.max(1, Math.round(raw.getWidth() * scale));
-                                int nh = Math.max(1, Math.round(raw.getHeight() * scale));
-                                downloaded = Bitmap.createScaledBitmap(raw, nw, nh, true);
-                                if (downloaded != raw) {
-                                    raw.recycle();
-                                }
-                            } else {
-                                downloaded = raw;
-                            }
+                Bitmap raw = null;
+                if (cleanUrl.startsWith("content://") || cleanUrl.startsWith("file://")) {
+                    try (InputStream in = getContext().getContentResolver().openInputStream(Uri.parse(cleanUrl))) {
+                        if (in != null) {
+                            raw = BitmapFactory.decodeStream(in);
                         }
+                    }
+                } else {
+                    URL url = new URL(cleanUrl);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(6000);
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) AuralisMusic");
+                    conn.connect();
+                    int code = conn.getResponseCode();
+                    if (code >= 200 && code < 300) {
+                        try (InputStream in = conn.getInputStream()) {
+                            raw = BitmapFactory.decodeStream(in);
+                        }
+                    }
+                }
+                if (raw != null) {
+                    // Downscale large images to keep notification IPC memory tiny
+                    int maxDim = 512;
+                    if (raw.getWidth() > maxDim || raw.getHeight() > maxDim) {
+                        float scale = Math.min((float) maxDim / raw.getWidth(), (float) maxDim / raw.getHeight());
+                        int nw = Math.max(1, Math.round(raw.getWidth() * scale));
+                        int nh = Math.max(1, Math.round(raw.getHeight() * scale));
+                        downloaded = Bitmap.createScaledBitmap(raw, nw, nh, true);
+                        if (downloaded != raw) {
+                            raw.recycle();
+                        }
+                    } else {
+                        downloaded = raw;
                     }
                 }
             } catch (Exception ignored) {
@@ -960,8 +972,15 @@ public class NativeAudioPlugin extends Plugin {
         if (artist != null && !artist.trim().isEmpty()) {
             metaBuilder.setArtist(artist.trim());
         }
-        if (artwork != null && artwork.trim().startsWith("http")) {
-            metaBuilder.setArtworkUri(Uri.parse(artwork.trim()));
+        if (artwork != null) {
+            String trimmedArt = artwork.trim();
+            if (
+                trimmedArt.startsWith("http") ||
+                trimmedArt.startsWith("content://") ||
+                trimmedArt.startsWith("file://")
+            ) {
+                metaBuilder.setArtworkUri(Uri.parse(trimmedArt));
+            }
         }
         if (durationMs > 0L) {
             metaBuilder.setDurationMs(durationMs);
