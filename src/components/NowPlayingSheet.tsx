@@ -37,7 +37,7 @@ import { getOfflineBlobRecord } from '../services/downloadStore';
 import {
   explainAndTranslateLyrics,
   getCachedLyricsInsight,
-  hasGeminiKey,
+  isAiReady,
   type LyricsInsight,
 } from '../services/geminiApi';
 import { sleepTimerService, type SleepTimerSnapshot } from '../services/sleepTimerService';
@@ -296,8 +296,8 @@ export function NowPlayingSheet() {
 
   const handleExplainLyrics = async () => {
     if (!currentTrack || !lyrics) return;
-    if (!hasGeminiKey()) {
-      showToast('Add your Gemini API key in Settings → Gemini AI');
+    if (!isAiReady()) {
+      showToast('AI is currently unavailable. Add a Gemini API key in Settings.');
       return;
     }
     const text = lyrics.synced

@@ -88,14 +88,15 @@ function AuralisShell() {
   const handleSelectTab = useCallback(
     (tab: AppTab) => {
       closeArtistProfile();
+      const isSameTab = activeTab === tab;
+
       if (tab === 'search') {
         const now = Date.now();
-        const isAlreadySearch = activeTab === 'search';
-        const isDoubleTap = !isAlreadySearch && now - lastSearchTapRef.current <= 400;
+        const isDoubleTap = !isSameTab && now - lastSearchTapRef.current <= 400;
         lastSearchTapRef.current = now;
 
-        if (isAlreadySearch) {
-          focusSearchInput();
+        if (isSameTab) {
+          focusSearchInput({ smooth: true });
           return;
         }
 
@@ -103,12 +104,21 @@ function AuralisShell() {
           setActiveTab('search');
         });
         if (isDoubleTap) {
-          focusSearchInput();
+          focusSearchInput({ smooth: false });
         }
         return;
       }
 
       lastSearchTapRef.current = 0;
+
+      if (isSameTab) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('auralis:tab-reselect', { detail: { tab } }));
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        return;
+      }
+
       setActiveTab(tab);
     },
     [activeTab, closeArtistProfile],

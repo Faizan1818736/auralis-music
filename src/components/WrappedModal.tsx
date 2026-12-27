@@ -5,7 +5,7 @@ import {
   getAvailableWrappedPeriods,
   type WrappedMode,
 } from '../services/statsStore';
-import { generateWrappedVibeTitle, hasGeminiKey } from '../services/geminiApi';
+import { generateWrappedVibeTitle, isAiReady } from '../services/geminiApi';
 import { useTheme } from '../context/ThemeContext';
 import { useLibrary } from '../context/LibraryContext';
 import { useBackHandler } from '../utils/backNavigation';
@@ -504,7 +504,7 @@ export function WrappedModal({ isOpen, onClose }: WrappedModalProps) {
                       Save / Share Card
                     </button>
 
-                    {hasGeminiKey() && (
+                    {isAiReady() && (
                       <button
                         type="button"
                         disabled={loadingVibe}

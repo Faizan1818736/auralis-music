@@ -45,12 +45,16 @@ import { CatalogDetailModal, type CatalogDetailTarget } from '../components/Cata
  * user-gesture activation chain (required by Android WebView to open the soft
  * keyboard), and invoke Capacitor Keyboard.show() if registered natively.
  */
-export function focusSearchInput(): void {
+export function focusSearchInput(opts?: { smooth?: boolean }): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   try {
-    window.scrollTo({ top: 0, behavior: 'auto' });
-    document.documentElement.scrollTop = 0;
-    document.body.scrollTop = 0;
+    if (opts?.smooth) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    }
   } catch {
     // ignore scroll errors
   }

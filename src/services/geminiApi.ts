@@ -7,6 +7,11 @@ const GEMINI_MODEL_STORAGE = 'auralis_gemini_model';
 const LYRICS_AI_CACHE_KEY = 'auralis_lyrics_ai_cache';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_AI_PROXY_URL = 'https://auralis-ai.faizankhan93155.workers.dev';
+export const DEFAULT_AI_PROXY_TOKEN = 'auralis-dj-f670ca8d0a3bf563c99b5403';
+export const FREE_AI_DAILY_LIMIT = 20;
+const FREE_AI_USAGE_KEY = 'auralis_free_ai_usage_v1';
+const PROXY_TIMEOUT_MS = 15_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_READ_TIMEOUT_MS = 30_000;
 
@@ -14,6 +19,59 @@ export const GEMINI_MODEL_PRESETS = [
   { id: 'gemini-3.5-flash-lite', label: 'gemini-3.5-flash-lite', desc: 'Fast · Free Tier' },
   { id: 'gemini-helium', label: 'gemini-helium', desc: 'Smarter · Free Tier' },
 ];
+
+export interface FreeAiUsage {
+  dateKey: string;
+  used: number;
+  remaining: number;
+  limit: number;
+}
+
+function getLocalDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getFreeAiUsage(): FreeAiUsage {
+  const dateKey = getLocalDateKey();
+  try {
+    const raw = localStorage.getItem(FREE_AI_USAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { dateKey?: string; count?: number };
+      if (parsed.dateKey === dateKey && typeof parsed.count === 'number' && parsed.count >= 0) {
+        const used = Math.min(FREE_AI_DAILY_LIMIT, Math.floor(parsed.count));
+        return {
+          dateKey,
+          used,
+          remaining: Math.max(0, FREE_AI_DAILY_LIMIT - used),
+          limit: FREE_AI_DAILY_LIMIT,
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { dateKey, used: 0, remaining: FREE_AI_DAILY_LIMIT, limit: FREE_AI_DAILY_LIMIT };
+}
+
+function consumeFreeAiQuota(): FreeAiUsage {
+  const current = getFreeAiUsage();
+  const used = Math.min(FREE_AI_DAILY_LIMIT, current.used + 1);
+  try {
+    localStorage.setItem(FREE_AI_USAGE_KEY, JSON.stringify({ dateKey: current.dateKey, count: used }));
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    dateKey: current.dateKey,
+    used,
+    remaining: Math.max(0, FREE_AI_DAILY_LIMIT - used),
+    limit: FREE_AI_DAILY_LIMIT,
+  };
+}
 
 export interface GeminiTestResult {
   ok: boolean;
@@ -112,6 +170,10 @@ export function setGeminiModel(model: string): void {
 
 export function hasGeminiKey(): boolean {
   return getGeminiApiKey().length >= 10;
+}
+
+export function isAiReady(): boolean {
+  return hasGeminiKey() || Boolean(DEFAULT_AI_PROXY_URL);
 }
 
 function buildEndpoint(model: string): string {
@@ -339,8 +401,119 @@ async function callGemini(
 }
 
 /**
- * Calls the user's selected model and, on timeout / 404 / 5xx / transient failure,
- * automatically falls back once to gemini-3.5-flash-lite so AI DJ never stalls.
+ * Built-in free AI proxy (Cloudflare Worker `auralis-ai`).
+ * Uses native CapacitorHttp on Android / fetch on web with a 15s timeout and
+ * enforces a per-device daily free limit (20/day, bypassed when BYOK key is set).
+ */
+async function callBuiltInAiProxy(
+  prompt: string,
+  options: { jsonMode?: boolean; timeoutMs?: number } = {},
+): Promise<{ text: string; status: number; modelUsed: string; usedFallback: boolean }> {
+  const usage = getFreeAiUsage();
+  if (usage.remaining <= 0) {
+    throw new Error(
+      `Daily free AI limit reached (${usage.limit}/${usage.limit}). Add your own Gemini key in Settings for unlimited use.`,
+    );
+  }
+
+  const readTimeout = Math.min(Math.max(options.timeoutMs ?? PROXY_TIMEOUT_MS, 5_000), PROXY_TIMEOUT_MS);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Auralis-Token': DEFAULT_AI_PROXY_TOKEN,
+  };
+  const body = {
+    prompt,
+    jsonMode: Boolean(options.jsonMode),
+  };
+
+  let abortTimer: number | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    abortTimer = window.setTimeout(() => {
+      reject(new Error('AI DJ is busy — try again in a moment'));
+    }, readTimeout);
+  });
+
+  const parseProxyData = (raw: unknown): { text?: string; provider?: string; model?: string; error?: string } => {
+    if (typeof raw === 'string') {
+      try {
+        return JSON.parse(raw) as { text?: string; provider?: string; model?: string; error?: string };
+      } catch {
+        return {};
+      }
+    }
+    return (raw || {}) as { text?: string; provider?: string; model?: string; error?: string };
+  };
+
+  try {
+    let status = 200;
+    let rawData: unknown;
+
+    if (Capacitor.isNativePlatform()) {
+      const res = await Promise.race([
+        CapacitorHttp.post({
+          url: DEFAULT_AI_PROXY_URL,
+          headers,
+          data: body,
+          connectTimeout: 10_000,
+          readTimeout,
+        }),
+        timeoutPromise,
+      ]);
+      status = res.status;
+      rawData = res.data;
+    } else {
+      const controller = new AbortController();
+      const fetchTimer = window.setTimeout(() => controller.abort(), readTimeout);
+      try {
+        const res = await Promise.race([
+          fetch(DEFAULT_AI_PROXY_URL, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+            signal: controller.signal,
+          }),
+          timeoutPromise,
+        ]);
+        status = res.status;
+        rawData = await res.text();
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          throw new Error('AI DJ is busy — try again in a moment');
+        }
+        throw err;
+      } finally {
+        window.clearTimeout(fetchTimer);
+      }
+    }
+
+    const parsed = parseProxyData(rawData);
+    if (status === 503) {
+      throw new Error(parsed.error || 'AI DJ is busy — try again in a moment');
+    }
+    if (status < 200 || status >= 300) {
+      throw new Error(parsed.error || `AI proxy error (HTTP ${status})`);
+    }
+    const text = (parsed.text || '').trim();
+    if (!text) {
+      throw new Error('AI DJ is busy — try again in a moment');
+    }
+
+    consumeFreeAiQuota();
+    return {
+      text,
+      status,
+      modelUsed: parsed.model || parsed.provider || 'auralis-ai',
+      usedFallback: parsed.provider === 'workers-ai' || parsed.provider === 'groq',
+    };
+  } finally {
+    if (abortTimer !== undefined) window.clearTimeout(abortTimer);
+  }
+}
+
+/**
+ * Unified AI entry point:
+ *  - If the user saved a personal BYOK Gemini key in Settings, call Gemini directly (bypasses daily cap).
+ *  - Otherwise, call the built-in free Cloudflare Worker AI proxy (20/day free cap).
  */
 async function callGeminiWithFallback(
   prompt: string,
@@ -353,9 +526,17 @@ async function callGeminiWithFallback(
     onFallback?: (fallbackModel: string) => void;
   } = {},
 ): Promise<{ text: string; status: number; modelUsed: string; usedFallback: boolean }> {
+  const effectiveKey = (options.apiKey ?? getGeminiApiKey()).trim();
+  if (!effectiveKey) {
+    return callBuiltInAiProxy(prompt, {
+      jsonMode: options.jsonMode,
+      timeoutMs: PROXY_TIMEOUT_MS,
+    });
+  }
+
   const selectedModel = (options.model ?? getGeminiModel()).trim() || DEFAULT_GEMINI_MODEL;
   try {
-    const res = await callGemini(prompt, { ...options, model: selectedModel });
+    const res = await callGemini(prompt, { ...options, apiKey: effectiveKey, model: selectedModel });
     return { ...res, usedFallback: false };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -363,6 +544,7 @@ async function callGeminiWithFallback(
       options.onFallback?.(DEFAULT_GEMINI_MODEL);
       const fallbackRes = await callGemini(prompt, {
         ...options,
+        apiKey: effectiveKey,
         model: DEFAULT_GEMINI_MODEL,
         capThinking: false,
       });
@@ -598,8 +780,8 @@ export async function routeAiDjPrompt(options: {
     'INTENT ROUTING RULES (CRITICAL):',
     '1. "create_playlist_from_history": Choose ONLY when the user asks to create/make/build a playlist from songs they ALREADY played, listened to, liked, saved, or have in their history (e.g. "make a Haryanvi playlist of songs I played", "create a romantic playlist from my history"). Match ONLY exact `id` values present in USER_HISTORY below. Do NOT invent IDs. Leave `searchQueries` empty.',
     '   - If fewer than 3 tracks in USER_HISTORY match, STILL return "create_playlist_from_history" with whatever matching trackIds exist, mention the exact count in "reply" (e.g. "I found 2 Haryanvi songs in your history—want me to top it up with more Haryanvi hits?"), and set "topUpQuery" to a clean search query.',
-    '2. "create_playlist_new": Choose when the user asks to create/make a playlist of NEW, fresh, or general songs NOT restricted to their history. Return 8–12 real songs in `searchQueries` and a crisp `playlistName`.',
-    '3. "play_or_queue": Choose when the user wants to play, queue, or hear songs/vibes right now (including "More like this"). Return 8–12 real songs in `searchQueries`.',
+    '2. "create_playlist_new": Choose when the user asks to create/make a playlist of NEW, fresh, or general songs NOT restricted to their history. Return 4–6 targeted, real YouTube Music song queries in `searchQueries` and a crisp `playlistName`.',
+    '3. "play_or_queue": Choose when the user wants to play, queue, or hear songs/vibes right now (including "More like this"). Return 4–6 targeted, real YouTube Music song queries in `searchQueries`.',
     '4. "chat": Choose when the user is asking a question, chatting, asking about their top vibe, or asking for artist info/suggestions conversationally WITHOUT asking to play or build a playlist. Reply warmly using USER_HISTORY & context; keep `trackIds` and `searchQueries` empty.',
     '',
     options.seedTrack

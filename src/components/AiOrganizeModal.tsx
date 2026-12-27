@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Loader2, Sparkles, X } from 'lucide-react';
 import type { Track } from '../types/music';
-import { hasGeminiKey, organizeTracksWithAi, type AiPlaylistDraft } from '../services/geminiApi';
+import { isAiReady, organizeTracksWithAi, type AiPlaylistDraft } from '../services/geminiApi';
 import { useLibrary } from '../context/LibraryContext';
 import { useBackHandler } from '../utils/backNavigation';
 
@@ -40,7 +40,7 @@ export function AiOrganizeModal({ isOpen, onClose, onGoToSettings }: AiOrganizeM
 
   if (!isOpen) return null;
 
-  const keyReady = hasGeminiKey();
+  const keyReady = isAiReady();
 
   const handleGenerate = async () => {
     setLoading(true);

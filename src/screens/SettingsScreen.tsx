@@ -115,6 +115,7 @@ import {
 import { formatBytes } from '../services/downloadStore';
 import {
   GEMINI_MODEL_PRESETS,
+  getFreeAiUsage,
   getGeminiApiKey,
   getGeminiModel,
   listGeminiModels,
@@ -295,6 +296,19 @@ export function SettingsScreen() {
     setActiveSubPage(null);
     setSearchQuery('');
     window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  // Re-tapping active Settings bottom-nav icon pops sub-page back to root & smoothly scrolls to top
+  useEffect(() => {
+    const onTabReselect = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ tab?: string }>).detail;
+      if (detail?.tab !== 'settings') return;
+      setNotInterestedOpen(false);
+      setActiveSubPage(null);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    window.addEventListener('auralis:tab-reselect', onTabReselect);
+    return () => window.removeEventListener('auralis:tab-reselect', onTabReselect);
   }, []);
 
   const openSubPage = (page: SettingsSubPage) => {
@@ -753,7 +767,9 @@ export function SettingsScreen() {
               {renderMenuRow(
                 'ai',
                 'AI & Recommendations',
-                `${activeAlgoName} · ${geminiKey ? 'Gemini connected' : 'Optional BYOK key'}`,
+                geminiKey
+                  ? `${activeAlgoName} · BYOK Gemini active`
+                  : `Built-in Free AI Active · Optional BYOK (${getFreeAiUsage().remaining}/${getFreeAiUsage().limit} today)`,
                 Sparkles,
               )}
               {renderMenuRow(

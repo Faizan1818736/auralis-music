@@ -112,6 +112,18 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
     return true;
   });
 
+  // Re-tapping active Library bottom-nav icon closes detail view & smoothly scrolls to top
+  useEffect(() => {
+    const onTabReselect = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ tab?: string }>).detail;
+      if (detail?.tab !== 'library') return;
+      setView({ type: 'root' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    window.addEventListener('auralis:tab-reselect', onTabReselect);
+    return () => window.removeEventListener('auralis:tab-reselect', onTabReselect);
+  }, []);
+
   const [madeForYou, setMadeForYou] = useState<MadeForYouMix | null>(() => getCachedMadeForYou());
   const [refreshingMix, setRefreshingMix] = useState(false);
 

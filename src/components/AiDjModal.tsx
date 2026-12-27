@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import type { Track } from '../types/music';
 import {
-  hasGeminiKey,
+  isAiReady,
   routeAiDjPrompt,
   type AiDjActionType,
   type AiDjHistoryTrack,
@@ -604,7 +604,7 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
 
   if (!isOpen || typeof document === 'undefined') return null;
 
-  const keyReady = hasGeminiKey();
+  const keyReady = isAiReady();
   const micSupported = isVoiceInputSupported();
 
   return createPortal(
