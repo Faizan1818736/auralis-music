@@ -46,6 +46,16 @@ import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
 import { useBackHandler } from '../utils/backNavigation';
 import { parseTrackArtists, type ParsedArtist } from '../utils/artistParser';
+import {
+  cycleRomanizeDisplayMode,
+  getCachedRomanization,
+  getRomanizeDisplayMode,
+  hasNonLatinScript,
+  ROMANIZE_MODE_EVENT,
+  romanizeLyricsLines,
+  setRomanizeDisplayMode,
+  type RomanizeDisplayMode,
+} from '../utils/romanizeLyrics';
 import { formatTime } from '../utils/format';
 import { triggerHaptic } from '../utils/haptics';
 import { Capacitor } from '@capacitor/core';
@@ -118,6 +128,11 @@ export function NowPlayingSheet() {
   const [lyricsOffsetSec, setLyricsOffsetState] = useState(0);
   const [lyricsInsight, setLyricsInsight] = useState<LyricsInsight | null>(null);
   const [loadingInsight, setLoadingInsight] = useState(false);
+  const [romanizeMode, setRomanizeMode] = useState<RomanizeDisplayMode>(() =>
+    getRomanizeDisplayMode(),
+  );
+  const [romanizedLines, setRomanizedLines] = useState<string[] | null>(null);
+  const [loadingRomanize, setLoadingRomanize] = useState(false);
 
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubValue, setScrubValue] = useState(0);
@@ -338,6 +353,76 @@ export function NowPlayingSheet() {
     } finally {
       setLoadingLyrics(false);
     }
+  };
+
+  useEffect(() => {
+    const onModeChange = (e: Event) => {
+      const next = (e as CustomEvent<RomanizeDisplayMode>).detail;
+      if (next === 'romanized' || next === 'dual' || next === 'original') {
+        setRomanizeMode(next);
+      } else {
+        setRomanizeMode(getRomanizeDisplayMode());
+      }
+    };
+    window.addEventListener(ROMANIZE_MODE_EVENT, onModeChange);
+    return () => window.removeEventListener(ROMANIZE_MODE_EVENT, onModeChange);
+  }, []);
+
+  const lyricsSourceLines = useMemo(() => {
+    if (lyrics?.synced && lyrics.lines.length > 0) {
+      return lyrics.lines.map((l) => l.text);
+    }
+    if (lyrics?.plainText) {
+      return lyrics.plainText.replace(/\r\n/g, '\n').split('\n');
+    }
+    return [];
+  }, [lyrics]);
+
+  const lyricsHaveNonLatin = useMemo(
+    () => lyricsSourceLines.some((l) => hasNonLatinScript(l)),
+    [lyricsSourceLines],
+  );
+
+  useEffect(() => {
+    if (!currentTrack || !lyricsHaveNonLatin || romanizeMode === 'original') {
+      if (!lyricsHaveNonLatin) setRomanizedLines(null);
+      setLoadingRomanize(false);
+      return;
+    }
+
+    // Check LRU cache synchronously first for instant repeat/offline display
+    const cached = getCachedRomanization(currentTrack.id, lyricsSourceLines);
+    if (cached) {
+      setRomanizedLines(cached);
+      setLoadingRomanize(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingRomanize(true);
+    romanizeLyricsLines(currentTrack.id, lyricsSourceLines)
+      .then((res) => {
+        if (!cancelled) {
+          setRomanizedLines(res.lines);
+        }
+      })
+      .catch(() => {
+        // Keep original lyrics visible on unexpected errors
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRomanize(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack?.id, lyricsSourceLines, lyricsHaveNonLatin, romanizeMode]);
+
+  const handleCycleRomanize = () => {
+    triggerHaptic('light');
+    const next = cycleRomanizeDisplayMode(romanizeMode);
+    setRomanizeMode(next);
+    setRomanizeDisplayMode(next);
   };
 
   const activeLyricIdx = useMemo(() => {
@@ -1228,7 +1313,34 @@ export function NowPlayingSheet() {
                       </span>
                     )}
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                    {lyricsHaveNonLatin && (
+                      <button
+                        type="button"
+                        id="lyrics-romanize-toggle"
+                        onClick={handleCycleRomanize}
+                        aria-label={`Lyrics script mode: ${romanizeMode}`}
+                        title="Cycle: Original → Romanized → Dual"
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold active:scale-95 transition-transform transition-colors ${
+                          romanizeMode !== 'original'
+                            ? 'bg-[rgba(var(--accent-rgb),0.24)] border-[var(--accent-primary)]/50 text-white'
+                            : 'bg-white/10 border-white/15 text-white/85 hover:bg-white/16'
+                        }`}
+                      >
+                        {loadingRomanize ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-[var(--accent-primary)]" />
+                        ) : (
+                          <span className="font-display text-[11.5px] leading-none">Aa</span>
+                        )}
+                        <span className="text-[10px] font-semibold opacity-85">
+                          {romanizeMode === 'romanized'
+                            ? 'Roman'
+                            : romanizeMode === 'dual'
+                              ? 'Dual'
+                              : 'Orig'}
+                        </span>
+                      </button>
+                    )}
                     {(lyrics?.synced || lyrics?.plainText) && (
                       <button
                         type="button"
@@ -1343,6 +1455,19 @@ export function NowPlayingSheet() {
                   <div className="flex flex-col gap-5 py-8">
                     {lyrics.lines.map((line, idx) => {
                       const isActive = idx === activeLyricIdx;
+                      const rom =
+                        lyricsHaveNonLatin &&
+                        romanizeMode !== 'original' &&
+                        romanizedLines &&
+                        romanizedLines.length === lyrics.lines.length
+                          ? romanizedLines[idx]
+                          : null;
+                      const showDual = Boolean(
+                        rom &&
+                          romanizeMode === 'dual' &&
+                          hasNonLatinScript(line.text) &&
+                          rom.toLowerCase() !== line.text.toLowerCase(),
+                      );
                       return (
                         <button
                           key={`${line.timeSec}-${idx}`}
@@ -1358,7 +1483,18 @@ export function NowPlayingSheet() {
                               : 'lyric-line-inactive text-[20px] sm:text-[22px] text-white/55'
                           }`}
                         >
-                          {line.text}
+                          <span className="block">{rom || line.text}</span>
+                          {showDual && (
+                            <span
+                              className={`block font-sans font-medium mt-1 leading-snug ${
+                                isActive
+                                  ? 'text-[14px] text-white/65'
+                                  : 'text-[12.5px] text-white/40'
+                              }`}
+                            >
+                              {line.text}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -1368,9 +1504,37 @@ export function NowPlayingSheet() {
                   </div>
                 ) : lyrics?.plainText ? (
                   <div className="space-y-4 py-4">
-                    <p className="whitespace-pre-line text-[17.5px] font-semibold leading-relaxed text-white/88">
-                      {lyrics.plainText}
-                    </p>
+                    {lyricsHaveNonLatin &&
+                    romanizeMode !== 'original' &&
+                    romanizedLines &&
+                    romanizedLines.length === lyricsSourceLines.length ? (
+                      <div className="space-y-2.5">
+                        {lyricsSourceLines.map((orig, idx) => {
+                          const rom = romanizedLines[idx] || orig;
+                          const showDual =
+                            romanizeMode === 'dual' &&
+                            hasNonLatinScript(orig) &&
+                            rom.toLowerCase() !== orig.toLowerCase();
+                          if (!orig.trim()) return <div key={idx} className="h-2" />;
+                          return (
+                            <div key={idx}>
+                              <p className="text-[17.5px] font-semibold leading-relaxed text-white/88">
+                                {rom}
+                              </p>
+                              {showDual && (
+                                <p className="text-[13px] font-medium leading-snug text-white/50 mt-0.5">
+                                  {orig}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="whitespace-pre-line text-[17.5px] font-semibold leading-relaxed text-white/88">
+                        {lyrics.plainText}
+                      </p>
+                    )}
                     <p className="text-[11px] text-white/35 pt-4">
                       Plain lyrics via {lyrics.sourceLabel}
                     </p>
