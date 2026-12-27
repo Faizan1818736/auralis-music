@@ -28,6 +28,7 @@ import {
   NativeAudio,
   type NativeQueueTrackInput,
 } from '../services/nativePlugins';
+import { visualizerBridge } from '../services/visualizerBridge';
 import {
   addListenSeconds,
   recordEarlySkip as recordStatEarlySkip,
@@ -377,6 +378,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       const useNative = Capacitor.isNativePlatform() && /^https?:\/\//i.test(streamUrl);
 
       activeEngineRef.current = useNative ? 'native' : 'web';
+      visualizerBridge.setActiveEngine(activeEngineRef.current);
       stopInactiveEngine(activeEngineRef.current);
 
       if (useNative) {
@@ -438,6 +440,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         );
       }
       if (autoPlay) {
+        visualizerBridge.resumeWebAudioIfNeeded();
         await audio.play();
       }
     },
@@ -448,6 +451,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const audio = new Audio();
     audio.preload = 'metadata';
     audioRef.current = audio;
+    visualizerBridge.attachWebAudioElement(audio);
     return () => {
       audio.pause();
       audio.src = '';
@@ -1836,6 +1840,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
     const onPlay = () => {
       if (activeEngineRef.current !== 'web') return;
+      visualizerBridge.setActiveEngine('web');
+      visualizerBridge.resumeWebAudioIfNeeded();
       setIsPlaying(true);
       setIsLoadingAudio(false);
     };

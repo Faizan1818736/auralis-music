@@ -1799,6 +1799,22 @@ export function SettingsScreen() {
                       : 'Standby (Foreground or DSP active)'}
                   </span>
                 </p>
+                <p className="break-words">
+                  Visualizer Feed:{' '}
+                  <span className="text-white font-semibold">
+                    {lightsSignal?.active && lightsSignal.liveFrames ? 'Active' : 'Idle'}
+                  </span>
+                  {' · '}Source:{' '}
+                  <span className="text-white font-semibold">
+                    {lightsSignal?.source && lightsSignal.source !== 'None'
+                      ? lightsSignal.source
+                      : 'PCM/WebAudio'}
+                  </span>
+                  {' · '}Peak:{' '}
+                  <span className="text-white font-semibold">
+                    {(lightsSignal?.peak ?? 0).toFixed(2)}
+                  </span>
+                </p>
               </div>
             ) : (
               <p className="text-[11px] font-mono text-white/60">
