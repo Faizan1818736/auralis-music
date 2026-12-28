@@ -233,16 +233,19 @@ export function NowPlayingSheet() {
     const applySize = () => {
       const rect = stageEl.getBoundingClientRect();
       const isYtmOrSpotify = appStyle === 'youtube_music' || appStyle === 'spotify';
-      const hasWave = reactiveLightsMode !== 'off';
-      const vertPad = isYtmOrSpotify && hasWave ? 22 : 12;
-      const horizPad = 12;
-      const maxCap = hasWave ? Math.min(window.innerHeight * 0.36, 300) : Math.min(window.innerHeight * 0.42, 330);
-      const widthCap = isYtmOrSpotify ? window.innerWidth * 0.78 : window.innerWidth * 0.74;
+      const vertPad = isYtmOrSpotify ? 10 : 12;
+      const horizPad = 8;
+      const maxCap = isYtmOrSpotify
+        ? Math.min(window.innerHeight * 0.44, 340)
+        : Math.min(window.innerHeight * 0.42, 330);
+      const widthCap = isYtmOrSpotify
+        ? Math.min(window.innerWidth * 0.82, 340)
+        : Math.min(window.innerWidth * 0.74, 310);
       const slotW = Math.max(0, rect.width - horizPad);
       const slotH = Math.max(0, rect.height - vertPad);
       const candidate = Math.min(slotW || widthCap, slotH || maxCap, maxCap, widthCap);
       if (candidate > 0) {
-        const px = Math.round(Math.max(120, candidate));
+        const px = Math.round(Math.max(140, candidate));
         boxEl.style.width = `${px}px`;
         boxEl.style.height = `${px}px`;
       }
@@ -1264,13 +1267,16 @@ export function NowPlayingSheet() {
                   ref={coverBoxRef}
                   className={`${
                     appStyle === 'youtube_music'
-                      ? 'w-[min(78vw,34vh,300px)] rounded-xl'
+                      ? 'w-[min(82vw,340px)] rounded-xl'
                       : appStyle === 'spotify'
-                        ? 'w-[min(78vw,34vh,300px)] rounded-xl'
+                        ? 'w-[min(82vw,340px)] rounded-xl'
                         : 'w-[min(72vw,34vh,290px)] rounded-[26px]'
                   } aspect-square shrink min-h-0 min-w-0 transition-transform duration-300`}
                   style={{
-                    maxHeight: reactiveLightsMode !== 'off' ? 'min(36vh, 300px)' : 'min(42vh, 330px)',
+                    maxHeight:
+                      appStyle === 'youtube_music' || appStyle === 'spotify'
+                        ? '44vh'
+                        : 'min(42vh, 330px)',
                     flexShrink: 1,
                     transform:
                       appStyle === 'auralis_special'

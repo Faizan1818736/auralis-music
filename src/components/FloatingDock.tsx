@@ -159,21 +159,14 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
 
   return (
     <>
-      {/* Theme-colored bottom scrim fading upward above page content and below dock */}
-      <div
-        aria-hidden="true"
-        className="fixed inset-x-0 bottom-0 z-30 pointer-events-none"
-        style={{
-          height: currentTrack ? 'calc(188px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))' : 'calc(104px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))',
-          background:
-            'linear-gradient(to top, var(--bg-base) 0%, var(--bg-base) 26%, color-mix(in srgb, var(--bg-base) 82%, transparent) 58%, transparent 100%)',
-        }}
-      />
-
       <div
         ref={dockRef}
         className={`fixed inset-x-0 bottom-0 z-40 pointer-events-none flex flex-col items-center ${
-          isYtm ? 'gap-0' : 'gap-2'
+          isYtm
+            ? 'gap-0 px-0 pb-0'
+            : isSpotify
+              ? 'gap-1.5 px-0 pb-0'
+              : 'gap-2.5 px-3.5 pb-safe'
         }`}
       >
         {/* Mini-Player */}
@@ -201,8 +194,8 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
                 : isSpotify
                   ? 'w-[calc(100%-16px)] max-w-[460px] bg-[#242424] border border-white/[0.08] rounded-xl shadow-[0_12px_32px_rgba(0,0,0,0.65)]'
                   : isVinyl
-                    ? 'w-[calc(100%-24px)] max-w-[440px] ios-glass bg-[#1a1613]/88 border border-white/[0.08] rounded-2xl shadow-[0_16px_40px_rgba(0,0,0,0.55)]'
-                    : 'w-[calc(100%-24px)] max-w-[440px] ios-glass border border-white/[0.08] rounded-[22px]'
+                    ? 'w-full max-w-[440px] ios-glass bg-[#1a1613]/88 border border-white/[0.08] rounded-2xl shadow-[0_16px_40px_rgba(0,0,0,0.55)]'
+                    : 'w-full max-w-[440px] ios-glass border border-white/[0.08] rounded-[22px]'
             }`}
           >
             {/* Ambient soft tint inside Auralis Special mini-player */}
@@ -301,36 +294,19 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
         </div>
       )}
 
-      {/* Bottom Navigation Bar — flush to bottom: 0 with theme color flowing seamlessly behind Android nav buttons */}
+      {/* Bottom Navigation Bar */}
       <nav
         aria-label="Primary navigation"
-        className={`pointer-events-auto w-full border-t ${
+        className={`pointer-events-auto flex items-center justify-between ${
           isYtm
-            ? 'bg-[#111111] border-white/[0.08]'
+            ? 'w-full bg-[#111111] border-t border-white/10 px-2 pt-1.5 pb-[max(var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)),10px)]'
             : isSpotify
-              ? 'bg-gradient-to-t from-[#0d0d0d] via-[#121212]/98 to-[#121212]/94 border-white/[0.08]'
+              ? 'w-full bg-gradient-to-t from-[#000000] via-[#121212]/98 to-[#121212]/92 border-t border-white/10 px-2 pt-1.5 pb-[max(var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)),10px)]'
               : isVinyl
-                ? 'bg-[#161210]/94 border-amber-100/[0.10] shadow-[0_-6px_24px_rgba(0,0,0,0.42)]'
-                : 'border-white/[0.09] shadow-[0_-6px_24px_rgba(0,0,0,0.36)]'
+                ? 'w-full max-w-[440px] ios-glass bg-[#161210]/88 border border-amber-100/12 rounded-[22px] p-1.5 shadow-[0_16px_40px_rgba(0,0,0,0.55)]'
+                : 'w-full max-w-[440px] ios-glass rounded-[28px] p-1.5'
         }`}
-        style={{
-          paddingBottom: 'var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))',
-          ...(isYtm || isSpotify || isVinyl
-            ? {}
-            : {
-                backgroundColor: 'color-mix(in srgb, var(--bg-base) 88%, rgba(20, 22, 30, 0.94))',
-                WebkitBackdropFilter: 'var(--glass-blur)',
-                backdropFilter: 'var(--glass-blur)',
-              }),
-          ...(isVinyl
-            ? {
-                WebkitBackdropFilter: 'var(--glass-blur)',
-                backdropFilter: 'var(--glass-blur)',
-              }
-            : {}),
-        }}
       >
-        <div className="mx-auto flex w-full max-w-[480px] items-center justify-between px-2 pt-1.5 pb-1.5">
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;
           return (
@@ -346,12 +322,12 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
                 onSelectTab(id);
               }}
               className={`relative flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1.5 transition-colors transition-transform duration-200 active:scale-95 ${
-                isYtm || isSpotify ? 'rounded-xl' : 'rounded-[20px]'
+                isYtm || isSpotify ? 'rounded-xl' : 'rounded-[22px]'
               } ${active ? 'text-white' : 'text-white/65 hover:text-white/90'}`}
             >
               {active && !isYtm && !isSpotify && (
                 <span
-                  className="absolute inset-x-1 inset-y-0.5 rounded-[18px] transition-opacity duration-200"
+                  className="absolute inset-0 rounded-[22px] transition-opacity duration-200"
                   style={{
                     background:
                       'linear-gradient(180deg, rgba(var(--accent-rgb), 0.24) 0%, rgba(var(--accent-rgb), 0.10) 100%)',
@@ -379,7 +355,6 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
             </button>
           );
         })}
-        </div>
       </nav>
     </div>
     </>
