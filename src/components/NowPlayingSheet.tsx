@@ -1602,9 +1602,9 @@ export function NowPlayingSheet() {
           )}
         </div>
 
-        {/* Bounded 60 FPS Vertical-Ray Spectrum Wave Strip (strictly above title/controls, zero overlap) */}
+        {/* Bounded 60 FPS Vertical-Ray Spectrum Wave Strip (reclaims only empty dark gap above/below without shrinking cover) */}
         {mode === 'artwork' && reactiveLightsMode !== 'off' && (
-            <div className="shrink-0 -mx-6 -my-1">
+            <div className="relative z-[1] shrink-0 -mx-6 -mt-5 -mb-2 pointer-events-none">
               <SpectrumWaveLayer
                 mode={reactiveLightsMode}
                 intensityPct={lightsIntensity}
@@ -1624,7 +1624,7 @@ export function NowPlayingSheet() {
 
         {/* Bottom Controls */}
         <div
-          className={`shrink-0 pb-0 ${
+          className={`relative z-[2] shrink-0 pb-0 ${
             mode === 'artwork' && reactiveLightsMode !== 'off' ? 'space-y-2' : 'space-y-3 pb-1'
           }`}
         >

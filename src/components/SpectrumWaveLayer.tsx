@@ -370,10 +370,10 @@ export function SpectrumWaveLayer({
         for (let i = 0; i < RAY_COUNT; i += 1) {
           rayX[i] = padX + i * step - barW * 0.5;
         }
-        // Leave top headroom so upward particles and tall center kicks never clip
-        centerY = Math.round(cssH * 0.68);
-        maxUpPx = Math.max(24, centerY - 24);
-        maxDownPx = Math.max(12, cssH - centerY - 10);
+        // Keep compact top headroom so tall 100% peaks reach ~90-95% of upper height cleanly
+        centerY = Math.round(cssH * 0.70);
+        maxUpPx = Math.max(24, centerY - 10);
+        maxDownPx = Math.max(12, cssH - centerY - 8);
       }
       return ctx;
     };
@@ -437,9 +437,12 @@ export function SpectrumWaveLayer({
       }
       updateSpritesIfNeeded(now, false);
 
-      const userGain = Math.max(0.5, Math.min(1.6, curPct / 140));
-      const modeScale = curMode === 'subtle' ? 0.62 : 1.0;
-      const moodScale = activeMood === 'hype' ? 1.08 : activeMood === 'sad' ? 0.72 : 0.88;
+      const pctNorm = Math.max(0.45, curPct / 100);
+      // Scale ceiling proportionally below 100%; above 100% feed extra punch into soft tanh saturation
+      const ampCeiling = maxUpPx * Math.min(1.0, pctNorm);
+      const userGain = Math.min(1.48, 0.44 + pctNorm * 0.56);
+      const modeScale = curMode === 'subtle' ? 0.72 : 1.0;
+      const moodScale = activeMood === 'hype' ? 1.08 : activeMood === 'sad' ? 0.78 : 0.92;
       const gain = userGain * modeScale * moodScale;
 
       // Subtle spline undulation locked to vocal mid & energy (freezes smoothly when silent/paused)
@@ -478,7 +481,8 @@ export function SpectrumWaveLayer({
               gain
             : 0;
 
-        const targetUp = Math.min(maxUpPx, Math.max(0, rawAmp * maxUpPx * 1.12));
+        // Smooth tanh soft-knee: loud 100% peaks reach ~90-95% of maxUpPx without hard flat-topping
+        const targetUp = rawAmp <= 0 ? 0 : ampCeiling * Math.tanh(rawAmp * 1.5) * 0.96;
         // Mirror reflection (~38–45% height, softer downward dip)
         const mirrorRatio = 0.40 + 0.05 * Math.sin(u * Math.PI * 3);
         const targetDown = Math.min(maxDownPx, targetUp * mirrorRatio);
@@ -599,8 +603,8 @@ export function SpectrumWaveLayer({
   return (
     <div
       aria-hidden="true"
-      className="relative w-full h-[108px] shrink-0 overflow-hidden pointer-events-none"
-      style={{ contain: 'strict', willChange: 'transform' }}
+      className="relative w-full h-[152px] shrink-0 overflow-visible pointer-events-none"
+      style={{ contain: 'layout style', willChange: 'transform' }}
     >
       <canvas ref={canvasRef} className="block w-full h-full pointer-events-none" />
     </div>
