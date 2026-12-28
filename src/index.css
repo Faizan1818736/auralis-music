@@ -416,6 +416,24 @@
   pointer-events: none;
 }
 
+/* Bottom fade scrim — solid #000000 across the system nav inset, feathering smoothly upward behind FloatingDock */
+.auralis-bottom-bar-scrim {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + 52px);
+  background: linear-gradient(
+    to top,
+    #000000 0%,
+    #000000 var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)),
+    rgba(0, 0, 0, 0.7) calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + 16px),
+    rgba(0, 0, 0, 0) 100%
+  );
+  z-index: 30;
+  pointer-events: none;
+}
+
 /* Safe area padding helpers & dynamic dock clearance */
 .pb-safe {
   padding-bottom: max(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)), 12px);

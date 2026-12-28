@@ -287,6 +287,10 @@ function AuralisShell() {
         {activeTab === 'settings' && <SettingsScreen />}
       </main>
 
+      <div
+        aria-hidden="true"
+        className="auralis-bottom-bar-scrim fixed inset-x-0 bottom-0 z-30 pointer-events-none"
+      />
       <FloatingDock activeTab={activeTab} onSelectTab={handleSelectTab} />
       <ActionSheet />
       <EqualizerModal isOpen={isEqOpen} onClose={closeEq} />
