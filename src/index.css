@@ -400,11 +400,20 @@
   animation: slideUpSheet 0.42s var(--spring-ios) both;
 }
 
-/* Top status bar strip — exact device inset height, solid opaque theme-matched background */
+/* Top status bar strip — exact device inset height, solid opaque #000000 above scrolling content */
 .auralis-status-bar-strip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
   height: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
-  background-color: var(--bg-base, #08090d);
-  opacity: 1;
+  background-color: #000000 !important;
+  background-image: none !important;
+  opacity: 1 !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  z-index: 60;
+  pointer-events: none;
 }
 
 /* Safe area padding helpers & dynamic dock clearance */

@@ -258,10 +258,11 @@ function AuralisShell() {
     <div className="relative min-h-screen w-full overflow-x-clip">
       <AmbientMesh />
 
-      {/* Metrolist-style subtle tinted status bar strip (height strictly matches device inset, sits behind Now Playing z-[70]) */}
+      {/* Top status bar strip — exact device inset height, solid opaque #000000 above scrolling content, behind Now Playing z-[70] */}
       <div
         aria-hidden="true"
-        className="auralis-status-bar-strip fixed inset-x-0 top-0 z-[45] pointer-events-none"
+        className="auralis-status-bar-strip fixed inset-x-0 top-0 z-[60] pointer-events-none"
+        style={{ backgroundColor: '#000000', opacity: 1 }}
       />
 
       <main

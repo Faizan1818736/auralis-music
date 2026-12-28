@@ -1,7 +1,21 @@
+import { execSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+
+function resolveBuildTag(): string {
+  if (process.env.VITE_BUILD_TAG) return process.env.VITE_BUILD_TAG;
+  try {
+    return execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim() || 'dev';
+  } catch {
+    return new Date().toISOString().slice(5, 16).replace(/[-T:]/g, '');
+  }
+}
+
+const AURALIS_BUILD_TAG = resolveBuildTag();
 
 const DEFAULT_PIPED_INSTANCES = [
   'https://api.piped.private.coffee',
@@ -428,6 +442,9 @@ function auralisDevProxiesPlugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __AURALIS_BUILD_TAG__: JSON.stringify(AURALIS_BUILD_TAG),
+  },
   plugins: [react(), tailwindcss(), auralisDevProxiesPlugin()],
   server: {
     port: 5173,

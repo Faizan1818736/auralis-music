@@ -168,6 +168,7 @@ export function FloatingDock({ activeTab, onSelectTab }: FloatingDockProps) {
               ? 'gap-1.5 px-0 pb-0'
               : 'gap-2.5 px-3.5 pb-safe'
         }`}
+        style={{ background: 'transparent' }}
       >
         {/* Mini-Player */}
         {currentTrack && (

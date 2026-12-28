@@ -599,7 +599,7 @@ export function SpectrumWaveLayer({
   return (
     <div
       aria-hidden="true"
-      className="relative w-full h-[164px] shrink-0 overflow-hidden pointer-events-none"
+      className="relative w-full h-[108px] shrink-0 overflow-hidden pointer-events-none"
       style={{ contain: 'strict', willChange: 'transform' }}
     >
       <canvas ref={canvasRef} className="block w-full h-full pointer-events-none" />

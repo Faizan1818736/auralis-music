@@ -42,8 +42,21 @@ export interface OtaCheckResult {
   message: string;
 }
 
+declare const __AURALIS_BUILD_TAG__: string | undefined;
+
+export function getBuildTag(): string {
+  try {
+    if (typeof __AURALIS_BUILD_TAG__ === 'string' && __AURALIS_BUILD_TAG__.trim()) {
+      return __AURALIS_BUILD_TAG__.trim();
+    }
+  } catch {
+    // ignore
+  }
+  return 'dev';
+}
+
 export function getEmbeddedBundleId(): string {
-  return (import.meta.env.VITE_BUNDLE_ID as string | undefined) || 'bundled-1.3.0';
+  return (import.meta.env.VITE_BUNDLE_ID as string | undefined) || 'bundled-1.5.1';
 }
 
 let otaState: OtaUiState = {

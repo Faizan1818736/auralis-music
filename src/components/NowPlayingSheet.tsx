@@ -169,8 +169,6 @@ export function NowPlayingSheet() {
   const outerGlowRef = useRef<HTMLDivElement | null>(null);
   const vinylSpinRef = useRef<HTMLDivElement | null>(null);
   const artworkSwipeRef = useRef<HTMLDivElement | null>(null);
-  const artworkStageRef = useRef<HTMLDivElement | null>(null);
-  const coverBoxRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const dragDeltaRef = useRef(0);
   const artworkGestureRef = useRef<{
@@ -221,45 +219,6 @@ export function NowPlayingSheet() {
       document.body.style.overflow = '';
     };
   }, [isNowPlayingOpen]);
-
-  // Keep square album artwork strictly inside its flex slot with breathing room above SpectrumWaveLayer
-  // and zero upward push into the drag handle / top header / status bar (especially YTM & Spotify styles).
-  useEffect(() => {
-    if (!isNowPlayingOpen || mode !== 'artwork') return;
-    const stageEl = artworkStageRef.current;
-    const boxEl = coverBoxRef.current;
-    if (!stageEl || !boxEl || appStyle === 'vinyl_studio') return;
-
-    const applySize = () => {
-      const rect = stageEl.getBoundingClientRect();
-      const isYtmOrSpotify = appStyle === 'youtube_music' || appStyle === 'spotify';
-      const vertPad = isYtmOrSpotify ? 10 : 12;
-      const horizPad = 8;
-      const maxCap = isYtmOrSpotify
-        ? Math.min(window.innerHeight * 0.44, 340)
-        : Math.min(window.innerHeight * 0.42, 330);
-      const widthCap = isYtmOrSpotify
-        ? Math.min(window.innerWidth * 0.82, 340)
-        : Math.min(window.innerWidth * 0.74, 310);
-      const slotW = Math.max(0, rect.width - horizPad);
-      const slotH = Math.max(0, rect.height - vertPad);
-      const candidate = Math.min(slotW || widthCap, slotH || maxCap, maxCap, widthCap);
-      if (candidate > 0) {
-        const px = Math.round(Math.max(140, candidate));
-        boxEl.style.width = `${px}px`;
-        boxEl.style.height = `${px}px`;
-      }
-    };
-
-    applySize();
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(applySize) : null;
-    ro?.observe(stageEl);
-    window.addEventListener('resize', applySize);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener('resize', applySize);
-    };
-  }, [isNowPlayingOpen, mode, appStyle, reactiveLightsMode]);
 
   useEffect(() => {
     if (seekHideTimerRef.current !== null) {
@@ -1041,21 +1000,22 @@ export function NowPlayingSheet() {
 
       {/* Main Content Container */}
       <div
-        className={`relative z-10 flex h-full w-full max-w-[520px] mx-auto flex-col px-6 pb-safe ${
-          mode === 'artwork' && reactiveLightsMode !== 'off' ? 'gap-2.5' : 'gap-4'
+        className={`relative z-10 flex h-full w-full max-w-[520px] mx-auto flex-col px-6 ${
+          mode === 'artwork' && reactiveLightsMode !== 'off' ? 'gap-1.5' : 'gap-3'
         }`}
         style={{
-          paddingTop: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 12px)',
+          paddingTop: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 6px)',
+          paddingBottom: 'max(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)), 10px)',
         }}
       >
         {/* Top Bar (direct DOM swipe-down drag handle) */}
         <div
-          className="pt-1 pb-1 shrink-0 touch-none"
+          className="pt-0.5 pb-0 shrink-0 touch-none"
           onTouchStart={handleHeaderTouchStart}
           onTouchMove={handleHeaderTouchMove}
           onTouchEnd={handleHeaderTouchEnd}
         >
-          <div className="mx-auto mb-2.5 h-1.5 w-11 rounded-full bg-white/30" />
+          <div className="mx-auto mb-1.5 h-1.5 w-11 rounded-full bg-white/30" />
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
@@ -1123,17 +1083,12 @@ export function NowPlayingSheet() {
         {/* Center Stage */}
         <div
           className={`flex-1 min-h-0 flex flex-col justify-center ${
-            mode === 'artwork' ? 'overflow-hidden' : 'overflow-hidden'
+            mode === 'artwork' ? 'overflow-visible' : 'overflow-hidden'
           }`}
         >
           {mode === 'artwork' && (
             <div
-              ref={artworkStageRef}
-              className={`relative flex-1 min-h-0 w-full flex items-center justify-center select-none ${
-                (appStyle === 'youtube_music' || appStyle === 'spotify') && reactiveLightsMode !== 'off'
-                  ? 'pt-3 pb-2'
-                  : 'py-1'
-              }`}
+              className="relative flex items-center justify-center w-full py-0.5 select-none"
               onTouchStart={handleArtworkTouchStart}
               onTouchMove={handleArtworkTouchMove}
               onTouchEnd={handleArtworkTouchEnd}
@@ -1264,20 +1219,27 @@ export function NowPlayingSheet() {
                 </div>
               ) : (
                 <div
-                  ref={coverBoxRef}
                   className={`${
-                    appStyle === 'youtube_music'
-                      ? 'w-[min(82vw,340px)] rounded-xl'
-                      : appStyle === 'spotify'
-                        ? 'w-[min(82vw,340px)] rounded-xl'
-                        : 'w-[min(72vw,34vh,290px)] rounded-[26px]'
-                  } aspect-square shrink min-h-0 min-w-0 transition-transform duration-300`}
+                    appStyle === 'youtube_music' || appStyle === 'spotify'
+                      ? 'rounded-xl'
+                      : 'rounded-[26px]'
+                  } aspect-square shrink-0 transition-transform duration-300`}
                   style={{
-                    maxHeight:
+                    width:
                       appStyle === 'youtube_music' || appStyle === 'spotify'
-                        ? '44vh'
-                        : 'min(42vh, 330px)',
-                    flexShrink: 1,
+                        ? reactiveLightsMode !== 'off'
+                          ? 'min(76vw, 315px, calc(100vh - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) - 432px))'
+                          : 'min(78vw, 325px)'
+                        : 'min(72vw, 34vh, 290px)',
+                    height:
+                      appStyle === 'youtube_music' || appStyle === 'spotify'
+                        ? reactiveLightsMode !== 'off'
+                          ? 'min(76vw, 315px, calc(100vh - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) - 432px))'
+                          : 'min(78vw, 325px)'
+                        : 'min(72vw, 34vh, 290px)',
+                    minWidth: '200px',
+                    minHeight: '200px',
+                    flexShrink: 0,
                     transform:
                       appStyle === 'auralis_special'
                         ? isPlaying
@@ -1642,7 +1604,7 @@ export function NowPlayingSheet() {
 
         {/* Bounded 60 FPS Vertical-Ray Spectrum Wave Strip (strictly above title/controls, zero overlap) */}
         {mode === 'artwork' && reactiveLightsMode !== 'off' && (
-            <div className="shrink-0 -mx-6">
+            <div className="shrink-0 -mx-6 -my-1">
               <SpectrumWaveLayer
                 mode={reactiveLightsMode}
                 intensityPct={lightsIntensity}
@@ -1661,7 +1623,11 @@ export function NowPlayingSheet() {
           )}
 
         {/* Bottom Controls */}
-        <div className="shrink-0 space-y-3 pb-1">
+        <div
+          className={`shrink-0 pb-0 ${
+            mode === 'artwork' && reactiveLightsMode !== 'off' ? 'space-y-2' : 'space-y-3 pb-1'
+          }`}
+        >
           {/* Title + Heart / Download */}
           <div className="flex items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1">
@@ -1891,7 +1857,11 @@ export function NowPlayingSheet() {
               type="button"
               onClick={togglePlayPause}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className={`w-[68px] h-[68px] rounded-full flex items-center justify-center active:scale-92 transition-transform shadow-2xl ${
+              className={`${
+                (appStyle === 'youtube_music' || appStyle === 'spotify') && reactiveLightsMode !== 'off'
+                  ? 'w-[60px] h-[60px]'
+                  : 'w-[68px] h-[68px]'
+              } rounded-full flex items-center justify-center active:scale-92 transition-transform shadow-2xl ${
                 appStyle === 'vinyl_studio'
                   ? 'bg-accent text-[#0a0908] ring-4 ring-white/10'
                   : 'bg-white text-[#07090d]'

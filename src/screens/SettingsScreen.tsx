@@ -72,6 +72,7 @@ import {
 import {
   checkForOtaUpdate,
   getActiveBundleId,
+  getBuildTag,
   getOtaState,
   restartToApplyOtaUpdate,
   subscribeOtaState,
@@ -127,7 +128,8 @@ import {
 } from '../services/geminiApi';
 import { Capacitor } from '@capacitor/core';
 
-const APP_VERSION_LABEL = 'v1.4.0';
+const APP_VERSION_LABEL = 'v1.5.1';
+const APP_BUILD_TAG = getBuildTag();
 
 const LOUDNESS_LEVEL_OPTIONS: { id: LoudnessLevel; label: string; desc: string }[] = [
   { id: 'quiet', label: 'Quiet', desc: '-3 dB target' },
@@ -785,7 +787,7 @@ export function SettingsScreen() {
               {renderMenuRow(
                 'about',
                 'About & Updates',
-                `${APP_VERSION_LABEL} (${bundleId}) · Check updates`,
+                `${APP_VERSION_LABEL} (${bundleId} · build ${APP_BUILD_TAG})`,
                 Info,
               )}
             </section>
@@ -1825,7 +1827,7 @@ export function SettingsScreen() {
               <div>
                 <p className="text-[13px] font-bold text-white">App Version</p>
                 <p className="text-[11px] text-white/55 font-mono mt-0.5">
-                  {APP_VERSION_LABEL} · Bundle {bundleId}
+                  {APP_VERSION_LABEL} · Bundle {bundleId} · build {APP_BUILD_TAG}
                 </p>
               </div>
             </div>
@@ -1837,7 +1839,8 @@ export function SettingsScreen() {
               <div className="min-w-0">
                 <h3 className="text-[14px] font-bold text-white leading-tight">App Updates</h3>
                 <p className="text-[11.5px] text-white/65 truncate mt-0.5">
-                  Current bundle: <span className="font-mono text-white/85">{bundleId}</span>
+                  Bundle: <span className="font-mono text-white/85">{bundleId}</span> · build{' '}
+                  <span className="font-mono text-white/85">{APP_BUILD_TAG}</span>
                 </p>
               </div>
 
