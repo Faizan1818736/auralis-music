@@ -56,7 +56,7 @@ export function getBuildTag(): string {
 }
 
 export function getEmbeddedBundleId(): string {
-  return (import.meta.env.VITE_BUNDLE_ID as string | undefined) || 'bundled-1.5.2';
+  return (import.meta.env.VITE_BUNDLE_ID as string | undefined) || 'bundled-1.5.3';
 }
 
 let otaState: OtaUiState = {

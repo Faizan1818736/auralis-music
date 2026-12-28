@@ -711,17 +711,36 @@ export async function fetchAuthenticatedHomePicks(): Promise<Track[]> {
   return collectTracksFromResponse(data, 'YouTube Music').slice(0, 16);
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(label)), ms);
+    promise
+      .then((v) => {
+        window.clearTimeout(timer);
+        resolve(v);
+      })
+      .catch((err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 export async function syncYouTubeLibraryNow(): Promise<YouTubeLibraryCache | null> {
   if (!isYouTubeConnected()) return null;
   syncingFlag = true;
   statusMessage = 'Syncing YouTube Music…';
   emitChange();
   try {
-    const [, likedRes, playlists] = await Promise.all([
-      fetchYouTubeAccountProfile().catch(() => null),
-      fetchYouTubeLikedSongs(),
-      fetchYouTubeUserPlaylists(),
-    ]);
+    const [, likedRes, playlists] = await withTimeout(
+      Promise.all([
+        fetchYouTubeAccountProfile().catch(() => null),
+        fetchYouTubeLikedSongs(),
+        fetchYouTubeUserPlaylists(),
+      ]),
+      20_000,
+      'YouTube sync timed out (20s)',
+    );
 
     if (expiredFlag) return null;
 
@@ -739,6 +758,11 @@ export async function syncYouTubeLibraryNow(): Promise<YouTubeLibraryCache | nul
     }
     statusMessage = null;
     return cache;
+  } catch (err) {
+    if (!expiredFlag) {
+      statusMessage = err instanceof Error ? err.message : 'Sync failed — try again';
+    }
+    return readLibCache();
   } finally {
     syncingFlag = false;
     emitChange();
@@ -778,7 +802,7 @@ export async function connectYouTubeMusic(): Promise<{
       return { connected: false, cancelled: true };
     }
     if (!extractSapisid(res.cookie)) {
-      return { connected: false, error: 'Could not read YouTube session cookie' };
+      return { connected: false, error: 'Could not read YouTube session cookie (missing SAPISID)' };
     }
 
     expiredFlag = false;
@@ -793,11 +817,14 @@ export async function connectYouTubeMusic(): Promise<{
     });
     emitChange();
 
-    // Immediately pull profile avatar/name + initial library cache in background
+    // Immediately pull profile avatar/name + initial library cache in background (20s bounded)
     void syncYouTubeLibraryNow();
     return { connected: true };
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err || 'Sign-in failed');
+    if (/^cancelled$/i.test(raw.trim())) {
+      return { connected: false, cancelled: true };
+    }
     const msg = /not implemented|unimplemented/i.test(raw)
       ? 'Update Auralis APK to connect YouTube Music'
       : raw;
@@ -805,6 +832,50 @@ export async function connectYouTubeMusic(): Promise<{
     emitChange();
     return { connected: false, error: msg };
   }
+}
+
+export async function connectWithManualCookie(input: {
+  cookie: string;
+  visitorData?: string;
+}): Promise<{ connected: boolean; error?: string }> {
+  if (!Capacitor.isNativePlatform()) {
+    return { connected: false, error: 'Only available on Android APK' };
+  }
+  if (!isYouTubeAuthPluginAvailable()) {
+    return { connected: false, error: 'Update Auralis APK to connect YouTube Music' };
+  }
+  const cleanCookie = (input.cookie || '').trim().replace(/^cookie:\s*/i, '');
+  if (!cleanCookie || !extractSapisid(cleanCookie)) {
+    return {
+      connected: false,
+      error: 'Paste a full YouTube Music Cookie containing SAPISID= or __Secure-3PAPISID=',
+    };
+  }
+  const cleanVisitor = (input.visitorData || '').trim();
+
+  expiredFlag = false;
+  statusMessage = null;
+  writeSession({
+    cookie: cleanCookie,
+    visitorData: cleanVisitor,
+    dataSyncId: '',
+    accountName: 'YouTube Music',
+    accountAvatar: '',
+    connectedAt: Date.now(),
+  });
+  emitChange();
+
+  const synced = await syncYouTubeLibraryNow();
+  if (expiredFlag) {
+    return {
+      connected: false,
+      error: 'Cookie rejected by YouTube (401/403). Check and paste a fresh Cookie.',
+    };
+  }
+  if (!synced) {
+    return { connected: false, error: statusMessage || 'Could not verify cookie with YouTube Music' };
+  }
+  return { connected: true };
 }
 
 export async function disconnectYouTubeMusic(): Promise<void> {

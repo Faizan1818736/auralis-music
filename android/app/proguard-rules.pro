@@ -36,12 +36,16 @@
 # Media3 ExoPlayer
 -keep class androidx.media3.** { *; }
 
-# Custom Capacitor native plugins
+# Custom Capacitor native plugins (keep all classes/methods in com.auralis.music.**)
+-keep class com.auralis.music.** { *; }
 -keep class com.auralis.music.YouTubeCipherPlugin { *; }
 -keep class com.auralis.music.NativeAudioPlugin { *; }
 -keep class com.auralis.music.StemSplitterPlugin { *; }
 -keep class com.auralis.music.DisplayRefreshPlugin { *; }
 -keep class com.auralis.music.LocalDownloadPlugin { *; }
+-keep class com.auralis.music.YouTubeAuthPlugin { *; }
+-keep class com.auralis.music.VoiceInputPlugin { *; }
+-keep class com.auralis.music.LocalAudioPlugin { *; }
 -keep class com.auralis.music.SherpaOnnxLib** { *; }
 
 # Android audio FX (Equalizer & BassBoost)

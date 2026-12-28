@@ -129,7 +129,7 @@ import {
 } from '../services/geminiApi';
 import { Capacitor } from '@capacitor/core';
 
-const APP_VERSION_LABEL = 'v1.5.2';
+const APP_VERSION_LABEL = 'v1.5.3';
 const APP_BUILD_TAG = getBuildTag();
 
 const LOUDNESS_LEVEL_OPTIONS: { id: LoudnessLevel; label: string; desc: string }[] = [

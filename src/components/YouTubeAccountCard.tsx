@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { Loader2, LogOut, RefreshCw, Youtube } from 'lucide-react';
+import { ChevronDown, ChevronUp, Loader2, LogOut, RefreshCw, Youtube } from 'lucide-react';
 import {
+  connectWithManualCookie,
   connectYouTubeMusic,
   disconnectYouTubeMusic,
   getYouTubeAuthSnapshot,
@@ -20,6 +21,10 @@ export function YouTubeAccountCard() {
   const { showToast } = useLibrary();
   const [snap, setSnap] = useState<YouTubeAuthSnapshot>(() => getYouTubeAuthSnapshot());
   const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showTokenLogin, setShowTokenLogin] = useState(false);
+  const [manualCookie, setManualCookie] = useState('');
+  const [manualVisitor, setManualVisitor] = useState('');
 
   useEffect(() => subscribeYouTubeAuth(setSnap), []);
 
@@ -27,20 +32,54 @@ export function YouTubeAccountCard() {
   if (!Capacitor.isNativePlatform()) return null;
 
   const handleConnect = async () => {
+    setErrorMsg(null);
     setBusy(true);
     try {
       const res = await connectYouTubeMusic();
       if (res.connected) {
+        setShowTokenLogin(false);
+        setManualCookie('');
+        setManualVisitor('');
         showToast('YouTube Music connected');
       } else if (!res.cancelled && res.error) {
-        showToast(res.error, { variant: 'error' });
+        setErrorMsg(res.error);
+      }
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err || 'Sign-in failed');
+      if (!/^cancelled$/i.test(raw.trim())) {
+        setErrorMsg(raw);
       }
     } finally {
       setBusy(false);
     }
   };
 
+  const handleManualConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      const res = await connectWithManualCookie({
+        cookie: manualCookie,
+        visitorData: manualVisitor,
+      });
+      if (res.connected) {
+        setShowTokenLogin(false);
+        setManualCookie('');
+        setManualVisitor('');
+        showToast('YouTube Music connected');
+      } else if (res.error) {
+        setErrorMsg(res.error);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err || 'Could not verify cookie'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSync = async () => {
+    setErrorMsg(null);
     const cache = await syncYouTubeLibraryNow();
     if (cache) {
       showToast(
@@ -50,6 +89,7 @@ export function YouTubeAccountCard() {
   };
 
   const handleDisconnect = async () => {
+    setErrorMsg(null);
     setBusy(true);
     try {
       await disconnectYouTubeMusic();
@@ -108,22 +148,82 @@ export function YouTubeAccountCard() {
             </p>
           )}
 
-          {snap.statusMessage && !snap.syncing && (
+          {snap.statusMessage && !snap.syncing && !errorMsg && (
             <p className="text-[11px] font-medium text-amber-300/90 mt-1">{snap.statusMessage}</p>
           )}
         </div>
       </div>
 
       {!snap.connected ? (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleConnect()}
-          className="w-full min-h-[40px] rounded-xl bg-white/[0.10] hover:bg-white/[0.15] border border-white/12 text-[12.5px] font-semibold text-white flex items-center justify-center gap-2 active:scale-[0.98] transition-transform disabled:opacity-60"
-        >
-          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Youtube className="w-4 h-4" />}
-          Connect YouTube Music
-        </button>
+        <div className="space-y-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleConnect()}
+            className="w-full min-h-[40px] rounded-xl bg-white/[0.10] hover:bg-white/[0.15] border border-white/12 text-[12.5px] font-semibold text-white flex items-center justify-center gap-2 active:scale-[0.98] transition-transform disabled:opacity-60"
+          >
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Youtube className="w-4 h-4" />}
+            Connect YouTube Music
+          </button>
+
+          {errorMsg && (
+            <p className="text-[11px] font-medium text-rose-300 leading-snug px-0.5">
+              {errorMsg}
+            </p>
+          )}
+
+          {/* Subtle collapsed Token/Cookie Login fallback */}
+          <div className="pt-0.5 flex justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMsg(null);
+                setShowTokenLogin((s) => !s);
+              }}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-white/50 hover:text-white/80 py-0.5"
+            >
+              <span>Or connect with cookie/token</span>
+              {showTokenLogin ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </button>
+          </div>
+
+          {showTokenLogin && (
+            <form onSubmit={(e) => void handleManualConnect(e)} className="space-y-2 pt-1">
+              <textarea
+                rows={3}
+                value={manualCookie}
+                onChange={(e) => setManualCookie(e.target.value)}
+                placeholder="Paste Cookie header (must include SAPISID=...)"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded-xl bg-black/35 border border-white/12 px-3 py-2 text-[11.5px] font-mono text-white placeholder:text-white/35 focus:outline-none focus:border-[var(--accent-primary)] resize-none"
+              />
+              <input
+                type="text"
+                value={manualVisitor}
+                onChange={(e) => setManualVisitor(e.target.value)}
+                placeholder="Visitor Data (optional)"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded-xl bg-black/35 border border-white/12 px-3 py-2 text-[11.5px] font-mono text-white placeholder:text-white/35 focus:outline-none focus:border-[var(--accent-primary)]"
+              />
+              <button
+                type="submit"
+                disabled={busy || !manualCookie.trim()}
+                className="w-full min-h-[38px] rounded-xl bg-white/[0.12] hover:bg-white/[0.18] border border-white/15 text-[12px] font-semibold text-white active:scale-[0.98] transition-transform disabled:opacity-45"
+              >
+                {busy ? 'Verifying…' : 'Save & Connect'}
+              </button>
+              <p className="text-[10px] text-white/45 leading-snug">
+                Stored strictly on this device only — never synced to Firebase or backups.
+              </p>
+            </form>
+          )}
+        </div>
       ) : (
         <div className="space-y-2.5 pt-1 border-t border-white/[0.08]">
           {/* 2-Way Like Sync Toggle (default ON) */}
