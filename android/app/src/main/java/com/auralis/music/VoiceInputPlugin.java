@@ -51,6 +51,14 @@ public class VoiceInputPlugin extends Plugin {
         ) == PackageManager.PERMISSION_GRANTED;
     }
 
+    private boolean isRecognitionServiceAvailable() {
+        try {
+            return SpeechRecognizer.isRecognitionAvailable(getContext());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private boolean isPermanentlyDenied() {
         if (hasAudioPermission()) return false;
         Activity activity = getActivity();
@@ -121,8 +129,29 @@ public class VoiceInputPlugin extends Plugin {
                 return "Speech service error. Please try again.";
             case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
                 return "No speech detected. Tap the mic and try again.";
+            case 10: // ERROR_TOO_MANY_REQUESTS
+                return "Too many voice requests. Please wait a moment.";
+            case 11: // ERROR_SERVER_DISCONNECTED
+                return "Speech service disconnected. Please try again.";
+            case 12: // ERROR_LANGUAGE_NOT_SUPPORTED
+            case 13: // ERROR_LANGUAGE_UNAVAILABLE
+                return "Selected speech language is unavailable on this device.";
             default:
                 return "Voice input failed (code " + errorCode + ").";
+        }
+    }
+
+    private void destroyRecognizer() {
+        if (speechRecognizer != null) {
+            try {
+                speechRecognizer.cancel();
+            } catch (Exception ignored) {
+            }
+            try {
+                speechRecognizer.destroy();
+            } catch (Exception ignored) {
+            }
+            speechRecognizer = null;
         }
     }
 
@@ -233,22 +262,27 @@ public class VoiceInputPlugin extends Plugin {
         return intent;
     }
 
+    private void fallbackToSpeechIntent(PluginCall call, String locale) {
+        try {
+            Intent fallbackIntent = buildRecognizerIntent(locale);
+            isListening = true;
+            startActivityForResult(call, fallbackIntent, "speechActivityResult");
+        } catch (Exception e) {
+            isListening = false;
+            String msg = "No speech recognition service available on this device.";
+            emitError(-1, msg, false);
+            emitEnd();
+            call.reject(msg);
+        }
+    }
+
     private void startRecognitionInternal(PluginCall call, String locale) {
         mainHandler.post(() -> {
             lastPartialText = "";
             emittedFinalForSession = false;
 
-            if (!SpeechRecognizer.isRecognitionAvailable(getContext())) {
-                // Automatic fallback to system voice recognition activity
-                try {
-                    Intent fallbackIntent = buildRecognizerIntent(locale);
-                    startActivityForResult(call, fallbackIntent, "speechActivityResult");
-                } catch (Exception e) {
-                    String msg = "No speech recognition service available on this device.";
-                    emitError(-1, msg, false);
-                    emitEnd();
-                    call.reject(msg);
-                }
+            if (!isRecognitionServiceAvailable()) {
+                fallbackToSpeechIntent(call, locale);
                 return;
             }
 
@@ -266,11 +300,10 @@ public class VoiceInputPlugin extends Plugin {
                 res.put("mode", "native");
                 call.resolve(res);
             } catch (Exception e) {
+                // Some OEM ROMs report isRecognitionAvailable()=true but throw on create/start
+                destroyRecognizer();
                 isListening = false;
-                String msg = e.getMessage() != null ? e.getMessage() : "Could not start microphone";
-                emitError(-2, msg, false);
-                emitEnd();
-                call.reject(msg);
+                fallbackToSpeechIntent(call, locale);
             }
         });
     }
@@ -308,7 +341,7 @@ public class VoiceInputPlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("granted", granted);
         res.put("permanentlyDenied", !granted && isPermanentlyDenied());
-        res.put("available", SpeechRecognizer.isRecognitionAvailable(getContext()));
+        res.put("available", isRecognitionServiceAvailable());
         call.resolve(res);
     }
 
@@ -382,14 +415,7 @@ public class VoiceInputPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         mainHandler.post(() -> {
-            if (speechRecognizer != null) {
-                try {
-                    speechRecognizer.cancel();
-                    speechRecognizer.destroy();
-                } catch (Exception ignored) {
-                }
-                speechRecognizer = null;
-            }
+            destroyRecognizer();
             isListening = false;
         });
         super.handleOnDestroy();

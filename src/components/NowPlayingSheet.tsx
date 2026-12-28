@@ -169,6 +169,8 @@ export function NowPlayingSheet() {
   const outerGlowRef = useRef<HTMLDivElement | null>(null);
   const vinylSpinRef = useRef<HTMLDivElement | null>(null);
   const artworkSwipeRef = useRef<HTMLDivElement | null>(null);
+  const artworkStageRef = useRef<HTMLDivElement | null>(null);
+  const coverBoxRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const dragDeltaRef = useRef(0);
   const artworkGestureRef = useRef<{
@@ -219,6 +221,42 @@ export function NowPlayingSheet() {
       document.body.style.overflow = '';
     };
   }, [isNowPlayingOpen]);
+
+  // Keep square album artwork strictly inside its flex slot with breathing room above SpectrumWaveLayer
+  // and zero upward push into the drag handle / top header / status bar (especially YTM & Spotify styles).
+  useEffect(() => {
+    if (!isNowPlayingOpen || mode !== 'artwork') return;
+    const stageEl = artworkStageRef.current;
+    const boxEl = coverBoxRef.current;
+    if (!stageEl || !boxEl || appStyle === 'vinyl_studio') return;
+
+    const applySize = () => {
+      const rect = stageEl.getBoundingClientRect();
+      const isYtmOrSpotify = appStyle === 'youtube_music' || appStyle === 'spotify';
+      const hasWave = reactiveLightsMode !== 'off';
+      const vertPad = isYtmOrSpotify && hasWave ? 22 : 12;
+      const horizPad = 12;
+      const maxCap = hasWave ? Math.min(window.innerHeight * 0.36, 300) : Math.min(window.innerHeight * 0.42, 330);
+      const widthCap = isYtmOrSpotify ? window.innerWidth * 0.78 : window.innerWidth * 0.74;
+      const slotW = Math.max(0, rect.width - horizPad);
+      const slotH = Math.max(0, rect.height - vertPad);
+      const candidate = Math.min(slotW || widthCap, slotH || maxCap, maxCap, widthCap);
+      if (candidate > 0) {
+        const px = Math.round(Math.max(120, candidate));
+        boxEl.style.width = `${px}px`;
+        boxEl.style.height = `${px}px`;
+      }
+    };
+
+    applySize();
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(applySize) : null;
+    ro?.observe(stageEl);
+    window.addEventListener('resize', applySize);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', applySize);
+    };
+  }, [isNowPlayingOpen, mode, appStyle, reactiveLightsMode]);
 
   useEffect(() => {
     if (seekHideTimerRef.current !== null) {
@@ -999,7 +1037,14 @@ export function NowPlayingSheet() {
       )}
 
       {/* Main Content Container */}
-      <div className="relative z-10 flex h-full w-full max-w-[520px] mx-auto flex-col gap-4 px-6 pt-safe pb-safe">
+      <div
+        className={`relative z-10 flex h-full w-full max-w-[520px] mx-auto flex-col px-6 pb-safe ${
+          mode === 'artwork' && reactiveLightsMode !== 'off' ? 'gap-2.5' : 'gap-4'
+        }`}
+        style={{
+          paddingTop: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 12px)',
+        }}
+      >
         {/* Top Bar (direct DOM swipe-down drag handle) */}
         <div
           className="pt-1 pb-1 shrink-0 touch-none"
@@ -1075,12 +1120,17 @@ export function NowPlayingSheet() {
         {/* Center Stage */}
         <div
           className={`flex-1 min-h-0 flex flex-col justify-center ${
-            mode === 'artwork' ? 'overflow-visible' : 'overflow-hidden'
+            mode === 'artwork' ? 'overflow-hidden' : 'overflow-hidden'
           }`}
         >
           {mode === 'artwork' && (
             <div
-              className="relative flex items-center justify-center h-full py-1 select-none"
+              ref={artworkStageRef}
+              className={`relative flex-1 min-h-0 w-full flex items-center justify-center select-none ${
+                (appStyle === 'youtube_music' || appStyle === 'spotify') && reactiveLightsMode !== 'off'
+                  ? 'pt-3 pb-2'
+                  : 'py-1'
+              }`}
               onTouchStart={handleArtworkTouchStart}
               onTouchMove={handleArtworkTouchMove}
               onTouchEnd={handleArtworkTouchEnd}
@@ -1211,14 +1261,17 @@ export function NowPlayingSheet() {
                 </div>
               ) : (
                 <div
+                  ref={coverBoxRef}
                   className={`${
                     appStyle === 'youtube_music'
-                      ? 'w-[min(78vw,36vh,310px)] rounded-xl'
+                      ? 'w-[min(78vw,34vh,300px)] rounded-xl'
                       : appStyle === 'spotify'
-                        ? 'w-[min(78vw,36vh,306px)] rounded-xl'
+                        ? 'w-[min(78vw,34vh,300px)] rounded-xl'
                         : 'w-[min(72vw,34vh,290px)] rounded-[26px]'
-                  } aspect-square shrink-0 transition-transform duration-300`}
+                  } aspect-square shrink min-h-0 min-w-0 transition-transform duration-300`}
                   style={{
+                    maxHeight: reactiveLightsMode !== 'off' ? 'min(36vh, 300px)' : 'min(42vh, 330px)',
+                    flexShrink: 1,
                     transform:
                       appStyle === 'auralis_special'
                         ? isPlaying

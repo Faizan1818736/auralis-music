@@ -70,6 +70,12 @@ export async function startVoiceSession(
   const locale = callbacks.locale || 'en-IN';
 
   if (Capacitor.isNativePlatform()) {
+    if (!Capacitor.isPluginAvailable('VoiceInput') || typeof VoiceInput?.startListening !== 'function') {
+      callbacks.onError?.('Update Auralis APK to use voice search', false);
+      callbacks.onEnd?.();
+      return { stop: () => {} };
+    }
+
     let ended = false;
     let handles: PluginListenerHandle[] = [];
 
@@ -119,9 +125,12 @@ export async function startVoiceSession(
         finish();
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const friendlyMsg = /not implemented|unimplemented/i.test(rawMsg)
+        ? 'Update Auralis APK to use voice search'
+        : rawMsg || 'Could not start microphone';
       if (!ended) {
-        callbacks.onError?.(msg || 'Could not start microphone', false);
+        callbacks.onError?.(friendlyMsg, false);
       }
       finish();
     }

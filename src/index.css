@@ -400,6 +400,28 @@
   animation: slideUpSheet 0.42s var(--spring-ios) both;
 }
 
+/* Metrolist-style subtle tinted status bar strip (strictly matches inset height, zero hardcoded minimum) */
+.auralis-status-bar-strip {
+  height: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-base) 86%, transparent) 0%,
+    color-mix(in srgb, var(--bg-base) 68%, transparent) 100%
+  );
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+[data-glass='oled-solid'] .auralis-status-bar-strip,
+[data-reduce-blur='true'] .auralis-status-bar-strip,
+[data-glass-zero='true'] .auralis-status-bar-strip,
+[data-app-style='youtube_music'] .auralis-status-bar-strip,
+[data-app-style='spotify'] .auralis-status-bar-strip {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: color-mix(in srgb, var(--bg-base) 84%, transparent);
+}
+
 /* Safe area padding helpers & dynamic dock clearance */
 .pb-safe {
   padding-bottom: max(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)), 12px);

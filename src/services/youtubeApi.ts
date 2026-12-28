@@ -2509,6 +2509,7 @@ function parseResponsiveListItem(
       );
       if (albumRun?.text) album = decodeHtmlEntities(albumRun.text);
     }
+    const playsMatch = subRaw.match(/(\d[\d.,]*\s*[KMB]?\s*(?:plays?|views?))/i);
     return {
       kind: isVideo ? 'video' : 'song',
       track: {
@@ -2524,6 +2525,7 @@ function parseResponsiveListItem(
         streamUrl: '',
         qualityLabel: 'YT',
         sourceDetail: isVideo ? 'YouTube · Video' : 'YouTube · Audio',
+        playsLabel: playsMatch ? playsMatch[1].trim() : undefined,
       },
     };
   }

@@ -84,6 +84,8 @@ export interface Track {
   has320k?: boolean;
   /** Subtle source label for badges. */
   sourceDetail?: string;
+  /** Optional play/view count label parsed from YouTube Music (e.g. "42M plays"). */
+  playsLabel?: string;
 }
 
 export interface Playlist {

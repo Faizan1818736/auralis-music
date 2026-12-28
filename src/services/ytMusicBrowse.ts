@@ -2,6 +2,7 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { Track } from '../types/music';
 import { dedupeTracks } from '../utils/dedupe';
 import { decodeHtmlEntities, makeFallbackArtwork } from '../utils/format';
+import { searchYouTubeMusic } from './youtubeApi';
 
 export type HomeCapsuleId =
   | 'all'
@@ -454,13 +455,17 @@ function parseResponsiveItemToTrack(
   let artist = 'YouTube Music';
   let album = fallbackAlbum;
   let durationSec = 0;
+  let playsLabel: string | undefined;
 
   for (const part of metaParts) {
     if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(part)) {
       durationSec = parseDurationText(part);
     } else if (/^(song|video|single|album|ep)$/i.test(part)) {
       continue;
-    } else if (/views|plays|subscribers|monthly audience/i.test(part)) {
+    } else if (/views|plays/i.test(part)) {
+      if (!playsLabel && /\d/.test(part)) playsLabel = part.trim();
+      continue;
+    } else if (/subscribers|monthly audience/i.test(part)) {
       continue;
     } else if (artist === 'YouTube Music') {
       artist = part.replace(/\s*-\s*Topic$/i, '');
@@ -491,6 +496,7 @@ function parseResponsiveItemToTrack(
     streamUrl: '',
     qualityLabel: 'YT',
     sourceDetail: 'YouTube · Audio',
+    playsLabel,
   };
 }
 
@@ -950,4 +956,167 @@ export async function fetchBrowseCollectionDetail(
     tracks: tracks.length > 0 ? tracks : parsed.tracks,
     relatedCards: parsed.cards.filter((c) => c.browseId !== browseId).slice(0, 14),
   };
+}
+
+// ============================================================================
+// 3 YouTube Music-Style Compact Multi-Row Home Song Shelves (Cached)
+// ============================================================================
+
+export interface HomeSongShelvesBundle {
+  songMixes: Track[];
+  trendingForYou: Track[];
+  heardInShorts: Track[];
+  tasteKey: string;
+  fetchedAt: number;
+}
+
+const SONG_SHELVES_CACHE_KEY = 'auralis_home_song_shelves_v1';
+const SONG_SHELVES_TTL_MS = 30 * 60 * 1000;
+let songShelvesMemoryCache: HomeSongShelvesBundle | null = null;
+
+function readSongShelvesCache(): HomeSongShelvesBundle | null {
+  if (songShelvesMemoryCache) return songShelvesMemoryCache;
+  try {
+    const raw = localStorage.getItem(SONG_SHELVES_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as HomeSongShelvesBundle;
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.songMixes)) {
+      songShelvesMemoryCache = parsed;
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function writeSongShelvesCache(bundle: HomeSongShelvesBundle): void {
+  songShelvesMemoryCache = bundle;
+  try {
+    localStorage.setItem(SONG_SHELVES_CACHE_KEY, JSON.stringify(bundle));
+  } catch {
+    // Keep in-memory cache even if storage quota is full
+  }
+}
+
+export function getCachedHomeSongShelves(): HomeSongShelvesBundle | null {
+  return readSongShelvesCache();
+}
+
+function inferPreferredLang(tracks: Track[]): 'hindi' | 'punjabi' | 'haryanvi' | 'english' | 'mixed' {
+  if (tracks.length === 0) return 'mixed';
+  const counts: Record<string, number> = { hindi: 0, punjabi: 0, haryanvi: 0, english: 0 };
+  for (const t of tracks.slice(0, 16)) {
+    const lang = detectTrackLanguage(`${t.title} ${t.artist} ${t.album || ''} ${t.language || ''}`);
+    if (lang in counts) counts[lang] += 1;
+  }
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  if (!top || top[1] < 2) return 'mixed';
+  return top[0] as 'hindi' | 'punjabi' | 'haryanvi' | 'english';
+}
+
+function buildTrendingQuery(lang: 'hindi' | 'punjabi' | 'haryanvi' | 'english' | 'mixed'): string {
+  switch (lang) {
+    case 'haryanvi':
+      return 'trending haryanvi punjabi hit songs';
+    case 'punjabi':
+      return 'trending punjabi hit songs';
+    case 'hindi':
+      return 'trending bollywood hindi hit songs';
+    case 'english':
+      return 'trending english pop hit songs';
+    default:
+      return 'trending bollywood punjabi haryanvi songs india';
+  }
+}
+
+function cleanShelfSongs(tracks: Track[], maxCount = 16): Track[] {
+  return dedupeTracks(
+    tracks.filter((t) => {
+      if (!t.id || !t.title) return false;
+      if (t.durationSec > 0 && t.durationSec > 660) return false;
+      return !/\b(full movie|movie jukebox|audio jukebox|official trailer|teaser)\b/i.test(t.title);
+    }),
+  ).slice(0, maxCount);
+}
+
+/**
+ * Fetches 3 YouTube Music-style horizontal song shelves ("Song mixes", "Trending songs for you",
+ * "Heard in Shorts") in parallel with memory + localStorage caching so Home stays fast.
+ */
+export async function fetchHomeSongShelves(options: {
+  seedTracks?: Track[];
+  seedArtists?: string[];
+  fallbackSongs?: Track[];
+  forceRefresh?: boolean;
+}): Promise<HomeSongShelvesBundle> {
+  const seedTracks = options.seedTracks || [];
+  const seedArtists = (options.seedArtists || [])
+    .map((a) => a.trim())
+    .filter((a) => a && a !== 'YouTube Music' && a !== 'Local Device Audio')
+    .slice(0, 3);
+  const preferredLang = inferPreferredLang(seedTracks);
+  const primarySeed = seedArtists[0] || '';
+  const tasteKey = `${preferredLang}::${primarySeed.toLowerCase()}`;
+
+  const cached = readSongShelvesCache();
+  if (
+    !options.forceRefresh &&
+    cached &&
+    cached.tasteKey === tasteKey &&
+    cached.songMixes.length + cached.trendingForYou.length + cached.heardInShorts.length > 0 &&
+    Date.now() - cached.fetchedAt < SONG_SHELVES_TTL_MS
+  ) {
+    return cached;
+  }
+
+  const mixQuery = primarySeed
+    ? `${primarySeed} ${seedArtists[1] || ''} hit songs mix`.trim()
+    : 'Arijit Singh Pritam Bollywood hit songs mix';
+  const trendingQuery = buildTrendingQuery(preferredLang);
+  const shortsQuery = 'viral trending songs youtube shorts instagram reels india';
+
+  const [mixRes, trendRes, shortsRes] = await Promise.allSettled([
+    searchYouTubeMusic(mixQuery, 'songs', { limit: 16 }),
+    searchYouTubeMusic(trendingQuery, 'songs', { limit: 16 }),
+    searchYouTubeMusic(shortsQuery, 'songs', { limit: 16 }),
+  ]);
+
+  const rawMix = mixRes.status === 'fulfilled' ? mixRes.value.songs : [];
+  const rawTrend = trendRes.status === 'fulfilled' ? trendRes.value.songs : [];
+  const rawShorts = shortsRes.status === 'fulfilled' ? shortsRes.value.songs : [];
+
+  const songMixes = cleanShelfSongs(
+    [...seedTracks.slice(0, 4), ...rawMix, ...(options.fallbackSongs || []).slice(0, 6)],
+    16,
+  );
+  const mixIds = new Set(songMixes.map((t) => t.id));
+
+  const trendPool = [...rawTrend, ...(options.fallbackSongs || [])];
+  const trendingForYou = cleanShelfSongs(
+    [...trendPool.filter((t) => !mixIds.has(t.id)), ...trendPool],
+    16,
+  );
+  const usedIds = new Set([...mixIds, ...trendingForYou.map((t) => t.id)]);
+
+  const heardInShorts = cleanShelfSongs(
+    [...rawShorts.filter((t) => !usedIds.has(t.id)), ...rawShorts],
+    16,
+  );
+
+  const bundle: HomeSongShelvesBundle = {
+    songMixes,
+    trendingForYou,
+    heardInShorts,
+    tasteKey,
+    fetchedAt: Date.now(),
+  };
+
+  if (songMixes.length + trendingForYou.length + heardInShorts.length > 0) {
+    writeSongShelvesCache(bundle);
+  } else if (cached) {
+    return cached;
+  }
+
+  return bundle;
 }

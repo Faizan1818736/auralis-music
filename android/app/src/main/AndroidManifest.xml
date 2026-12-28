@@ -48,10 +48,13 @@
         </provider>
     </application>
 
-    <!-- Android 11+ SpeechRecognizer service discovery -->
+    <!-- Android 11+ SpeechRecognizer service & intent fallback discovery -->
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
     </queries>
 

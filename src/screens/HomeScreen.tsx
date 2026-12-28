@@ -12,13 +12,16 @@ import type { Track } from '../types/music';
 import {
   fetchCapsuleShelves,
   fetchHomeDiscovery,
+  fetchHomeSongShelves,
   getCachedCapsuleShelves,
   getCachedHomeDiscovery,
+  getCachedHomeSongShelves,
   HOME_CAPSULES,
   type BrowseCard,
   type BrowseShelf,
   type HomeCapsuleId,
   type HomeDiscoveryBundle,
+  type HomeSongShelvesBundle,
 } from '../services/ytMusicBrowse';
 import {
   filterAndRankTracks,
@@ -40,6 +43,7 @@ import { dedupeTracks } from '../utils/dedupe';
 import { triggerHaptic } from '../utils/haptics';
 import { TrackArtwork, triggerGlobalArtworkRetry } from '../components/TrackArtwork';
 import { TrackRow } from '../components/TrackRow';
+import { HomeSongPagerShelf } from '../components/HomeSongPagerShelf';
 import { AuralisLogo } from '../components/AuralisLogo';
 import { UserAvatar } from '../components/UserAvatar';
 import { WrappedModal } from '../components/WrappedModal';
@@ -317,6 +321,9 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const [discovery, setDiscovery] = useState<HomeDiscoveryBundle | null>(() =>
     getCachedHomeDiscovery(),
   );
+  const [songShelves, setSongShelves] = useState<HomeSongShelvesBundle | null>(() =>
+    getCachedHomeSongShelves(),
+  );
   const [loading, setLoading] = useState<boolean>(() => !getCachedHomeDiscovery());
   const [refreshing, setRefreshing] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
@@ -353,6 +360,54 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
 
+  const songSeedsRef = useRef<{
+    pinned: Track[];
+    liked: Track[];
+    recent: Track[];
+    fallback: Track[];
+  }>({
+    pinned: pinnedTracks,
+    liked: likedSongs,
+    recent: recentlyPlayed,
+    fallback: discovery?.indiaTopSongs || [],
+  });
+  songSeedsRef.current = {
+    pinned: pinnedTracks,
+    liked: likedSongs,
+    recent: recentlyPlayed,
+    fallback: discovery?.indiaTopSongs || [],
+  };
+
+  const loadSongShelves = useCallback(async (isRefresh = false, fallbackSongs?: Track[]) => {
+    try {
+      const seeds = songSeedsRef.current;
+      const topLocal = getTopTracks(12).map((s) => s.track);
+      const personalSeedTracks = dedupeTracks([
+        ...topLocal,
+        ...seeds.pinned,
+        ...seeds.liked.slice(0, 6),
+        ...seeds.recent.slice(0, 8),
+      ]).filter((t) => !isTrackDismissed(t));
+      const favArtists = getFavoriteArtists(3).map((a) => a.artist);
+      const bundle = await fetchHomeSongShelves({
+        seedTracks: personalSeedTracks,
+        seedArtists: favArtists,
+        fallbackSongs: fallbackSongs || seeds.fallback,
+        forceRefresh: isRefresh,
+      });
+      if (
+        bundle.songMixes.length +
+          bundle.trendingForYou.length +
+          bundle.heardInShorts.length >
+        0
+      ) {
+        setSongShelves(bundle);
+      }
+    } catch {
+      // Non-fatal: keep cached shelves if any
+    }
+  }, []);
+
   const loadDiscovery = useCallback(async (isRefresh = false) => {
     const cached = getCachedHomeDiscovery();
     if (isRefresh) {
@@ -361,6 +416,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     } else if (!cached) {
       setLoading(true);
     }
+    const shelvesPromise = loadSongShelves(isRefresh);
     try {
       const bundle = await fetchHomeDiscovery({ forceRefresh: isRefresh });
       const hasAny = bundle.charts.length + bundle.newReleases.length > 0;
@@ -375,10 +431,11 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         setFeedError(err instanceof Error ? err.message : 'Failed to load discovery.');
       }
     } finally {
+      await shelvesPromise;
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [loadSongShelves]);
 
   useEffect(() => {
     void loadDiscovery(false);
@@ -609,6 +666,19 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         language: artist.language,
       }));
   }, [discovery?.indiaArtists]);
+
+  const songMixesTracks = useMemo(
+    () => filterAndRankTracks(songShelves?.songMixes || []),
+    [songShelves?.songMixes, niRev],
+  );
+  const trendingForYouTracks = useMemo(
+    () => filterAndRankTracks(songShelves?.trendingForYou || []),
+    [songShelves?.trendingForYou, niRev],
+  );
+  const heardInShortsTracks = useMemo(
+    () => filterAndRankTracks(songShelves?.heardInShorts || []),
+    [songShelves?.heardInShorts, niRev],
+  );
 
   const cancelLongPress = () => {
     if (longPressTimerRef.current !== null) {
@@ -1240,6 +1310,58 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                 ))}
               </div>
             </section>
+          )}
+
+          {/* YouTube Music-Style Shelf 1: Song mixes */}
+          {songMixesTracks.length > 0 && (
+            <HomeSongPagerShelf
+              id="sec-song-mixes"
+              title="Song mixes"
+              subtitle={
+                hasPersonalData
+                  ? 'Personalized mix based on your listening'
+                  : 'Curated mix to get started'
+              }
+              tracks={songMixesTracks}
+              currentTrackId={currentTrack?.id}
+              isPlaying={isPlaying}
+              isYtmStyle={isYtmStyle}
+              onPlayTrack={(track) => void playTrack(track)}
+              onPlayAll={(list) => void playTrack(list[0], list)}
+              onMore={openActionSheet}
+            />
+          )}
+
+          {/* YouTube Music-Style Shelf 2: Trending songs for you */}
+          {trendingForYouTracks.length > 0 && (
+            <HomeSongPagerShelf
+              id="sec-trending-for-you"
+              title="Trending songs for you"
+              subtitle="Tailored Indian & regional hits"
+              tracks={trendingForYouTracks}
+              currentTrackId={currentTrack?.id}
+              isPlaying={isPlaying}
+              isYtmStyle={isYtmStyle}
+              onPlayTrack={(track) => void playTrack(track)}
+              onPlayAll={(list) => void playTrack(list[0], list)}
+              onMore={openActionSheet}
+            />
+          )}
+
+          {/* YouTube Music-Style Shelf 3: Heard in Shorts */}
+          {heardInShortsTracks.length > 0 && (
+            <HomeSongPagerShelf
+              id="sec-heard-in-shorts"
+              title="Heard in Shorts"
+              subtitle="Viral tracks trending on Shorts & Reels"
+              tracks={heardInShortsTracks}
+              currentTrackId={currentTrack?.id}
+              isPlaying={isPlaying}
+              isYtmStyle={isYtmStyle}
+              onPlayTrack={(track) => void playTrack(track)}
+              onPlayAll={(list) => void playTrack(list[0], list)}
+              onMore={openActionSheet}
+            />
           )}
 
           {/* 3. Your Favourite Artists (Circular Portraits) */}
