@@ -36,6 +36,10 @@ import {
   getTopTracks,
   hasPersonalHistory,
 } from '../services/statsStore';
+import {
+  fetchAuthenticatedHomePicks,
+  isYouTubeConnected,
+} from '../services/youtubeAuth';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useTheme } from '../context/ThemeContext';
@@ -389,19 +393,33 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         ...seeds.recent.slice(0, 8),
       ]).filter((t) => !isTrackDismissed(t));
       const favArtists = getFavoriteArtists(3).map((a) => a.artist);
-      const bundle = await fetchHomeSongShelves({
-        seedTracks: personalSeedTracks,
-        seedArtists: favArtists,
-        fallbackSongs: fallbackSongs || seeds.fallback,
-        forceRefresh: isRefresh,
-      });
+      const ytHomePicksPromise =
+        isYouTubeConnected() && (typeof navigator === 'undefined' || navigator.onLine !== false)
+          ? fetchAuthenticatedHomePicks().catch(() => [] as Track[])
+          : Promise.resolve([] as Track[]);
+      const [bundle, ytHomePicks] = await Promise.all([
+        fetchHomeSongShelves({
+          seedTracks: personalSeedTracks,
+          seedArtists: favArtists,
+          fallbackSongs: fallbackSongs || seeds.fallback,
+          forceRefresh: isRefresh,
+        }),
+        ytHomePicksPromise,
+      ]);
+      const enrichedBundle: HomeSongShelvesBundle =
+        ytHomePicks.length > 0
+          ? {
+              ...bundle,
+              songMixes: dedupeTracks([...ytHomePicks, ...bundle.songMixes]).slice(0, 16),
+            }
+          : bundle;
       if (
-        bundle.songMixes.length +
-          bundle.trendingForYou.length +
-          bundle.heardInShorts.length >
+        enrichedBundle.songMixes.length +
+          enrichedBundle.trendingForYou.length +
+          enrichedBundle.heardInShorts.length >
         0
       ) {
-        setSongShelves(bundle);
+        setSongShelves(enrichedBundle);
       }
     } catch {
       // Non-fatal: keep cached shelves if any

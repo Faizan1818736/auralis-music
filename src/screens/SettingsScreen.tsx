@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { AuralisLogo } from '../components/AuralisLogo';
 import { AccountCard } from '../components/AccountCard';
+import { YouTubeAccountCard } from '../components/YouTubeAccountCard';
 import type {
   AlgoMode,
   AudioQuality,
@@ -128,7 +129,7 @@ import {
 } from '../services/geminiApi';
 import { Capacitor } from '@capacitor/core';
 
-const APP_VERSION_LABEL = 'v1.5.1';
+const APP_VERSION_LABEL = 'v1.5.2';
 const APP_BUILD_TAG = getBuildTag();
 
 const LOUDNESS_LEVEL_OPTIONS: { id: LoudnessLevel; label: string; desc: string }[] = [
@@ -695,6 +696,8 @@ export function SettingsScreen() {
         <div className="space-y-4 animate-fade-in">
           {/* 1. Compact Account & Cloud Sync Card */}
           <AccountCard />
+          {/* 1b. Optional device-local YouTube Music connection (hidden on web) */}
+          <YouTubeAccountCard />
 
           {/* 2. Quick Search Bar */}
           <div className="relative">

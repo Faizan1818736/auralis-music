@@ -29,6 +29,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(YouTubeCipherPlugin.class);
         registerPlugin(VoiceInputPlugin.class);
         registerPlugin(LocalAudioPlugin.class);
+        registerPlugin(YouTubeAuthPlugin.class);
         super.onCreate(savedInstanceState);
         applyEdgeToEdgeBars();
         setupSafeAreaInsetsBridge();

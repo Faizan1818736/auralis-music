@@ -37,6 +37,7 @@ import {
 } from '../services/cloudSyncService';
 import { clearListeningStats, recordTrackSignal } from '../services/statsStore';
 import { clearHomeFeedCache } from '../services/musicProvider';
+import { syncLikeToYouTube } from '../services/youtubeAuth';
 import { generateId, safeStorageGet, safeStorageSet } from '../utils/format';
 import { setHapticsEnabledCache, triggerHaptic } from '../utils/haptics';
 
@@ -421,6 +422,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const toggleLike = useCallback(
     (track: Track) => {
       triggerHaptic('light');
+      const nextLiked = !likedIds.has(track.id);
       setLikedSongs((prev) => {
         const exists = prev.some((t) => t.id === track.id);
         recordTrackSignal(track, { liked: !exists });
@@ -431,8 +433,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         showToast('Added to Liked Songs');
         return [track, ...prev];
       });
+      syncLikeToYouTube(track, nextLiked);
     },
-    [showToast],
+    [likedIds, showToast],
   );
 
   const togglePin = useCallback(

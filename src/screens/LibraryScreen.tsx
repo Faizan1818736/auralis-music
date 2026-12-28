@@ -41,8 +41,10 @@ import { TrackRow } from '../components/TrackRow';
 import { WrappedModal } from '../components/WrappedModal';
 import { AiOrganizeModal } from '../components/AiOrganizeModal';
 import { ImportPlaylistModal } from '../components/ImportPlaylistModal';
+import { YouTubeLibrarySection } from '../components/YouTubeLibrarySection';
+import { getYouTubeAuthSnapshot, subscribeYouTubeAuth } from '../services/youtubeAuth';
 
-type LibraryTab = 'collections' | 'foryou' | 'downloads' | 'local';
+type LibraryTab = 'collections' | 'foryou' | 'downloads' | 'local' | 'ytmusic';
 type LibraryView = { type: 'root' } | { type: 'liked' } | { type: 'playlist'; id: string };
 
 interface LibraryScreenProps {
@@ -87,6 +89,16 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [aiOrganizeOpen, setAiOrganizeOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [ytConnected, setYtConnected] = useState(() => getYouTubeAuthSnapshot().connected);
+
+  useEffect(() => {
+    return subscribeYouTubeAuth((snap) => {
+      setYtConnected(snap.connected);
+      if (!snap.connected) {
+        setTab((prev) => (prev === 'ytmusic' ? 'collections' : prev));
+      }
+    });
+  }, []);
 
   useEffect(() => {
     if (!pendingPlaylistId) return;
@@ -518,6 +530,9 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
           { id: 'foryou' as LibraryTab, label: 'For You' },
           { id: 'downloads' as LibraryTab, label: `Downloads (${downloads.length})` },
           { id: 'local' as LibraryTab, label: `Local (${localTracks.length})` },
+          ...(ytConnected
+            ? [{ id: 'ytmusic' as LibraryTab, label: 'YouTube Music' }]
+            : []),
         ].map((item) => {
           const active = tab === item.id;
           return (
@@ -1227,6 +1242,9 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
           )}
         </section>
       )}
+
+      {/* TAB 5: Optional Device-Local YouTube Music Library (ONLY when connected) */}
+      {tab === 'ytmusic' && ytConnected && <YouTubeLibrarySection />}
 
       {/* Create Playlist Modal */}
       {showCreateModal && (

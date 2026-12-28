@@ -351,12 +351,37 @@ export interface LocalAudioPluginInterface {
   ): Promise<PluginListenerHandle>;
 }
 
+export interface YouTubeAuthLoginResult {
+  cancelled?: boolean;
+  cookie?: string;
+  visitorData?: string;
+  dataSyncId?: string;
+  accountName?: string;
+}
+
+export interface YouTubeAuthInnerTubeResult {
+  status: number;
+  data: string;
+}
+
+export interface YouTubeAuthPluginInterface {
+  login(): Promise<YouTubeAuthLoginResult>;
+  logout(): Promise<{ cleared: boolean }>;
+  innerTubePost(options: {
+    url: string;
+    body: Record<string, unknown>;
+    headers: Record<string, string>;
+    timeoutMs?: number;
+  }): Promise<YouTubeAuthInnerTubeResult>;
+}
+
 export const DisplayRefresh = registerPlugin<DisplayRefreshPluginInterface>('DisplayRefresh');
 export const LocalDownload = registerPlugin<LocalDownloadPluginInterface>('LocalDownload');
 export const NativeAudio = registerPlugin<NativeAudioPluginInterface>('NativeAudio');
 export const YouTubeCipher = registerPlugin<YouTubeCipherPluginInterface>('YouTubeCipher');
 export const VoiceInput = registerPlugin<VoiceInputPluginInterface>('VoiceInput');
 export const LocalAudio = registerPlugin<LocalAudioPluginInterface>('LocalAudio');
+export const YouTubeAuth = registerPlugin<YouTubeAuthPluginInterface>('YouTubeAuth');
 
 export function isPluginAvailable(name: string): boolean {
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable(name);
