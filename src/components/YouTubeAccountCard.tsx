@@ -10,10 +10,12 @@ import {
   setTwoWayLikeSync,
   subscribeYouTubeAuth,
   syncYouTubeLibraryNow,
+  testYouTubeHistorySync,
   type YouTubeAuthSnapshot,
 } from '../services/youtubeAuth';
 import { signOutAccount } from '../services/authService';
 import { useLibrary } from '../context/LibraryContext';
+import { usePlayer } from '../context/PlayerContext';
 
 /**
  * Optional, device-local YouTube Music account connection card.
@@ -21,8 +23,10 @@ import { useLibrary } from '../context/LibraryContext';
  */
 export function YouTubeAccountCard() {
   const { currentUser, showToast } = useLibrary();
+  const { currentTrack } = usePlayer();
   const [snap, setSnap] = useState<YouTubeAuthSnapshot>(() => getYouTubeAuthSnapshot());
   const [busy, setBusy] = useState(false);
+  const [testingHistory, setTestingHistory] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showTokenLogin, setShowTokenLogin] = useState(false);
   const [manualCookie, setManualCookie] = useState('');
@@ -135,6 +139,19 @@ export function YouTubeAccountCard() {
       showToast('YouTube Music disconnected');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleTestHistorySync = async () => {
+    if (testingHistory) return;
+    setTestingHistory(true);
+    try {
+      const status = await testYouTubeHistorySync(currentTrack);
+      showToast(status.text, {
+        variant: status.state === 'error' ? 'error' : 'default',
+      });
+    } finally {
+      setTestingHistory(false);
     }
   };
 
@@ -336,6 +353,21 @@ export function YouTubeAccountCard() {
             />
             <span className="relative inline-flex h-6 w-11 shrink-0 rounded-full bg-white/15 transition-colors peer-checked:bg-[var(--accent-primary)] after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-5" />
           </label>
+
+          <div className="flex items-center justify-between gap-2 px-0.5 -mt-1">
+            <p className="text-[10.5px] text-white/55 leading-snug truncate min-w-0 flex-1">
+              {snap.historyStatus?.text || 'No history ping sent yet'}
+            </p>
+            <button
+              type="button"
+              disabled={testingHistory || busy}
+              onClick={() => void handleTestHistorySync()}
+              className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/10 px-2 py-1 text-[10.5px] font-semibold text-white/85 disabled:opacity-50"
+            >
+              {testingHistory && <Loader2 className="w-3 h-3 animate-spin" />}
+              Test History Sync
+            </button>
+          </div>
 
           <div className="grid grid-cols-2 gap-2">
             <button

@@ -4,6 +4,7 @@ import type { BrowseCard } from './ytMusicBrowse';
 import { dedupeTracks } from '../utils/dedupe';
 import { decodeHtmlEntities, makeFallbackArtwork } from '../utils/format';
 import { YouTubeAuth } from './nativePlugins';
+import { searchYouTubeMusic } from './youtubeApi';
 
 // Strictly device-local keys — NEVER synced to Firebase/Firestore, NEVER exported in JSON backups, NEVER logged.
 const YT_SESSION_KEY = 'auralis_yt_auth_session_v1';
@@ -57,6 +58,15 @@ export interface YouTubeSyncDiagnostic {
   note?: string;
 }
 
+export interface YouTubeHistoryStatus {
+  text: string;
+  state: 'idle' | 'ok' | 'verified' | 'skipped' | 'error';
+  httpStatus?: number | null;
+  videoId?: string;
+  trackTitle?: string;
+  updatedAt: number;
+}
+
 export interface YouTubeAuthSnapshot {
   isNative: boolean;
   pluginAvailable: boolean;
@@ -71,6 +81,7 @@ export interface YouTubeAuthSnapshot {
   syncHistoryToYouTube: boolean;
   lastSyncedAt: number | null;
   lastDiag: YouTubeSyncDiagnostic | null;
+  historyStatus: YouTubeHistoryStatus | null;
   libraryRev: number;
 }
 
@@ -81,6 +92,7 @@ let expiredFlag = false;
 let syncingFlag = false;
 let statusMessage: string | null = null;
 let lastDiag: YouTubeSyncDiagnostic | null = null;
+let historyStatus: YouTubeHistoryStatus | null = null;
 let libraryRev = 0;
 let memLibCache: YouTubeLibraryCache | null = null;
 
@@ -216,8 +228,14 @@ export function getYouTubeAuthSnapshot(): YouTubeAuthSnapshot {
     syncHistoryToYouTube: prefs.syncHistoryToYouTube,
     lastSyncedAt: connected && session?.lastSyncedAt ? session.lastSyncedAt : null,
     lastDiag,
+    historyStatus: connected ? historyStatus : null,
     libraryRev,
   };
+}
+
+function setHistoryStatus(next: YouTubeHistoryStatus | null): void {
+  historyStatus = next;
+  emitChange();
 }
 
 function emitChange(): void {
@@ -354,11 +372,41 @@ async function buildAuthenticatedHeaders(
   return headers;
 }
 
+async function buildAuthenticatedStatsHeaders(
+  session: StoredYouTubeSession,
+  clientVersion: string,
+): Promise<Record<string, string> | null> {
+  const authHeader = await buildAuthorizationHeader(session.cookie);
+  if (!authHeader) return null;
+
+  const brandPageId = deriveBrandPageId(session.dataSyncId);
+  const headers: Record<string, string> = {
+    'User-Agent': DESKTOP_UA,
+    'Accept-Language': 'en-IN,en;q=0.9',
+    Origin: YTM_ORIGIN,
+    Referer: `${YTM_ORIGIN}/`,
+    'X-Origin': YTM_ORIGIN,
+    'X-Goog-AuthUser': '0',
+    'X-YouTube-Client-Name': '67',
+    'X-YouTube-Client-Version': clientVersion,
+    Cookie: session.cookie,
+    Authorization: authHeader,
+  };
+  if (brandPageId) {
+    headers['X-Goog-PageId'] = brandPageId;
+  }
+  if (session.visitorData) {
+    headers['X-Goog-Visitor-Id'] = session.visitorData;
+  }
+  return headers;
+}
+
 function markSessionExpired(): void {
   writeSession(null);
   writeLibCache(null);
   expiredFlag = true;
   syncingFlag = false;
+  historyStatus = null;
   statusMessage = 'Session expired — reconnect';
   emitChange();
 }
@@ -405,6 +453,7 @@ async function authenticatedInnerTubeCall(
     return { status: 0, data: null, loggedIn: false };
   }
 
+  const brandPageId = deriveBrandPageId(session.dataSyncId);
   const client: Record<string, unknown> = {
     clientName: 'WEB_REMIX',
     clientVersion,
@@ -415,12 +464,17 @@ async function authenticatedInnerTubeCall(
     client.visitorData = session.visitorData;
   }
 
+  const user: Record<string, unknown> = {
+    lockedSafetyMode: false,
+  };
+  if (brandPageId) {
+    user.onBehalfOfUser = brandPageId;
+  }
+
   const body: Record<string, unknown> = {
     context: {
       client,
-      user: {
-        lockedSafetyMode: false,
-      },
+      user,
     },
     ...payload,
   };
@@ -1260,6 +1314,7 @@ export function syncLikeToYouTube(track: Track, liked: boolean): void {
 interface ActivePlaybackTracking {
   videoId: string;
   trackId: string;
+  trackTitle: string;
   cpn: string;
   clientVersion: string;
   playbackUrl: string | null;
@@ -1272,7 +1327,50 @@ interface ActivePlaybackTracking {
   finalSent: boolean;
 }
 
+const YT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const saavnVideoIdCache = new Map<string, string | null>();
 let activePlaybackTracking: ActivePlaybackTracking | null = null;
+let sessionSeq = 0;
+
+function extractYouTubeVideoId(track: Track | null | undefined): string | null {
+  if (!track) return null;
+  const candidate = track.videoId?.trim();
+  if (candidate && YT_VIDEO_ID_RE.test(candidate)) return candidate;
+  if (track.source === 'youtube' && track.id?.startsWith('yt_')) {
+    const raw = track.id.slice(3).trim();
+    if (YT_VIDEO_ID_RE.test(raw)) return raw;
+  }
+  return null;
+}
+
+async function resolveVideoIdForHistory(track: Track): Promise<string | null> {
+  const direct = extractYouTubeVideoId(track);
+  if (direct) return direct;
+  if (track.source === 'local') return null;
+
+  const cacheKey = `${track.title.trim().toLowerCase()}::${(track.artist || '').split(',')[0].trim().toLowerCase()}`;
+  if (saavnVideoIdCache.has(cacheKey)) {
+    return saavnVideoIdCache.get(cacheKey) || null;
+  }
+
+  try {
+    const primaryArtist = (track.artist || '').split(',')[0].trim();
+    const q = primaryArtist ? `${track.title} ${primaryArtist}` : track.title;
+    const res = await searchYouTubeMusic(q, 'songs', { limit: 5 });
+    const match = (res.songs || [])
+      .map((s) => extractYouTubeVideoId(s))
+      .find((id): id is string => Boolean(id));
+    const chosen = match || null;
+    saavnVideoIdCache.set(cacheKey, chosen);
+    if (saavnVideoIdCache.size > 150) {
+      const oldestKey = saavnVideoIdCache.keys().next().value;
+      if (oldestKey) saavnVideoIdCache.delete(oldestKey);
+    }
+    return chosen;
+  } catch {
+    return null;
+  }
+}
 
 function generateCpn(): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
@@ -1292,6 +1390,7 @@ function rewriteTrackingUrl(
   videoId: string,
   cpn: string,
   clientVersion: string,
+  durationSec: number,
 ): string | null {
   if (!rawUrl) return null;
   try {
@@ -1299,6 +1398,7 @@ function rewriteTrackingUrl(
     if (parsed.hostname === 's.youtube.com') {
       parsed.hostname = 'music.youtube.com';
     }
+    // Preserve ALL signed query params (ei, of, vm, plid, etc.) untouched
     parsed.searchParams.set('cpn', cpn);
     parsed.searchParams.set('ver', '2');
     parsed.searchParams.set('c', 'WEB_REMIX');
@@ -1306,50 +1406,122 @@ function rewriteTrackingUrl(
     parsed.searchParams.set('ns', 'yt');
     parsed.searchParams.set('el', 'detailpage');
     parsed.searchParams.set('docid', videoId);
+    if (durationSec > 0) {
+      parsed.searchParams.set('len', String(Math.round(durationSec)));
+    }
     return parsed.toString();
   } catch {
     return null;
   }
 }
 
-async function sendAuthenticatedStatsPost(url: string): Promise<void> {
-  if (!isYouTubeConnected() || !readPrefs().syncHistoryToYouTube) return;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-  const session = readSession();
-  if (!session?.cookie) return;
-  const clientVersion = getDynamicClientVersion();
-  const headers = await buildAuthenticatedHeaders(session, clientVersion);
-  if (!headers) return;
+interface StatsPingResult {
+  status: number;
+  ok: boolean;
+}
 
-  // NOTE: YouTubeAuthPlugin.innerTubePost allowlists /youtubei/v1/ only, so api/stats/
-  // pings run via native CapacitorHttp.post (100% OTA-only, no android/ edit needed).
+async function sendAuthenticatedStatsGet(url: string): Promise<StatsPingResult> {
+  if (!isYouTubeConnected() || !readPrefs().syncHistoryToYouTube) {
+    return { status: 0, ok: false };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { status: 0, ok: false };
+  }
+  const session = readSession();
+  if (!session?.cookie) return { status: 0, ok: false };
+  const clientVersion = getDynamicClientVersion();
+  const headers = await buildAuthenticatedStatsHeaders(session, clientVersion);
+  if (!headers) return { status: 0, ok: false };
+
   try {
-    await CapacitorHttp.post({
+    if (isYouTubeAuthPluginAvailable()) {
+      try {
+        const res = await YouTubeAuth.innerTubeGet({
+          url,
+          headers,
+          timeoutMs: 10_000,
+        });
+        return { status: res.status, ok: res.status >= 200 && res.status < 300 };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err || '');
+        if (!/not implemented|unimplemented/i.test(msg)) {
+          return { status: 0, ok: false };
+        }
+      }
+    }
+    const res = await CapacitorHttp.get({
       url,
-      headers: {
-        ...headers,
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      data: '',
+      headers,
       connectTimeout: 8_000,
       readTimeout: 8_000,
     });
+    return { status: res.status, ok: res.status >= 200 && res.status < 300 };
   } catch {
-    // intentionally silent fire-and-forget
+    return { status: 0, ok: false };
   }
+}
+
+async function verifyVideoInYouTubeHistory(videoId: string): Promise<boolean> {
+  try {
+    const data = await authenticatedInnerTubePost('browse', { browseId: 'FEmusic_history' }, 10_000);
+    if (!data) return false;
+    const tracks = collectTracksFromResponse(data, 'YouTube History').slice(0, 15);
+    return tracks.some((t) => extractYouTubeVideoId(t) === videoId);
+  } catch {
+    return false;
+  }
+}
+
+function scheduleHistoryVerify(
+  tracking: ActivePlaybackTracking,
+  httpStatus: number,
+): void {
+  const shortTitle = tracking.trackTitle.slice(0, 28);
+  setHistoryStatus({
+    text: `Last history sync: ${shortTitle} (HTTP ${httpStatus})`,
+    state: 'ok',
+    httpStatus,
+    videoId: tracking.videoId,
+    trackTitle: tracking.trackTitle,
+    updatedAt: Date.now(),
+  });
+  setTimeout(() => {
+    void (async () => {
+      if (!isYouTubeConnected()) return;
+      const found = await verifyVideoInYouTubeHistory(tracking.videoId);
+      setHistoryStatus({
+        text: found
+          ? `Last history sync: ${shortTitle} (HTTP ${httpStatus} • verified)`
+          : `Last history sync: ${shortTitle} (HTTP ${httpStatus} • sent)`,
+        state: found ? 'verified' : 'ok',
+        httpStatus,
+        videoId: tracking.videoId,
+        trackTitle: tracking.trackTitle,
+        updatedAt: Date.now(),
+      });
+    })();
+  }, 6_000);
 }
 
 /**
  * Starts a background, fire-and-forget YouTube Music playbackTracking session.
  * NEVER passes cookies to audio stream resolution or ExoPlayer.
+ * For JioSaavn tracks without a videoId, resolves a matching 11-char YT videoId in background.
  */
 export function startYouTubePlaybackSession(track: Track): void {
+  const seq = ++sessionSeq;
   if (!isYouTubeConnected() || !readPrefs().syncHistoryToYouTube) {
     activePlaybackTracking = null;
     return;
   }
-  if (track.source !== 'youtube' || !track.videoId) {
+  if (track.source === 'local') {
     activePlaybackTracking = null;
+    setHistoryStatus({
+      text: 'Skipped: local audio file',
+      state: 'skipped',
+      trackTitle: track.title,
+      updatedAt: Date.now(),
+    });
     return;
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -1357,46 +1529,98 @@ export function startYouTubePlaybackSession(track: Track): void {
     return;
   }
 
-  const videoId = track.videoId.trim();
-  const cpn = generateCpn();
-  const clientVersion = getDynamicClientVersion();
-  const tracking: ActivePlaybackTracking = {
-    videoId,
-    trackId: track.id,
-    cpn,
-    clientVersion,
-    playbackUrl: null,
-    watchtimeUrl: null,
-    playbackSent: false,
-    lastWatchtimeAtSec: 0,
-    lastWatchtimeReportedSec: 0,
-    lastTimeSec: 0,
-    durationSec: track.durationSec || 0,
-    finalSent: false,
-  };
-  activePlaybackTracking = tracking;
+  activePlaybackTracking = null;
 
   void (async () => {
-    const playerData = await authenticatedInnerTubePost('player', { videoId }, 10_000);
-    if (!playerData || activePlaybackTracking !== tracking) return;
-    const pt = playerData.playbackTracking as
+    const videoId = await resolveVideoIdForHistory(track);
+    if (seq !== sessionSeq) return;
+    if (!videoId) {
+      setHistoryStatus({
+        text: `Skipped: no YT videoId for ${track.title.slice(0, 22)}`,
+        state: 'skipped',
+        trackTitle: track.title,
+        updatedAt: Date.now(),
+      });
+      return;
+    }
+
+    const cpn = generateCpn();
+    const clientVersion = getDynamicClientVersion();
+    const durSec = track.durationSec || 0;
+    const tracking: ActivePlaybackTracking = {
+      videoId,
+      trackId: track.id,
+      trackTitle: track.title || 'Track',
+      cpn,
+      clientVersion,
+      playbackUrl: null,
+      watchtimeUrl: null,
+      playbackSent: false,
+      lastWatchtimeAtSec: 0,
+      lastWatchtimeReportedSec: 0,
+      lastTimeSec: 0,
+      durationSec: durSec,
+      finalSent: false,
+    };
+    activePlaybackTracking = tracking;
+
+    const playerRes = await authenticatedInnerTubeCall(
+      'player',
+      {
+        videoId,
+        contentCheckOk: true,
+        racyCheckOk: true,
+      },
+      10_000,
+    );
+    if (seq !== sessionSeq || activePlaybackTracking !== tracking) return;
+    if (!playerRes.data) {
+      setHistoryStatus({
+        text: `Failed: /player HTTP ${playerRes.status || 'err'}`,
+        state: 'error',
+        httpStatus: playerRes.status || null,
+        videoId,
+        trackTitle: tracking.trackTitle,
+        updatedAt: Date.now(),
+      });
+      return;
+    }
+
+    const pt = playerRes.data.playbackTracking as
       | {
           videostatsPlaybackUrl?: { baseUrl?: string };
           videostatsWatchtimeUrl?: { baseUrl?: string };
         }
       | undefined;
+    const realDur =
+      Number((playerRes.data.videoDetails as { lengthSeconds?: string } | undefined)?.lengthSeconds) ||
+      tracking.durationSec;
+    if (realDur > 0) tracking.durationSec = realDur;
+
     tracking.playbackUrl = rewriteTrackingUrl(
       pt?.videostatsPlaybackUrl?.baseUrl,
       videoId,
       cpn,
       clientVersion,
+      tracking.durationSec,
     );
     tracking.watchtimeUrl = rewriteTrackingUrl(
       pt?.videostatsWatchtimeUrl?.baseUrl,
       videoId,
       cpn,
       clientVersion,
+      tracking.durationSec,
     );
+
+    if (!tracking.playbackUrl) {
+      setHistoryStatus({
+        text: `Skipped: no tracking URL for ${tracking.trackTitle.slice(0, 20)}`,
+        state: 'skipped',
+        videoId,
+        trackTitle: tracking.trackTitle,
+        updatedAt: Date.now(),
+      });
+    }
   })().catch(() => {
     // silent
   });
@@ -1422,7 +1646,7 @@ function sendWatchtimePing(
     url.searchParams.set('len', String(len));
     url.searchParams.set('state', state);
     if (isFinal) url.searchParams.set('final', '1');
-    void sendAuthenticatedStatsPost(url.toString());
+    void sendAuthenticatedStatsGet(url.toString());
   } catch {
     // silent
   }
@@ -1441,16 +1665,29 @@ export function reportYouTubePlaybackProgress(
   tracking.lastTimeSec = currentTimeSec;
   if (durationSec > 0) tracking.durationSec = durationSec;
 
-  // Send playback ping once after ~6s of listening (adds song to official YT Music History)
-  if (!tracking.playbackSent && accumulatedSec >= 6 && tracking.playbackUrl) {
+  // Send authenticated GET api/stats/playback ping after ~5s of real listening
+  if (!tracking.playbackSent && accumulatedSec >= 5 && tracking.playbackUrl) {
     tracking.playbackSent = true;
-    void sendAuthenticatedStatsPost(tracking.playbackUrl);
+    void sendAuthenticatedStatsGet(tracking.playbackUrl).then((res) => {
+      if (res.ok) {
+        scheduleHistoryVerify(tracking, res.status);
+      } else {
+        setHistoryStatus({
+          text: `Failed: HTTP ${res.status || 'network'}`,
+          state: 'error',
+          httpStatus: res.status || null,
+          videoId: tracking.videoId,
+          trackTitle: tracking.trackTitle,
+          updatedAt: Date.now(),
+        });
+      }
+    });
   }
 
-  // Send watchtime ping at ~30s played (and every 60s thereafter)
+  // Send authenticated GET api/stats/watchtime ping at ~20s played (and every 30s thereafter)
   if (
     tracking.watchtimeUrl &&
-    accumulatedSec >= 30 &&
+    accumulatedSec >= 20 &&
     accumulatedSec - tracking.lastWatchtimeReportedSec >= 30
   ) {
     tracking.lastWatchtimeReportedSec = accumulatedSec;
@@ -1480,11 +1717,172 @@ export function reportYouTubePlaybackEvent(
 
   // 'ended' or 'skipped'
   tracking.finalSent = true;
-  if (!tracking.playbackSent && t >= 6 && tracking.playbackUrl) {
+  if (!tracking.playbackSent && t >= 5 && tracking.playbackUrl) {
     tracking.playbackSent = true;
-    void sendAuthenticatedStatsPost(tracking.playbackUrl);
+    void sendAuthenticatedStatsGet(tracking.playbackUrl).then((res) => {
+      if (res.ok) {
+        scheduleHistoryVerify(tracking, res.status);
+      }
+    });
   }
   if (t >= 3 && tracking.watchtimeUrl) {
     sendWatchtimePing(tracking, 'ended', t, true);
   }
+}
+
+/**
+ * One-tap diagnostic triggered from Settings -> YouTube Music -> "Test History Sync".
+ * Uses the active track (or a cached YT track) to send a real authenticated GET playback ping
+ * and verifies whether YouTube accepts it in FEmusic_history.
+ */
+export async function testYouTubeHistorySync(
+  activeTrack?: Track | null,
+): Promise<YouTubeHistoryStatus> {
+  const now = Date.now();
+  if (!isYouTubeConnected()) {
+    const s: YouTubeHistoryStatus = {
+      text: 'Skipped: YouTube Music not connected',
+      state: 'skipped',
+      updatedAt: now,
+    };
+    setHistoryStatus(s);
+    return s;
+  }
+  if (!readPrefs().syncHistoryToYouTube) {
+    const s: YouTubeHistoryStatus = {
+      text: 'Skipped: Sync History toggle is OFF',
+      state: 'skipped',
+      updatedAt: now,
+    };
+    setHistoryStatus(s);
+    return s;
+  }
+  if (!isYouTubeAuthPluginAvailable() || typeof YouTubeAuth.innerTubeGet !== 'function') {
+    const s: YouTubeHistoryStatus = {
+      text: 'Needs v1.5.4 APK (innerTubeGet plugin missing)',
+      state: 'error',
+      updatedAt: now,
+    };
+    setHistoryStatus(s);
+    return s;
+  }
+
+  const cache = readLibCache();
+  const sampleTrack =
+    activeTrack && activeTrack.source !== 'local'
+      ? activeTrack
+      : cache?.likedTracks?.[0] || cache?.homeTracks?.[0] || cache?.historyTracks?.[0] || null;
+
+  if (!sampleTrack) {
+    const s: YouTubeHistoryStatus = {
+      text: 'Skipped: play any song first or tap Sync Now',
+      state: 'skipped',
+      updatedAt: now,
+    };
+    setHistoryStatus(s);
+    return s;
+  }
+
+  const videoId = await resolveVideoIdForHistory(sampleTrack);
+  if (!videoId) {
+    const s: YouTubeHistoryStatus = {
+      text: 'Skipped: no YT videoId',
+      state: 'skipped',
+      trackTitle: sampleTrack.title,
+      updatedAt: now,
+    };
+    setHistoryStatus(s);
+    return s;
+  }
+
+  const cpn = generateCpn();
+  const clientVersion = getDynamicClientVersion();
+  const playerRes = await authenticatedInnerTubeCall(
+    'player',
+    {
+      videoId,
+      contentCheckOk: true,
+      racyCheckOk: true,
+    },
+    10_000,
+  );
+
+  if (!playerRes.data) {
+    const s: YouTubeHistoryStatus = {
+      text: `Failed: /player HTTP ${playerRes.status || 'network'}`,
+      state: 'error',
+      httpStatus: playerRes.status || null,
+      videoId,
+      trackTitle: sampleTrack.title,
+      updatedAt: Date.now(),
+    };
+    setHistoryStatus(s);
+    return s;
+  }
+
+  const pt = playerRes.data.playbackTracking as
+    | { videostatsPlaybackUrl?: { baseUrl?: string } }
+    | undefined;
+  const dur =
+    Number((playerRes.data.videoDetails as { lengthSeconds?: string } | undefined)?.lengthSeconds) ||
+    sampleTrack.durationSec ||
+    0;
+  const pingUrl = rewriteTrackingUrl(
+    pt?.videostatsPlaybackUrl?.baseUrl,
+    videoId,
+    cpn,
+    clientVersion,
+    dur,
+  );
+
+  if (!pingUrl) {
+    const s: YouTubeHistoryStatus = {
+      text: 'Failed: /player returned no playbackTracking URL',
+      state: 'error',
+      videoId,
+      trackTitle: sampleTrack.title,
+      updatedAt: Date.now(),
+    };
+    setHistoryStatus(s);
+    return s;
+  }
+
+  const pingRes = await sendAuthenticatedStatsGet(pingUrl);
+  const shortTitle = sampleTrack.title.slice(0, 24);
+  if (!pingRes.ok) {
+    const s: YouTubeHistoryStatus = {
+      text: `Failed: HTTP ${pingRes.status || 'network'}`,
+      state: 'error',
+      httpStatus: pingRes.status || null,
+      videoId,
+      trackTitle: sampleTrack.title,
+      updatedAt: Date.now(),
+    };
+    setHistoryStatus(s);
+    return s;
+  }
+
+  setHistoryStatus({
+    text: `Last history sync: ${shortTitle} (HTTP ${pingRes.status} • checking…)`,
+    state: 'ok',
+    httpStatus: pingRes.status,
+    videoId,
+    trackTitle: sampleTrack.title,
+    updatedAt: Date.now(),
+  });
+
+  await new Promise((r) => setTimeout(r, 5_000));
+  const verified = await verifyVideoInYouTubeHistory(videoId);
+  const finalStatus: YouTubeHistoryStatus = {
+    text: verified
+      ? `Last history sync: ${shortTitle} (HTTP ${pingRes.status} • verified)`
+      : `Last history sync: ${shortTitle} (HTTP ${pingRes.status} • sent)`,
+    state: verified ? 'verified' : 'ok',
+    httpStatus: pingRes.status,
+    videoId,
+    trackTitle: sampleTrack.title,
+    updatedAt: Date.now(),
+  };
+  setHistoryStatus(finalStatus);
+  return finalStatus;
 }

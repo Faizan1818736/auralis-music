@@ -106,6 +106,13 @@ public class YouTubeAuthPlugin extends Plugin {
             || rawUrl.startsWith("https://www.youtube.com/youtubei/v1/");
     }
 
+    private boolean isAllowedStatsUrl(String rawUrl) {
+        if (rawUrl == null) return false;
+        return rawUrl.startsWith("https://music.youtube.com/api/stats/")
+            || rawUrl.startsWith("https://www.youtube.com/api/stats/")
+            || rawUrl.startsWith("https://s.youtube.com/api/stats/");
+    }
+
     private boolean isPlayStoreOrAppRedirect(String url) {
         if (url == null || url.isEmpty()) return false;
         String lower = url.toLowerCase();
@@ -692,6 +699,79 @@ public class YouTubeAuthPlugin extends Plugin {
                         String line;
                         while ((line = reader.readLine()) != null) {
                             sb.append(line);
+                        }
+                    }
+                }
+
+                JSObject res = new JSObject();
+                res.put("status", status);
+                res.put("data", sb.toString());
+                call.resolve(res);
+            } catch (Throwable e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Network error");
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void innerTubeGet(PluginCall call) {
+        String urlStr = call.getString("url", "");
+        if (!isAllowedStatsUrl(urlStr)) {
+            call.reject("Disallowed stats endpoint URL");
+            return;
+        }
+        JSObject headersObj = call.getObject("headers");
+        int timeoutMs = Math.max(5000, call.getInt("timeoutMs", 10000));
+
+        executor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(urlStr);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(timeoutMs);
+                conn.setDoOutput(false);
+                conn.setUseCaches(false);
+                conn.setInstanceFollowRedirects(true);
+
+                if (headersObj != null) {
+                    Iterator<String> keys = headersObj.keys();
+                    while (keys.hasNext()) {
+                        String key = keys.next();
+                        if (key == null) continue;
+                        String lower = key.toLowerCase();
+                        if ("content-type".equals(lower) || "content-length".equals(lower)) {
+                            continue;
+                        }
+                        String val = headersObj.optString(key, null);
+                        if (val != null && !val.isEmpty()) {
+                            conn.setRequestProperty(key, val);
+                        }
+                    }
+                }
+
+                int status = conn.getResponseCode();
+                StringBuilder sb = new StringBuilder();
+                if (status != HttpURLConnection.HTTP_NO_CONTENT) {
+                    InputStream stream = status >= 200 && status < 400
+                        ? conn.getInputStream()
+                        : conn.getErrorStream();
+                    if (stream != null) {
+                        try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(stream, StandardCharsets.UTF_8)
+                        )) {
+                            String line;
+                            while ((line = reader.readLine()) != null) {
+                                sb.append(line);
+                            }
                         }
                     }
                 }

@@ -373,6 +373,11 @@ export interface YouTubeAuthPluginInterface {
     headers: Record<string, string>;
     timeoutMs?: number;
   }): Promise<YouTubeAuthInnerTubeResult>;
+  innerTubeGet(options: {
+    url: string;
+    headers: Record<string, string>;
+    timeoutMs?: number;
+  }): Promise<YouTubeAuthInnerTubeResult>;
 }
 
 export const DisplayRefresh = registerPlugin<DisplayRefreshPluginInterface>('DisplayRefresh');
