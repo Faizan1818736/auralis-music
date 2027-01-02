@@ -8,6 +8,7 @@ import {
   FIREBASE_PROJECT_ID,
   FIRESTORE_DATABASE_ID,
 } from './firebaseConfig';
+import { isYouTubeConnected } from './youtubeAuth';
 
 export const CLOUD_SYNC_EVENT = 'auralis:cloud-sync-applied';
 const LAST_SYNCED_KEY = 'auralis_cloud_last_synced_at';
@@ -753,6 +754,7 @@ function applySnapshotToLocalStorage(snap: SyncPayload): void {
 export async function syncWithCloud(
   options: { mergeCloud?: boolean; manual?: boolean } = {},
 ): Promise<void> {
+  if (isYouTubeConnected()) return;
   const user = auth.currentUser;
   if (!user) return;
   if (activeSyncPromise) return activeSyncPromise;
@@ -908,6 +910,7 @@ export async function syncWithCloud(
 }
 
 export function scheduleCloudPush(opts?: { prefsChanged?: boolean }): void {
+  if (isYouTubeConnected()) return;
   if (!auth.currentUser) return;
   if (isApplyingRemoteData || Date.now() < suppressPushUntil) return;
   if (opts?.prefsChanged) {
@@ -927,6 +930,7 @@ export function scheduleCloudPush(opts?: { prefsChanged?: boolean }): void {
   const waitMs = Math.max(DEBOUNCE_MS, MIN_AUTO_PUSH_INTERVAL_MS - elapsed);
   debounceTimer = window.setTimeout(() => {
     debounceTimer = null;
+    if (isYouTubeConnected()) return;
     if (getQuotaPausedUntil() > Date.now()) return;
     lastAutoPushAttemptAt = Date.now();
     void syncWithCloud({ mergeCloud: false, manual: false });
@@ -934,6 +938,13 @@ export function scheduleCloudPush(opts?: { prefsChanged?: boolean }): void {
 }
 
 export function flushPendingCloudPush(): void {
+  if (isYouTubeConnected()) {
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    return;
+  }
   if (debounceTimer !== null) {
     window.clearTimeout(debounceTimer);
     debounceTimer = null;
@@ -960,7 +971,7 @@ export function setCloudSyncUser(user: User | null): void {
       : 'idle',
     errorMessage: user && quotaPaused ? QUOTA_MESSAGE : null,
   });
-  if (user && prevUid !== nextUid) {
+  if (user && prevUid !== nextUid && !isYouTubeConnected()) {
     void syncWithCloud({ mergeCloud: true, manual: false });
   }
   if (!user && debounceTimer !== null) {

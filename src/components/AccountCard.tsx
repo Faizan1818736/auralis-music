@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertCircle, Clock, Cloud, CloudOff, Loader2, LogOut, RefreshCw } from 'lucide-react';
 import { useLibrary } from '../context/LibraryContext';
 import { signOutAccount } from '../services/authService';
@@ -7,6 +7,11 @@ import {
   getCloudSyncStatus,
   syncWithCloud,
 } from '../services/cloudSyncService';
+import {
+  disconnectYouTubeMusic,
+  getYouTubeAuthSnapshot,
+  subscribeYouTubeAuth,
+} from '../services/youtubeAuth';
 import { triggerHaptic } from '../utils/haptics';
 import { UserAvatar } from './UserAvatar';
 
@@ -24,7 +29,85 @@ function formatLastSynced(ts: number | null): string {
 export function AccountCard() {
   const { currentUser, cloudSync, openAccountModal, showToast } = useLibrary();
   const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [confirmSwitchToFirebase, setConfirmSwitchToFirebase] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [ytConnected, setYtConnected] = useState(() => getYouTubeAuthSnapshot().connected);
+
+  useEffect(() => subscribeYouTubeAuth((s) => setYtConnected(s.connected)), []);
+
+  const handleSwitchToFirebase = async () => {
+    setSwitching(true);
+    triggerHaptic('medium');
+    try {
+      await disconnectYouTubeMusic();
+      setConfirmSwitchToFirebase(false);
+      if (currentUser) {
+        await syncWithCloud({ mergeCloud: true, manual: true });
+        showToast('Switched to Auralis Cloud (Firebase)');
+      } else {
+        openAccountModal();
+      }
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  // Muted state when YouTube Music is the active account mode
+  if (ytConnected) {
+    return (
+      <section className="ios-surface rounded-[26px] p-4 space-y-2.5 opacity-85">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-white/[0.06] border border-white/10 flex items-center justify-center text-white/50 shrink-0">
+              <CloudOff className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display text-[14.5px] font-bold text-white/85 leading-tight truncate">
+                Auralis Cloud (Firebase)
+              </h2>
+              <p className="text-[11px] text-white/55 truncate mt-0.5">
+                Paused while YouTube Music is connected
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setConfirmSwitchToFirebase((v) => !v)}
+            className="shrink-0 whitespace-nowrap rounded-full bg-white/[0.09] hover:bg-white/[0.15] border border-white/12 px-3 py-1.5 text-[11.5px] font-semibold text-white active:scale-95 transition-transform"
+          >
+            Switch to Firebase
+          </button>
+        </div>
+
+        {confirmSwitchToFirebase && (
+          <div className="rounded-2xl bg-black/40 border border-white/10 p-3 space-y-2.5">
+            <p className="text-[11.5px] text-white/85 leading-snug">
+              Signing into Auralis Cloud (Firebase) will disconnect YouTube Music so both accounts
+              don&apos;t clash.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmSwitchToFirebase(false)}
+                className="rounded-xl bg-white/10 hover:bg-white/15 py-2 text-[11.5px] font-semibold text-white/85"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={switching}
+                onClick={() => void handleSwitchToFirebase()}
+                className="rounded-xl bg-accent py-2 text-[11.5px] font-bold disabled:opacity-50"
+              >
+                {switching ? 'Switching…' : 'Switch to Firebase'}
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+    );
+  }
 
   const handleSyncNow = async () => {
     if (cloudSync.status === 'syncing') return;

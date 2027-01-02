@@ -36,6 +36,11 @@ import {
 } from '../services/statsStore';
 import { isStreamUrlExpired, resetYouTubeSessionState } from '../services/youtubeApi';
 import {
+  reportYouTubePlaybackEvent,
+  reportYouTubePlaybackProgress,
+  startYouTubePlaybackSession,
+} from '../services/youtubeAuth';
+import {
   clearEarlySkip,
   dismissTrack,
   filterAndRankTracks,
@@ -525,6 +530,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         tracker.accumulatedSec += delta;
         const dur = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : active.durationSec;
         const threshold = dur > 0 && dur < 60 ? Math.max(8, dur * 0.5) : 30;
+
+        reportYouTubePlaybackProgress(active, t, dur || active.durationSec, tracker.accumulatedSec);
 
         if (!tracker.recordedPlay && tracker.accumulatedSec >= threshold) {
           tracker.recordedPlay = true;
@@ -1133,6 +1140,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
       setCurrentTrack(track);
       recordRecentPlay(track);
+      startYouTubePlaybackSession(track);
 
       // Immediately start 3-way recommendation fill (YT Radio / Spotify-Style ReccoBeats / Hybrid)
       const sourceMode = stateRef.current.settings.sourceMode || 'both';
@@ -1199,6 +1207,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setCurrentIndex(0);
         setCurrentTrack(shuffledQueue[0]);
         recordRecentPlay(shuffledQueue[0]);
+        startYouTubePlaybackSession(shuffledQueue[0]);
         await startStream(shuffledQueue[0], true);
         return;
       }
@@ -1223,6 +1232,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setCurrentIndex(idx);
       setCurrentTrack(target);
       recordRecentPlay(target);
+      startYouTubePlaybackSession(target);
       await startStream(target, true);
     },
     [recordRecentPlay, startStream],
@@ -1231,6 +1241,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const playNextTrack = useCallback(() => {
     const active = stateRef.current.currentTrack;
     const tracker = listenTrackerRef.current;
+    const elapsed = getActiveTime();
+    if (active) {
+      reportYouTubePlaybackEvent('skipped', elapsed);
+    }
     if (
       active &&
       tracker.trackId === active.id &&
@@ -1247,7 +1261,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const rep = repeatModeRef.current;
     if (q.length === 0) return;
 
-    const elapsed = getActiveTime();
     if (idx >= 0 && q[idx] && elapsed > 0.5 && elapsed <= 15) {
       recordEarlySkip(q[idx]);
     }
@@ -1291,6 +1304,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [getActiveTime, notifyStatsChanged, playIndex]);
 
   const handleTrackEnded = useCallback(() => {
+    reportYouTubePlaybackEvent('ended', getActiveTime());
     // End of Current Track Sleep Timer pauses cleanly right when the active song finishes
     if (sleepTimerService.consumeTrackEnded()) {
       if (activeEngineRef.current === 'native') {
@@ -1338,7 +1352,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       }
       setIsPlaying(false);
     }
-  }, [playIndex, showToast, startStream]);
+  }, [getActiveTime, playIndex, showToast, startStream]);
   handleTrackEndedRef.current = handleTrackEnded;
 
   const seekTo = useCallback(
@@ -1428,13 +1442,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [startStream]);
 
   const pausePlayback = useCallback(() => {
+    reportYouTubePlaybackEvent('paused', getActiveTime());
     if (activeEngineRef.current === 'native') {
       NativeAudio.pause().catch(() => {});
     } else {
       audioRef.current?.pause();
     }
     setIsPlaying(false);
-  }, []);
+  }, [getActiveTime]);
 
   const togglePlayPause = useCallback(() => {
     if (!stateRef.current.currentTrack) return;
@@ -1673,6 +1688,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           }
 
           const syncedTrack = resolvedQueueTracksRef.current.get(incomingId) || q[nextIdx];
+          if (curTrack && curTrack.id !== syncedTrack.id) {
+            reportYouTubePlaybackEvent('ended', curTrack.durationSec || nativeTimeRef.current);
+          }
+          startYouTubePlaybackSession(syncedTrack);
           nativeHasMediaRef.current = true;
           nativeLoadedTrackIdRef.current = syncedTrack.id;
           currentIndexRef.current = nextIdx;

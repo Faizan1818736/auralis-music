@@ -35,6 +35,7 @@ import {
   type VoiceSessionController,
 } from '../services/voiceInput';
 import { TrackArtwork } from './TrackArtwork';
+import { getCachedYouTubeLibrary, isYouTubeConnected } from '../services/youtubeAuth';
 
 interface AiDjModalProps {
   isOpen: boolean;
@@ -112,7 +113,7 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
 
-  // Build compact history context (up to 120 unique tracks: play history + Speed Dial + liked + recents)
+  // Build compact history context (up to 120 unique tracks: play history + Speed Dial + liked + recents + optional YT Music)
   const historyBundle = useMemo(() => {
     const trackMap = new Map<string, Track>();
     const playCounts = new Map<string, number>();
@@ -126,7 +127,19 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
       }
     }
 
-    for (const t of [...pinnedTracks, ...likedSongs, ...recentlyPlayed]) {
+    const ytCache = isYouTubeConnected() ? getCachedYouTubeLibrary() : null;
+    const extraTracks = ytCache
+      ? [
+          ...pinnedTracks,
+          ...ytCache.historyTracks,
+          ...ytCache.likedTracks,
+          ...ytCache.homeTracks,
+          ...likedSongs,
+          ...recentlyPlayed,
+        ]
+      : [...pinnedTracks, ...likedSongs, ...recentlyPlayed];
+
+    for (const t of extraTracks) {
       if (!t?.id) continue;
       if (!trackMap.has(t.id)) {
         trackMap.set(t.id, t);
@@ -151,7 +164,7 @@ export function AiDjModal({ isOpen, onClose, onGoToSettings }: AiDjModalProps) {
       .join(', ');
 
     return { trackMap, compact, topArtistsSummary };
-  }, [statsRevision, pinnedTracks, likedSongs, recentlyPlayed]);
+  }, [statsRevision, pinnedTracks, likedSongs, recentlyPlayed, isOpen]);
 
   const stopSpeech = useCallback(() => {
     try {

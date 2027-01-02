@@ -11,6 +11,7 @@ import {
 } from '../services/authService';
 import { useBackHandler } from '../utils/backNavigation';
 import { triggerHaptic } from '../utils/haptics';
+import { disconnectYouTubeMusic, isYouTubeConnected } from '../services/youtubeAuth';
 
 interface AccountModalProps {
   isOpen: boolean;
@@ -29,6 +30,7 @@ export function AccountModal({ isOpen, onClose, onSuccess }: AccountModalProps) 
   const [error, setError] = useState<string | null>(null);
   const [rawError, setRawError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [confirmDisconnectYt, setConfirmDisconnectYt] = useState<'google' | 'email' | null>(null);
 
   useBackHandler(isOpen, 120, () => {
     onClose();
@@ -37,7 +39,7 @@ export function AccountModal({ isOpen, onClose, onSuccess }: AccountModalProps) 
 
   if (!isOpen) return null;
 
-  const handleGoogle = async () => {
+  const performGoogleSignIn = async () => {
     setError(null);
     setRawError(null);
     setNotice(null);
@@ -59,14 +61,9 @@ export function AccountModal({ isOpen, onClose, onSuccess }: AccountModalProps) 
     }
   };
 
-  const handleEmailSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const performEmailSignIn = async () => {
     setError(null);
     setNotice(null);
-    if (!email.trim() || !password) {
-      setError('Enter both email and password.');
-      return;
-    }
     setBusy('email');
     triggerHaptic('light');
     try {
@@ -83,6 +80,35 @@ export function AccountModal({ isOpen, onClose, onSuccess }: AccountModalProps) 
     } finally {
       setBusy(null);
     }
+  };
+
+  const handleGoogle = () => {
+    if (isYouTubeConnected()) {
+      setConfirmDisconnectYt('google');
+      return;
+    }
+    void performGoogleSignIn();
+  };
+
+  const handleEmailSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !password) {
+      setError('Enter both email and password.');
+      return;
+    }
+    if (isYouTubeConnected()) {
+      setConfirmDisconnectYt('email');
+      return;
+    }
+    void performEmailSignIn();
+  };
+
+  const handleConfirmDisconnectYtAndSignIn = async () => {
+    const mode = confirmDisconnectYt;
+    setConfirmDisconnectYt(null);
+    await disconnectYouTubeMusic();
+    if (mode === 'google') await performGoogleSignIn();
+    else if (mode === 'email') await performEmailSignIn();
   };
 
   const handleResetPassword = async () => {
@@ -143,6 +169,35 @@ export function AccountModal({ isOpen, onClose, onSuccess }: AccountModalProps) 
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Confirm disconnecting YouTube Music before Firebase sign-in */}
+        {confirmDisconnectYt && (
+          <div className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3.5 space-y-2.5">
+            <p className="text-[12.5px] font-bold text-amber-100 leading-snug">
+              Switch to Firebase Cloud Sync?
+            </p>
+            <p className="text-[11.5px] text-white/75 leading-relaxed">
+              Only one account mode can be active at a time. Continuing will disconnect YouTube Music from this device (without affecting your Google account) and sign into Firebase.
+            </p>
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setConfirmDisconnectYt(null)}
+                className="flex-1 rounded-xl border border-white/15 bg-white/5 py-2 text-[12px] font-bold text-white/80 hover:bg-white/10"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void handleConfirmDisconnectYtAndSignIn()}
+                className="flex-1 rounded-xl bg-amber-400 py-2 text-[12px] font-bold text-black active:scale-[0.98] transition-transform disabled:opacity-60"
+              >
+                Disconnect YT & Sign In
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Continue with Google */}
         <button

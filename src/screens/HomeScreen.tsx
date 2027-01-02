@@ -38,7 +38,11 @@ import {
 } from '../services/statsStore';
 import {
   fetchAuthenticatedHomePicks,
+  getCachedYouTubeLibrary,
+  getYouTubeAuthSnapshot,
   isYouTubeConnected,
+  subscribeYouTubeAuth,
+  type YouTubeLibraryCache,
 } from '../services/youtubeAuth';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
@@ -343,6 +347,10 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const [aiDjOpen, setAiDjOpen] = useState(false);
   const [dialPage, setDialPage] = useState(0);
   const [niRev, setNiRev] = useState<number>(() => getNotInterestedRevision());
+  const [ytSnap, setYtSnap] = useState(() => getYouTubeAuthSnapshot());
+  const [ytCache, setYtCache] = useState<YouTubeLibraryCache | null>(() =>
+    getCachedYouTubeLibrary(),
+  );
 
   // Pull-to-refresh refs (zero React re-renders during drag)
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -360,6 +368,12 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   });
 
   useEffect(() => subscribeNotInterested(setNiRev), []);
+  useEffect(() => {
+    return subscribeYouTubeAuth((snap) => {
+      setYtSnap(snap);
+      setYtCache(snap.connected ? getCachedYouTubeLibrary() : null);
+    });
+  }, []);
 
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
@@ -507,9 +521,21 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     void loadCapsule(id, false);
   };
 
+  const ytConnected = ytSnap.connected;
+  const ytPersonalTracks = useMemo(() => {
+    if (!ytConnected || !ytCache) return [] as Track[];
+    return dedupeTracks([
+      ...(ytCache.homeTracks || []),
+      ...(ytCache.historyTracks || []),
+      ...(ytCache.likedTracks || []),
+    ]);
+  }, [ytConnected, ytCache]);
+
   const hasPersonalData = useMemo(
-    () => hasPersonalHistory(pinnedTracks, likedSongs, recentlyPlayed),
-    [pinnedTracks, likedSongs, recentlyPlayed, statsRevision],
+    () =>
+      hasPersonalHistory(pinnedTracks, likedSongs, recentlyPlayed) ||
+      ytPersonalTracks.length > 0,
+    [pinnedTracks, likedSongs, recentlyPlayed, statsRevision, ytPersonalTracks.length],
   );
 
   const topTracks = useMemo(
@@ -530,6 +556,15 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       (sourceMode === 'both' ||
         t.source === 'local' ||
         (sourceMode === 'youtube' ? t.source === 'youtube' : t.source === 'saavn'));
+    if (ytConnected && ytCache && ytPersonalTracks.length > 0) {
+      const pinned = pinnedTracks.filter(allowed);
+      const ytSeed = dedupeTracks([
+        ...(ytCache.homeTracks || []),
+        ...(ytCache.historyTracks || []),
+        ...(ytCache.likedTracks || []),
+      ]).filter(allowed);
+      return dedupeTracks([...pinned, ...ytSeed, ...recentlyPlayed.filter(allowed)]).slice(0, 27);
+    }
     return dedupeTracks(
       buildSmartSpeedDialTracks({
         pinnedTracks: pinnedTracks.filter(allowed),
@@ -539,7 +574,18 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         limit: 27,
       }),
     );
-  }, [hasPersonalData, pinnedTracks, likedSongs, recentlyPlayed, statsRevision, sourceMode, niRev]);
+  }, [
+    hasPersonalData,
+    pinnedTracks,
+    likedSongs,
+    recentlyPlayed,
+    statsRevision,
+    sourceMode,
+    niRev,
+    ytConnected,
+    ytCache,
+    ytPersonalTracks.length,
+  ]);
 
   const speedDialPages = useMemo(() => {
     const pages: Track[][] = [];
@@ -553,9 +599,13 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const mixCards = useMemo<BrowseCard[]>(() => {
     const cards: BrowseCard[] = [];
     const indiaPool = filterAndRankTracks(discovery?.indiaTopSongs || []);
-    const personalPool = dedupeTracks([...topTracks, ...likedSongs, ...recentlyPlayed]).filter(
-      (t) => !isTrackDismissed(t),
-    );
+    const activeLikedPool = ytConnected && ytCache?.likedTracks?.length ? ytCache.likedTracks : likedSongs;
+    const personalPool = dedupeTracks([
+      ...ytPersonalTracks,
+      ...topTracks,
+      ...activeLikedPool,
+      ...recentlyPlayed,
+    ]).filter((t) => !isTrackDismissed(t));
     const joinArtists = (list: Track[], fallback: string) => {
       const names = Array.from(
         new Set(
@@ -612,7 +662,12 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       });
     }
 
-    const repeatPool = topTracks.length >= 3 ? topTracks.slice(0, 20) : likedSongs.slice(0, 20);
+    const repeatPool =
+      ytConnected && ytCache?.historyTracks?.length
+        ? dedupeTracks([...ytCache.historyTracks, ...topTracks]).slice(0, 20)
+        : topTracks.length >= 3
+          ? topTracks.slice(0, 20)
+          : activeLikedPool.slice(0, 20);
     if (repeatPool.length > 0) {
       cards.push({
         id: 'mix-on-repeat',
@@ -627,7 +682,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     }
 
     return cards;
-  }, [discovery, topTracks, likedSongs, recentlyPlayed]);
+  }, [discovery, topTracks, likedSongs, recentlyPlayed, ytConnected, ytCache, ytPersonalTracks]);
 
   // "Your Favourite Artists" (top listened artists if history exists, else YT Music India Top Artists)
   const favouriteArtistCards = useMemo<BrowseCard[]>(() => {
@@ -685,14 +740,25 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       }));
   }, [discovery?.indiaArtists]);
 
-  const songMixesTracks = useMemo(
-    () => filterAndRankTracks(songShelves?.songMixes || []),
-    [songShelves?.songMixes, niRev],
-  );
-  const trendingForYouTracks = useMemo(
-    () => filterAndRankTracks(songShelves?.trendingForYou || []),
-    [songShelves?.trendingForYou, niRev],
-  );
+  const songMixesTracks = useMemo(() => {
+    const base = songShelves?.songMixes || [];
+    if (ytConnected && ytCache) {
+      const shelfTracks = (ytCache.homeShelves || []).flatMap((s) => s.tracks || []);
+      return filterAndRankTracks(
+        dedupeTracks([...(ytCache.homeTracks || []), ...shelfTracks, ...base]),
+      ).slice(0, 20);
+    }
+    return filterAndRankTracks(base);
+  }, [songShelves?.songMixes, niRev, ytConnected, ytCache]);
+  const trendingForYouTracks = useMemo(() => {
+    const base = songShelves?.trendingForYou || [];
+    if (ytConnected && ytCache?.historyTracks?.length) {
+      return filterAndRankTracks(
+        dedupeTracks([...ytCache.historyTracks.slice(0, 8), ...base]),
+      ).slice(0, 20);
+    }
+    return filterAndRankTracks(base);
+  }, [songShelves?.trendingForYou, niRev, ytConnected, ytCache]);
   const heardInShortsTracks = useMemo(
     () => filterAndRankTracks(songShelves?.heardInShorts || []),
     [songShelves?.heardInShorts, niRev],

@@ -1,4 +1,4 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { Track } from '../types/music';
 import type { BrowseCard } from './ytMusicBrowse';
 import { dedupeTracks } from '../utils/dedupe';
@@ -14,12 +14,16 @@ const YTM_ORIGIN = 'https://music.youtube.com';
 const YTM_API_BASE = 'https://music.youtube.com/youtubei/v1/';
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const MAX_LIKED_TRACKS = 500;
+const MAX_HISTORY_TRACKS = 100;
+const MAX_LIKED_PAGES = 6;
 
 interface StoredYouTubeSession {
   cookie: string;
   visitorData?: string;
   dataSyncId?: string;
   accountName?: string;
+  accountHandle?: string;
   accountAvatar?: string;
   connectedAt: number;
   lastSyncedAt?: number;
@@ -27,13 +31,30 @@ interface StoredYouTubeSession {
 
 interface StoredYouTubePrefs {
   twoWayLikeSync: boolean;
+  syncHistoryToYouTube: boolean;
+}
+
+export interface YouTubeHomeShelf {
+  id: string;
+  title: string;
+  tracks: Track[];
 }
 
 export interface YouTubeLibraryCache {
   likedTracks: Track[];
   likedContinuation?: string;
   playlists: BrowseCard[];
+  historyTracks: Track[];
+  homeTracks: Track[];
+  homeShelves: YouTubeHomeShelf[];
   fetchedAt: number;
+}
+
+export interface YouTubeSyncDiagnostic {
+  httpStatus: number | null;
+  loggedIn: boolean | null;
+  hasSapisid: boolean;
+  note?: string;
 }
 
 export interface YouTubeAuthSnapshot {
@@ -44,9 +65,13 @@ export interface YouTubeAuthSnapshot {
   syncing: boolean;
   statusMessage: string | null;
   accountName: string;
+  accountHandle: string;
   accountAvatar: string;
   twoWayLikeSync: boolean;
+  syncHistoryToYouTube: boolean;
   lastSyncedAt: number | null;
+  lastDiag: YouTubeSyncDiagnostic | null;
+  libraryRev: number;
 }
 
 type AuthListener = (snap: YouTubeAuthSnapshot) => void;
@@ -55,6 +80,8 @@ const listeners = new Set<AuthListener>();
 let expiredFlag = false;
 let syncingFlag = false;
 let statusMessage: string | null = null;
+let lastDiag: YouTubeSyncDiagnostic | null = null;
+let libraryRev = 0;
 let memLibCache: YouTubeLibraryCache | null = null;
 
 function readSession(): StoredYouTubeSession | null {
@@ -89,14 +116,19 @@ function readPrefs(): StoredYouTubePrefs {
     const raw = localStorage.getItem(YT_PREFS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StoredYouTubePrefs>;
-      if (typeof parsed.twoWayLikeSync === 'boolean') {
-        return { twoWayLikeSync: parsed.twoWayLikeSync };
-      }
+      return {
+        twoWayLikeSync:
+          typeof parsed.twoWayLikeSync === 'boolean' ? parsed.twoWayLikeSync : true,
+        syncHistoryToYouTube:
+          typeof parsed.syncHistoryToYouTube === 'boolean'
+            ? parsed.syncHistoryToYouTube
+            : true,
+      };
     }
   } catch {
     // ignore
   }
-  return { twoWayLikeSync: true };
+  return { twoWayLikeSync: true, syncHistoryToYouTube: true };
 }
 
 function writePrefs(prefs: StoredYouTubePrefs): void {
@@ -107,13 +139,26 @@ function writePrefs(prefs: StoredYouTubePrefs): void {
   }
 }
 
+function normalizeLibCache(raw: Partial<YouTubeLibraryCache> | null): YouTubeLibraryCache | null {
+  if (!raw || !Array.isArray(raw.likedTracks) || !Array.isArray(raw.playlists)) return null;
+  return {
+    likedTracks: raw.likedTracks,
+    likedContinuation: raw.likedContinuation,
+    playlists: raw.playlists,
+    historyTracks: Array.isArray(raw.historyTracks) ? raw.historyTracks : [],
+    homeTracks: Array.isArray(raw.homeTracks) ? raw.homeTracks : [],
+    homeShelves: Array.isArray(raw.homeShelves) ? raw.homeShelves : [],
+    fetchedAt: typeof raw.fetchedAt === 'number' ? raw.fetchedAt : Date.now(),
+  };
+}
+
 function readLibCache(): YouTubeLibraryCache | null {
   if (memLibCache) return memLibCache;
   try {
     const raw = localStorage.getItem(YT_LIB_CACHE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as YouTubeLibraryCache;
-    if (parsed && Array.isArray(parsed.likedTracks) && Array.isArray(parsed.playlists)) {
+    const parsed = normalizeLibCache(JSON.parse(raw) as Partial<YouTubeLibraryCache>);
+    if (parsed) {
       memLibCache = parsed;
       return parsed;
     }
@@ -125,6 +170,7 @@ function readLibCache(): YouTubeLibraryCache | null {
 
 function writeLibCache(cache: YouTubeLibraryCache | null): void {
   memLibCache = cache;
+  libraryRev += 1;
   try {
     if (!cache) {
       localStorage.removeItem(YT_LIB_CACHE_KEY);
@@ -164,9 +210,13 @@ export function getYouTubeAuthSnapshot(): YouTubeAuthSnapshot {
     syncing: syncingFlag,
     statusMessage,
     accountName: connected ? session?.accountName || 'YouTube Music' : '',
+    accountHandle: connected ? session?.accountHandle || '' : '',
     accountAvatar: connected ? session?.accountAvatar || '' : '',
     twoWayLikeSync: prefs.twoWayLikeSync,
+    syncHistoryToYouTube: prefs.syncHistoryToYouTube,
     lastSyncedAt: connected && session?.lastSyncedAt ? session.lastSyncedAt : null,
+    lastDiag,
+    libraryRev,
   };
 }
 
@@ -190,12 +240,17 @@ export function subscribeYouTubeAuth(listener: AuthListener): () => void {
 }
 
 export function setTwoWayLikeSync(enabled: boolean): void {
-  writePrefs({ twoWayLikeSync: Boolean(enabled) });
+  writePrefs({ ...readPrefs(), twoWayLikeSync: Boolean(enabled) });
+  emitChange();
+}
+
+export function setSyncHistoryToYouTube(enabled: boolean): void {
+  writePrefs({ ...readPrefs(), syncHistoryToYouTube: Boolean(enabled) });
   emitChange();
 }
 
 // ============================================================================
-// SAPISIDHASH & Native Authenticated InnerTube POST
+// SAPISIDHASH (1P / 3P) & Brand-Safe Authenticated WEB_REMIX Headers
 // ============================================================================
 
 function getDynamicClientVersion(): string {
@@ -220,10 +275,18 @@ function extractSapisid(cookieStr: string): string {
   );
 }
 
-function derivePageId(dataSyncId?: string): string {
-  if (!dataSyncId) return '';
-  const first = dataSyncId.split('||')[0]?.trim() || '';
-  return first;
+/**
+ * Only attach X-Goog-PageId when dataSyncId has TWO non-empty segments ("delegatedId||personalId").
+ * Personal Google accounts have "<gaiaId>||" (empty 2nd segment) — sending X-Goog-PageId for
+ * personal accounts breaks VLLM / playlists / account_menu and causes "0 liked • 0 playlists".
+ */
+function deriveBrandPageId(dataSyncId?: string): string {
+  if (!dataSyncId || !dataSyncId.includes('||')) return '';
+  const parts = dataSyncId.split('||').map((s) => s.trim());
+  if (parts.length >= 2 && parts[0] && parts[1]) {
+    return parts[0];
+  }
+  return '';
 }
 
 async function sha1Hex(input: string): Promise<string> {
@@ -237,40 +300,38 @@ async function sha1Hex(input: string): Promise<string> {
   return hex;
 }
 
-async function computeSapisidHash(cookieStr: string): Promise<string> {
-  const sapisid = extractSapisid(cookieStr);
-  if (!sapisid) return '';
+async function buildAuthorizationHeader(cookieStr: string): Promise<string> {
   const ts = Math.floor(Date.now() / 1000);
-  const digest = await sha1Hex(`${ts} ${sapisid} ${YTM_ORIGIN}`);
-  return `SAPISIDHASH ${ts}_${digest}`;
-}
+  const sapisid = extractCookieValue(cookieStr, 'SAPISID');
+  const sapisid1p = extractCookieValue(cookieStr, '__Secure-1PAPISID');
+  const sapisid3p = extractCookieValue(cookieStr, '__Secure-3PAPISID');
 
-function markSessionExpired(): void {
-  writeSession(null);
-  writeLibCache(null);
-  expiredFlag = true;
-  syncingFlag = false;
-  statusMessage = 'Session expired — reconnect';
-  emitChange();
-}
+  const parts: string[] = [];
+  const primary = sapisid || sapisid3p || sapisid1p;
+  if (!primary) return '';
 
-async function authenticatedInnerTubePost(
-  endpointPath: string,
-  payload: Record<string, unknown>,
-  timeoutMs = 12_000,
-): Promise<Record<string, unknown> | null> {
-  if (!isYouTubeAuthPluginAvailable()) return null;
-  const session = readSession();
-  if (!session?.cookie || expiredFlag) return null;
+  const primaryHash = await sha1Hex(`${ts} ${primary} ${YTM_ORIGIN}`);
+  parts.push(`SAPISIDHASH ${ts}_${primaryHash}`);
 
-  const authHeader = await computeSapisidHash(session.cookie);
-  if (!authHeader) {
-    markSessionExpired();
-    return null;
+  if (sapisid1p) {
+    const h1 = await sha1Hex(`${ts} ${sapisid1p} ${YTM_ORIGIN}`);
+    parts.push(`SAPISID1PHASH ${ts}_${h1}`);
   }
+  if (sapisid3p) {
+    const h3 = await sha1Hex(`${ts} ${sapisid3p} ${YTM_ORIGIN}`);
+    parts.push(`SAPISID3PHASH ${ts}_${h3}`);
+  }
+  return parts.join(' ');
+}
 
-  const clientVersion = getDynamicClientVersion();
-  const pageId = derivePageId(session.dataSyncId);
+async function buildAuthenticatedHeaders(
+  session: StoredYouTubeSession,
+  clientVersion: string,
+): Promise<Record<string, string> | null> {
+  const authHeader = await buildAuthorizationHeader(session.cookie);
+  if (!authHeader) return null;
+
+  const brandPageId = deriveBrandPageId(session.dataSyncId);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'User-Agent': DESKTOP_UA,
@@ -284,11 +345,64 @@ async function authenticatedInnerTubePost(
     Cookie: session.cookie,
     Authorization: authHeader,
   };
-  if (pageId) {
-    headers['X-Goog-PageId'] = pageId;
+  if (brandPageId) {
+    headers['X-Goog-PageId'] = brandPageId;
   }
   if (session.visitorData) {
     headers['X-Goog-Visitor-Id'] = session.visitorData;
+  }
+  return headers;
+}
+
+function markSessionExpired(): void {
+  writeSession(null);
+  writeLibCache(null);
+  expiredFlag = true;
+  syncingFlag = false;
+  statusMessage = 'Session expired — reconnect';
+  emitChange();
+}
+
+interface InnerTubeCallResult {
+  status: number;
+  data: Record<string, unknown> | null;
+  loggedIn: boolean | null;
+}
+
+function extractLoggedInFlag(json: Record<string, unknown> | null): boolean | null {
+  if (!json) return null;
+  const trackingParams = (json.responseContext as { serviceTrackingParams?: Array<{ params?: Array<{ key?: string; value?: string }> }> } | undefined)
+    ?.serviceTrackingParams;
+  if (!Array.isArray(trackingParams)) return null;
+  for (const service of trackingParams) {
+    if (!Array.isArray(service?.params)) continue;
+    for (const p of service.params) {
+      if (p?.key === 'logged_in') {
+        return p.value === '1' || p.value === 'true';
+      }
+    }
+  }
+  return null;
+}
+
+async function authenticatedInnerTubeCall(
+  endpointPath: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 15_000,
+): Promise<InnerTubeCallResult> {
+  if (!isYouTubeAuthPluginAvailable()) {
+    return { status: 0, data: null, loggedIn: null };
+  }
+  const session = readSession();
+  if (!session?.cookie || expiredFlag) {
+    return { status: 0, data: null, loggedIn: null };
+  }
+
+  const clientVersion = getDynamicClientVersion();
+  const headers = await buildAuthenticatedHeaders(session, clientVersion);
+  if (!headers) {
+    markSessionExpired();
+    return { status: 0, data: null, loggedIn: false };
   }
 
   const client: Record<string, unknown> = {
@@ -321,32 +435,41 @@ async function authenticatedInnerTubePost(
 
     if (res.status === 401 || res.status === 403) {
       markSessionExpired();
-      return null;
+      return { status: res.status, data: null, loggedIn: false };
     }
     if (res.status < 200 || res.status >= 300 || !res.data) {
-      return null;
+      return { status: res.status, data: null, loggedIn: null };
     }
 
     const json = JSON.parse(res.data) as Record<string, unknown>;
     const errStatus = (json.error as { status?: string } | undefined)?.status;
     if (errStatus === 'UNAUTHENTICATED' || errStatus === 'PERMISSION_DENIED') {
       markSessionExpired();
-      return null;
+      return { status: res.status, data: null, loggedIn: false };
     }
-    return json;
+    return { status: res.status, data: json, loggedIn: extractLoggedInFlag(json) };
   } catch {
-    return null;
+    return { status: 0, data: null, loggedIn: null };
   }
 }
 
+async function authenticatedInnerTubePost(
+  endpointPath: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 15_000,
+): Promise<Record<string, unknown> | null> {
+  const res = await authenticatedInnerTubeCall(endpointPath, payload, timeoutMs);
+  return res.data;
+}
+
 // ============================================================================
-// InnerTube JSON Parsers (Account Menu, Liked Music, Playlists, Home)
+// Resilient Recursive InnerTube Parsers
 // ============================================================================
 
 function runsText(obj: unknown): string {
   if (!obj || typeof obj !== 'object') return '';
   const rec = obj as { runs?: Array<{ text?: string }>; simpleText?: string };
-  if (typeof rec.simpleText === 'string') return decodeHtmlEntities(rec.simpleText);
+  if (typeof rec.simpleText === 'string') return decodeHtmlEntities(rec.simpleText).trim();
   if (Array.isArray(rec.runs)) {
     return decodeHtmlEntities(rec.runs.map((r) => r.text || '').join('')).trim();
   }
@@ -418,8 +541,16 @@ function parseResponsiveItemToTrack(
     | { runs?: Array<{ text?: string; navigationEndpoint?: { watchEndpoint?: { videoId?: string } } }> }
     | undefined;
   const firstRunVideoId = titleCol?.runs?.[0]?.navigationEndpoint?.watchEndpoint?.videoId;
-  const videoId = (playlistItemData?.videoId || overlayNav?.videoId || firstRunVideoId || '').trim();
-  if (!videoId) return null;
+  const navVideoId = (node.navigationEndpoint as { watchEndpoint?: { videoId?: string } } | undefined)
+    ?.watchEndpoint?.videoId;
+  const videoId = (
+    playlistItemData?.videoId ||
+    overlayNav?.videoId ||
+    firstRunVideoId ||
+    navVideoId ||
+    ''
+  ).trim();
+  if (!videoId || videoId.length < 6) return null;
 
   const title = runsText(titleCol);
   if (!title) return null;
@@ -490,6 +621,23 @@ function normalizeBrowseId(raw: string): string {
   return clean;
 }
 
+function isExcludedPlaylistTile(title: string, browseId: string): boolean {
+  const lowerTitle = title.trim().toLowerCase();
+  if (
+    !browseId ||
+    browseId === 'VLLM' ||
+    browseId === 'VLSE' ||
+    browseId === 'SPcreate_playlist' ||
+    browseId.startsWith('FEmusic_')
+  ) {
+    return true;
+  }
+  if (lowerTitle === 'new playlist' || lowerTitle === 'liked music' || lowerTitle === 'episodes for later') {
+    return true;
+  }
+  return false;
+}
+
 function parseTwoRowPlaylistCard(node: Record<string, unknown>): BrowseCard | null {
   const nav = node.navigationEndpoint as
     | {
@@ -499,13 +647,46 @@ function parseTwoRowPlaylistCard(node: Record<string, unknown>): BrowseCard | nu
     | undefined;
   const rawId = nav?.browseEndpoint?.browseId || nav?.watchEndpoint?.playlistId || '';
   const browseId = normalizeBrowseId(rawId);
-  if (!browseId || browseId === 'VLLM' || browseId === 'VLSE') return null;
-
   const title = runsText(node.title);
-  if (!title) return null;
+  if (!title || isExcludedPlaylistTile(title, browseId)) return null;
+
   const subtitle = runsText(node.subtitle) || 'YouTube Playlist';
   const artworkUrl = pickBestThumb(node.thumbnailRenderer) || makeFallbackArtwork(title, 0);
 
+  return {
+    id: `yt_pl_${browseId}`,
+    browseId,
+    kind: 'playlist',
+    title,
+    subtitle,
+    artworkUrl,
+  };
+}
+
+function parseResponsivePlaylistCard(node: Record<string, unknown>): BrowseCard | null {
+  const nav = node.navigationEndpoint as
+    | {
+        browseEndpoint?: { browseId?: string };
+        watchEndpoint?: { playlistId?: string };
+      }
+    | undefined;
+  const rawId = nav?.browseEndpoint?.browseId || nav?.watchEndpoint?.playlistId || '';
+  const browseId = normalizeBrowseId(rawId);
+  if (!browseId) return null;
+
+  const flexCols =
+    (node.flexColumns as Array<{
+      musicResponsiveListItemFlexColumnRenderer?: { text?: unknown };
+    }>) || [];
+  const title = runsText(flexCols[0]?.musicResponsiveListItemFlexColumnRenderer?.text);
+  if (!title || isExcludedPlaylistTile(title, browseId)) return null;
+  if (!(browseId.startsWith('VL') || browseId.startsWith('PL') || browseId.startsWith('RD'))) {
+    return null;
+  }
+
+  const subtitle =
+    runsText(flexCols[1]?.musicResponsiveListItemFlexColumnRenderer?.text) || 'YouTube Playlist';
+  const artworkUrl = pickBestThumb(node.thumbnail) || makeFallbackArtwork(title, 0);
   return {
     id: `yt_pl_${browseId}`,
     browseId,
@@ -579,6 +760,12 @@ function collectTracksFromResponse(data: Record<string, unknown>, fallbackAlbum:
 function collectPlaylistsFromResponse(data: Record<string, unknown>): BrowseCard[] {
   const cards: BrowseCard[] = [];
   const seen = new Set<string>();
+  const pushCard = (c: BrowseCard | null) => {
+    if (c && !seen.has(c.browseId)) {
+      seen.add(c.browseId);
+      cards.push(c);
+    }
+  };
   const walk = (node: unknown) => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
@@ -587,11 +774,13 @@ function collectPlaylistsFromResponse(data: Record<string, unknown>): BrowseCard
     }
     const obj = node as Record<string, unknown>;
     if (obj.musicTwoRowItemRenderer && typeof obj.musicTwoRowItemRenderer === 'object') {
-      const c = parseTwoRowPlaylistCard(obj.musicTwoRowItemRenderer as Record<string, unknown>);
-      if (c && !seen.has(c.browseId)) {
-        seen.add(c.browseId);
-        cards.push(c);
-      }
+      pushCard(parseTwoRowPlaylistCard(obj.musicTwoRowItemRenderer as Record<string, unknown>));
+      return;
+    }
+    if (obj.musicResponsiveListItemRenderer && typeof obj.musicResponsiveListItemRenderer === 'object') {
+      pushCard(
+        parseResponsivePlaylistCard(obj.musicResponsiveListItemRenderer as Record<string, unknown>),
+      );
       return;
     }
     for (const val of Object.values(obj)) {
@@ -602,32 +791,40 @@ function collectPlaylistsFromResponse(data: Record<string, unknown>): BrowseCard
   return cards;
 }
 
-// ============================================================================
-// Public Opt-In YouTube Music Account API
-// ============================================================================
-
-export async function fetchYouTubeAccountProfile(): Promise<{
-  accountName: string;
-  accountAvatar: string;
-} | null> {
-  const data = await authenticatedInnerTubePost('account/account_menu', {});
-  if (!data) return null;
-
-  let accountName = '';
-  let accountAvatar = '';
+function collectHomeShelvesFromResponse(data: Record<string, unknown>): {
+  tracks: Track[];
+  shelves: YouTubeHomeShelf[];
+} {
+  const shelves: YouTubeHomeShelf[] = [];
+  const allTracks: Track[] = [];
+  const seenShelfTitles = new Set<string>();
 
   const walk = (node: unknown) => {
-    if (accountName && accountAvatar) return;
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
       for (const child of node) walk(child);
       return;
     }
     const obj = node as Record<string, unknown>;
-    if (obj.activeAccountHeaderRenderer && typeof obj.activeAccountHeaderRenderer === 'object') {
-      const hdr = obj.activeAccountHeaderRenderer as Record<string, unknown>;
-      accountName = runsText(hdr.accountName);
-      accountAvatar = pickBestThumb(hdr.accountPhoto);
+    if (obj.musicCarouselShelfRenderer && typeof obj.musicCarouselShelfRenderer === 'object') {
+      const shelf = obj.musicCarouselShelfRenderer as {
+        header?: { musicCarouselShelfBasicHeaderRenderer?: { title?: unknown } };
+        contents?: unknown[];
+      };
+      const title = runsText(shelf.header?.musicCarouselShelfBasicHeaderRenderer?.title);
+      const tracks = collectTracksFromResponse({ contents: shelf.contents || [] }, title || 'YouTube Music');
+      if (tracks.length > 0) {
+        allTracks.push(...tracks);
+        const key = (title || 'picks').toLowerCase();
+        if (title && !seenShelfTitles.has(key)) {
+          seenShelfTitles.add(key);
+          shelves.push({
+            id: `yt-home-${key.replace(/[^a-z0-9]+/g, '-')}`,
+            title,
+            tracks: tracks.slice(0, 20),
+          });
+        }
+      }
       return;
     }
     for (const val of Object.values(obj)) {
@@ -636,11 +833,66 @@ export async function fetchYouTubeAccountProfile(): Promise<{
   };
   walk(data);
 
+  const uniqueTracks =
+    allTracks.length > 0 ? dedupeTracks(allTracks) : collectTracksFromResponse(data, 'YouTube Music');
+  return { tracks: uniqueTracks.slice(0, 40), shelves: shelves.slice(0, 8) };
+}
+
+// ============================================================================
+// Public Opt-In YouTube Music Account API
+// ============================================================================
+
+export async function fetchYouTubeAccountProfile(): Promise<{
+  accountName: string;
+  accountHandle: string;
+  accountAvatar: string;
+  httpStatus: number;
+  loggedIn: boolean | null;
+} | null> {
+  const res = await authenticatedInnerTubeCall('account/account_menu', {});
+  if (!res.data) {
+    return {
+      accountName: readSession()?.accountName || 'YouTube Music',
+      accountHandle: readSession()?.accountHandle || '',
+      accountAvatar: readSession()?.accountAvatar || '',
+      httpStatus: res.status,
+      loggedIn: res.loggedIn,
+    };
+  }
+
+  let accountName = '';
+  let accountHandle = '';
+  let accountAvatar = '';
+
+  const walk = (node: unknown) => {
+    if (accountName && accountAvatar && accountHandle) return;
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (obj.activeAccountHeaderRenderer && typeof obj.activeAccountHeaderRenderer === 'object') {
+      const hdr = obj.activeAccountHeaderRenderer as Record<string, unknown>;
+      if (!accountName) accountName = runsText(hdr.accountName);
+      if (!accountHandle) {
+        accountHandle = runsText(hdr.channelHandle) || runsText(hdr.email);
+      }
+      if (!accountAvatar) accountAvatar = pickBestThumb(hdr.accountPhoto);
+      return;
+    }
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  };
+  walk(res.data);
+
   const session = readSession();
-  if (session && (accountName || accountAvatar)) {
+  if (session && (accountName || accountHandle || accountAvatar)) {
     writeSession({
       ...session,
       accountName: accountName || session.accountName || 'YouTube Music',
+      accountHandle: accountHandle || session.accountHandle || '',
       accountAvatar: accountAvatar || session.accountAvatar || '',
     });
     emitChange();
@@ -648,51 +900,108 @@ export async function fetchYouTubeAccountProfile(): Promise<{
 
   return {
     accountName: accountName || session?.accountName || 'YouTube Music',
+    accountHandle: accountHandle || session?.accountHandle || '',
     accountAvatar: accountAvatar || session?.accountAvatar || '',
+    httpStatus: res.status,
+    loggedIn: res.loggedIn,
   };
 }
 
-export async function fetchYouTubeLikedSongs(continuation?: string): Promise<{
+export async function fetchYouTubeLikedSongs(options?: {
+  continuation?: string;
+  fetchAllPages?: boolean;
+}): Promise<{
   tracks: Track[];
   continuation?: string;
+  httpStatus: number;
+  loggedIn: boolean | null;
 }> {
-  const payload: Record<string, unknown> = continuation
-    ? { continuation }
+  const firstPayload: Record<string, unknown> = options?.continuation
+    ? { continuation: options.continuation }
     : { browseId: 'VLLM' };
-  const data = await authenticatedInnerTubePost('browse', payload);
-  if (!data) return { tracks: [] };
-  const tracks = collectTracksFromResponse(data, 'YT Liked Music');
-  const nextToken = extractContinuationToken(data);
-  return { tracks, continuation: nextToken };
+  const firstRes = await authenticatedInnerTubeCall('browse', firstPayload);
+  if (!firstRes.data) {
+    return { tracks: [], httpStatus: firstRes.status, loggedIn: firstRes.loggedIn };
+  }
+
+  let tracks = collectTracksFromResponse(firstRes.data, 'YT Liked Music');
+  let nextToken = extractContinuationToken(firstRes.data);
+
+  if (options?.fetchAllPages && nextToken) {
+    let page = 1;
+    while (nextToken && page < MAX_LIKED_PAGES && tracks.length < MAX_LIKED_TRACKS) {
+      page += 1;
+      const more = await authenticatedInnerTubePost('browse', { continuation: nextToken });
+      if (!more) break;
+      const batch = collectTracksFromResponse(more, 'YT Liked Music');
+      if (batch.length === 0) break;
+      tracks = dedupeTracks([...tracks, ...batch]);
+      const tokenCandidate = extractContinuationToken(more);
+      if (!tokenCandidate || tokenCandidate === nextToken) break;
+      nextToken = tokenCandidate;
+    }
+  }
+
+  return {
+    tracks: tracks.slice(0, MAX_LIKED_TRACKS),
+    continuation: nextToken,
+    httpStatus: firstRes.status,
+    loggedIn: firstRes.loggedIn,
+  };
 }
 
-export async function fetchYouTubeUserPlaylists(): Promise<BrowseCard[]> {
-  const [ownedRes, likedRes] = await Promise.allSettled([
-    authenticatedInnerTubePost('browse', {
-      browseId: 'FEmusic_library_privately_owned_playlists',
-    }),
-    authenticatedInnerTubePost('browse', {
-      browseId: 'FEmusic_liked_playlists',
-    }),
-  ]);
-  const owned =
-    ownedRes.status === 'fulfilled' && ownedRes.value
-      ? collectPlaylistsFromResponse(ownedRes.value)
-      : [];
-  const liked =
-    likedRes.status === 'fulfilled' && likedRes.value
-      ? collectPlaylistsFromResponse(likedRes.value)
-      : [];
+export async function fetchYouTubeUserPlaylists(): Promise<{
+  playlists: BrowseCard[];
+  httpStatus: number;
+  loggedIn: boolean | null;
+}> {
+  const likedRes = await authenticatedInnerTubeCall('browse', {
+    browseId: 'FEmusic_liked_playlists',
+  });
+  const liked = likedRes.data ? collectPlaylistsFromResponse(likedRes.data) : [];
+
+  const ownedRes = await authenticatedInnerTubeCall('browse', {
+    browseId: 'FEmusic_library_privately_owned_playlists',
+  });
+  const owned = ownedRes.data ? collectPlaylistsFromResponse(ownedRes.data) : [];
 
   const merged: BrowseCard[] = [];
   const seen = new Set<string>();
-  for (const card of [...owned, ...liked]) {
+  for (const card of [...liked, ...owned]) {
     if (!seen.has(card.browseId)) {
       seen.add(card.browseId);
       merged.push(card);
     }
   }
-  return merged;
+  return {
+    playlists: merged,
+    httpStatus: likedRes.status || ownedRes.status,
+    loggedIn: likedRes.loggedIn ?? ownedRes.loggedIn,
+  };
+}
+
+export async function fetchYouTubeHistoryTracks(): Promise<Track[]> {
+  const data = await authenticatedInnerTubePost('browse', { browseId: 'FEmusic_history' }, 12_000);
+  if (!data) return [];
+  return collectTracksFromResponse(data, 'YouTube History').slice(0, MAX_HISTORY_TRACKS);
+}
+
+export async function fetchAuthenticatedHomeBundle(): Promise<{
+  tracks: Track[];
+  shelves: YouTubeHomeShelf[];
+}> {
+  if (!isYouTubeConnected()) return { tracks: [], shelves: [] };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { tracks: [], shelves: [] };
+  }
+  const data = await authenticatedInnerTubePost('browse', { browseId: 'FEmusic_home' }, 12_000);
+  if (!data) return { tracks: [], shelves: [] };
+  return collectHomeShelvesFromResponse(data);
+}
+
+export async function fetchAuthenticatedHomePicks(): Promise<Track[]> {
+  const bundle = await fetchAuthenticatedHomeBundle();
+  return bundle.tracks.slice(0, 20);
 }
 
 export async function fetchYouTubePlaylistTracks(browseId: string): Promise<Track[]> {
@@ -701,14 +1010,6 @@ export async function fetchYouTubePlaylistTracks(browseId: string): Promise<Trac
   const data = await authenticatedInnerTubePost('browse', { browseId: normalized });
   if (!data) return [];
   return collectTracksFromResponse(data, 'YouTube Playlist');
-}
-
-export async function fetchAuthenticatedHomePicks(): Promise<Track[]> {
-  if (!isYouTubeConnected()) return [];
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
-  const data = await authenticatedInnerTubePost('browse', { browseId: 'FEmusic_home' }, 10_000);
-  if (!data) return [];
-  return collectTracksFromResponse(data, 'YouTube Music').slice(0, 16);
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -726,28 +1027,52 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
-export async function syncYouTubeLibraryNow(): Promise<YouTubeLibraryCache | null> {
+export async function syncYouTubeLibraryNow(options?: {
+  manual?: boolean;
+}): Promise<YouTubeLibraryCache | null> {
   if (!isYouTubeConnected()) return null;
+  const sessionBefore = readSession();
+  const hasSapisid = Boolean(sessionBefore?.cookie && extractSapisid(sessionBefore.cookie));
+
   syncingFlag = true;
   statusMessage = 'Syncing YouTube Music…';
   emitChange();
+
   try {
-    const [, likedRes, playlists] = await withTimeout(
+    const [profileRes, likedRes, playlistRes, historyTracks, homeBundle] = await withTimeout(
       Promise.all([
         fetchYouTubeAccountProfile().catch(() => null),
-        fetchYouTubeLikedSongs(),
+        fetchYouTubeLikedSongs({ fetchAllPages: true }),
         fetchYouTubeUserPlaylists(),
+        fetchYouTubeHistoryTracks().catch(() => [] as Track[]),
+        fetchAuthenticatedHomeBundle().catch(() => ({ tracks: [] as Track[], shelves: [] as YouTubeHomeShelf[] })),
       ]),
-      20_000,
-      'YouTube sync timed out (20s)',
+      25_000,
+      'YouTube sync timed out (25s)',
     );
 
     if (expiredFlag) return null;
 
+    const httpStatus = likedRes.httpStatus || playlistRes.httpStatus || profileRes?.httpStatus || null;
+    const loggedIn = likedRes.loggedIn ?? playlistRes.loggedIn ?? profileRes?.loggedIn ?? null;
+
+    lastDiag = {
+      httpStatus,
+      loggedIn,
+      hasSapisid,
+      note:
+        options?.manual && likedRes.tracks.length === 0 && playlistRes.playlists.length === 0
+          ? `HTTP ${httpStatus ?? '?'} · loggedIn: ${loggedIn === null ? '?' : loggedIn} · SAPISID: ${hasSapisid ? 'yes' : 'no'}`
+          : undefined,
+    };
+
     const cache: YouTubeLibraryCache = {
       likedTracks: likedRes.tracks,
       likedContinuation: likedRes.continuation,
-      playlists,
+      playlists: playlistRes.playlists,
+      historyTracks,
+      homeTracks: homeBundle.tracks,
+      homeShelves: homeBundle.shelves,
       fetchedAt: Date.now(),
     };
     writeLibCache(cache);
@@ -772,15 +1097,16 @@ export async function syncYouTubeLibraryNow(): Promise<YouTubeLibraryCache | nul
 export async function loadMoreYouTubeLikedSongs(): Promise<YouTubeLibraryCache | null> {
   const current = readLibCache();
   if (!current?.likedContinuation || !isYouTubeConnected()) return current;
-  const next = await fetchYouTubeLikedSongs(current.likedContinuation);
+  const next = await fetchYouTubeLikedSongs({ continuation: current.likedContinuation });
   if (expiredFlag) return null;
   const merged: YouTubeLibraryCache = {
-    likedTracks: dedupeTracks([...current.likedTracks, ...next.tracks]),
+    ...current,
+    likedTracks: dedupeTracks([...current.likedTracks, ...next.tracks]).slice(0, MAX_LIKED_TRACKS),
     likedContinuation: next.continuation,
-    playlists: current.playlists,
     fetchedAt: Date.now(),
   };
   writeLibCache(merged);
+  emitChange();
   return merged;
 }
 
@@ -807,18 +1133,19 @@ export async function connectYouTubeMusic(): Promise<{
 
     expiredFlag = false;
     statusMessage = null;
+    lastDiag = null;
     writeSession({
       cookie: res.cookie,
       visitorData: res.visitorData || '',
       dataSyncId: res.dataSyncId || '',
       accountName: res.accountName || 'YouTube Music',
+      accountHandle: '',
       accountAvatar: '',
       connectedAt: Date.now(),
     });
     emitChange();
 
-    // Immediately pull profile avatar/name + initial library cache in background (20s bounded)
-    void syncYouTubeLibraryNow();
+    void syncYouTubeLibraryNow({ manual: true });
     return { connected: true };
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err || 'Sign-in failed');
@@ -855,17 +1182,19 @@ export async function connectWithManualCookie(input: {
 
   expiredFlag = false;
   statusMessage = null;
+  lastDiag = null;
   writeSession({
     cookie: cleanCookie,
     visitorData: cleanVisitor,
     dataSyncId: '',
     accountName: 'YouTube Music',
+    accountHandle: '',
     accountAvatar: '',
     connectedAt: Date.now(),
   });
   emitChange();
 
-  const synced = await syncYouTubeLibraryNow();
+  const synced = await syncYouTubeLibraryNow({ manual: true });
   if (expiredFlag) {
     return {
       connected: false,
@@ -882,6 +1211,8 @@ export async function disconnectYouTubeMusic(): Promise<void> {
   expiredFlag = false;
   syncingFlag = false;
   statusMessage = null;
+  lastDiag = null;
+  activePlaybackTracking = null;
   writeSession(null);
   writeLibCache(null);
   if (isYouTubeAuthPluginAvailable()) {
@@ -894,19 +1225,266 @@ export async function disconnectYouTubeMusic(): Promise<void> {
   emitChange();
 }
 
-/**
- * Fire-and-forget 2-way like sync to YouTube Music.
- * Never blocks UI, never throws, and silently no-ops when disconnected, offline, or toggled off.
- */
+// ============================================================================
+// 2-Way Likes & Playback History / Watchtime Sync (Fire-and-Forget, Zero Audio Impact)
+// ============================================================================
+
 export function syncLikeToYouTube(track: Track, liked: boolean): void {
   if (!isYouTubeConnected()) return;
+  if (track.source === 'local') return;
+  const videoId = track.videoId?.trim();
+  if (!videoId) return;
+
+  // Keep active YT Liked Music cache instantly in sync with Heart taps
+  const current = readLibCache();
+  if (current) {
+    const nextLiked = liked
+      ? dedupeTracks([{ ...track, id: `yt_${videoId}`, videoId }, ...current.likedTracks]).slice(
+          0,
+          MAX_LIKED_TRACKS,
+        )
+      : current.likedTracks.filter((t) => t.videoId !== videoId && t.id !== track.id);
+    writeLibCache({ ...current, likedTracks: nextLiked });
+    emitChange();
+  }
+
   if (!readPrefs().twoWayLikeSync) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-  const videoId = track.videoId?.trim();
-  if (!videoId || track.source === 'local') return;
 
   const endpoint = liked ? 'like/like' : 'like/removelike';
   void authenticatedInnerTubePost(endpoint, { target: { videoId } }, 8_000).catch(() => {
     // intentionally silent fire-and-forget
   });
+}
+
+interface ActivePlaybackTracking {
+  videoId: string;
+  trackId: string;
+  cpn: string;
+  clientVersion: string;
+  playbackUrl: string | null;
+  watchtimeUrl: string | null;
+  playbackSent: boolean;
+  lastWatchtimeAtSec: number;
+  lastWatchtimeReportedSec: number;
+  lastTimeSec: number;
+  durationSec: number;
+  finalSent: boolean;
+}
+
+let activePlaybackTracking: ActivePlaybackTracking | null = null;
+
+function generateCpn(): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const buf = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(buf);
+  } else {
+    for (let i = 0; i < 16; i += 1) buf[i] = Math.floor(Math.random() * 256);
+  }
+  let out = '';
+  for (let i = 0; i < 16; i += 1) out += chars[buf[i] % chars.length];
+  return out;
+}
+
+function rewriteTrackingUrl(
+  rawUrl: string | undefined,
+  videoId: string,
+  cpn: string,
+  clientVersion: string,
+): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname === 's.youtube.com') {
+      parsed.hostname = 'music.youtube.com';
+    }
+    parsed.searchParams.set('cpn', cpn);
+    parsed.searchParams.set('ver', '2');
+    parsed.searchParams.set('c', 'WEB_REMIX');
+    parsed.searchParams.set('cver', clientVersion);
+    parsed.searchParams.set('ns', 'yt');
+    parsed.searchParams.set('el', 'detailpage');
+    parsed.searchParams.set('docid', videoId);
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function sendAuthenticatedStatsPost(url: string): Promise<void> {
+  if (!isYouTubeConnected() || !readPrefs().syncHistoryToYouTube) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const session = readSession();
+  if (!session?.cookie) return;
+  const clientVersion = getDynamicClientVersion();
+  const headers = await buildAuthenticatedHeaders(session, clientVersion);
+  if (!headers) return;
+
+  // NOTE: YouTubeAuthPlugin.innerTubePost allowlists /youtubei/v1/ only, so api/stats/
+  // pings run via native CapacitorHttp.post (100% OTA-only, no android/ edit needed).
+  try {
+    await CapacitorHttp.post({
+      url,
+      headers: {
+        ...headers,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      data: '',
+      connectTimeout: 8_000,
+      readTimeout: 8_000,
+    });
+  } catch {
+    // intentionally silent fire-and-forget
+  }
+}
+
+/**
+ * Starts a background, fire-and-forget YouTube Music playbackTracking session.
+ * NEVER passes cookies to audio stream resolution or ExoPlayer.
+ */
+export function startYouTubePlaybackSession(track: Track): void {
+  if (!isYouTubeConnected() || !readPrefs().syncHistoryToYouTube) {
+    activePlaybackTracking = null;
+    return;
+  }
+  if (track.source !== 'youtube' || !track.videoId) {
+    activePlaybackTracking = null;
+    return;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    activePlaybackTracking = null;
+    return;
+  }
+
+  const videoId = track.videoId.trim();
+  const cpn = generateCpn();
+  const clientVersion = getDynamicClientVersion();
+  const tracking: ActivePlaybackTracking = {
+    videoId,
+    trackId: track.id,
+    cpn,
+    clientVersion,
+    playbackUrl: null,
+    watchtimeUrl: null,
+    playbackSent: false,
+    lastWatchtimeAtSec: 0,
+    lastWatchtimeReportedSec: 0,
+    lastTimeSec: 0,
+    durationSec: track.durationSec || 0,
+    finalSent: false,
+  };
+  activePlaybackTracking = tracking;
+
+  void (async () => {
+    const playerData = await authenticatedInnerTubePost('player', { videoId }, 10_000);
+    if (!playerData || activePlaybackTracking !== tracking) return;
+    const pt = playerData.playbackTracking as
+      | {
+          videostatsPlaybackUrl?: { baseUrl?: string };
+          videostatsWatchtimeUrl?: { baseUrl?: string };
+        }
+      | undefined;
+    tracking.playbackUrl = rewriteTrackingUrl(
+      pt?.videostatsPlaybackUrl?.baseUrl,
+      videoId,
+      cpn,
+      clientVersion,
+    );
+    tracking.watchtimeUrl = rewriteTrackingUrl(
+      pt?.videostatsWatchtimeUrl?.baseUrl,
+      videoId,
+      cpn,
+      clientVersion,
+    );
+  })().catch(() => {
+    // silent
+  });
+}
+
+function sendWatchtimePing(
+  tracking: ActivePlaybackTracking,
+  state: 'playing' | 'paused' | 'ended',
+  currentTimeSec: number,
+  isFinal: boolean,
+): void {
+  if (!tracking.watchtimeUrl) return;
+  const et = Math.max(tracking.lastWatchtimeAtSec, Math.round(currentTimeSec));
+  const st = Math.max(0, Math.round(tracking.lastWatchtimeAtSec));
+  const len = Math.max(et, Math.round(tracking.durationSec || 0));
+  tracking.lastWatchtimeAtSec = et;
+
+  try {
+    const url = new URL(tracking.watchtimeUrl);
+    url.searchParams.set('st', String(st));
+    url.searchParams.set('et', String(et));
+    url.searchParams.set('cmt', String(Math.round(currentTimeSec)));
+    url.searchParams.set('len', String(len));
+    url.searchParams.set('state', state);
+    if (isFinal) url.searchParams.set('final', '1');
+    void sendAuthenticatedStatsPost(url.toString());
+  } catch {
+    // silent
+  }
+}
+
+export function reportYouTubePlaybackProgress(
+  track: Track,
+  currentTimeSec: number,
+  durationSec: number,
+  accumulatedSec: number,
+): void {
+  const tracking = activePlaybackTracking;
+  if (!tracking || tracking.trackId !== track.id) return;
+  if (!isYouTubeConnected() || !readPrefs().syncHistoryToYouTube) return;
+
+  tracking.lastTimeSec = currentTimeSec;
+  if (durationSec > 0) tracking.durationSec = durationSec;
+
+  // Send playback ping once after ~6s of listening (adds song to official YT Music History)
+  if (!tracking.playbackSent && accumulatedSec >= 6 && tracking.playbackUrl) {
+    tracking.playbackSent = true;
+    void sendAuthenticatedStatsPost(tracking.playbackUrl);
+  }
+
+  // Send watchtime ping at ~30s played (and every 60s thereafter)
+  if (
+    tracking.watchtimeUrl &&
+    accumulatedSec >= 30 &&
+    accumulatedSec - tracking.lastWatchtimeReportedSec >= 30
+  ) {
+    tracking.lastWatchtimeReportedSec = accumulatedSec;
+    sendWatchtimePing(tracking, 'playing', currentTimeSec, false);
+  }
+}
+
+export function reportYouTubePlaybackEvent(
+  event: 'paused' | 'ended' | 'skipped',
+  currentTimeSec?: number,
+): void {
+  const tracking = activePlaybackTracking;
+  if (!tracking || tracking.finalSent) return;
+  if (!isYouTubeConnected() || !readPrefs().syncHistoryToYouTube) return;
+
+  const t =
+    typeof currentTimeSec === 'number' && Number.isFinite(currentTimeSec)
+      ? currentTimeSec
+      : tracking.lastTimeSec;
+
+  if (event === 'paused') {
+    if (t >= 3 && tracking.watchtimeUrl) {
+      sendWatchtimePing(tracking, 'paused', t, false);
+    }
+    return;
+  }
+
+  // 'ended' or 'skipped'
+  tracking.finalSent = true;
+  if (!tracking.playbackSent && t >= 6 && tracking.playbackUrl) {
+    tracking.playbackSent = true;
+    void sendAuthenticatedStatsPost(tracking.playbackUrl);
+  }
+  if (t >= 3 && tracking.watchtimeUrl) {
+    sendWatchtimePing(tracking, 'ended', t, true);
+  }
 }

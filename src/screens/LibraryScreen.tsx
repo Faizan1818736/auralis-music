@@ -41,11 +41,32 @@ import { TrackRow } from '../components/TrackRow';
 import { WrappedModal } from '../components/WrappedModal';
 import { AiOrganizeModal } from '../components/AiOrganizeModal';
 import { ImportPlaylistModal } from '../components/ImportPlaylistModal';
-import { YouTubeLibrarySection } from '../components/YouTubeLibrarySection';
-import { getYouTubeAuthSnapshot, subscribeYouTubeAuth } from '../services/youtubeAuth';
+import type { BrowseCard } from '../services/ytMusicBrowse';
+import {
+  fetchYouTubePlaylistTracks,
+  getCachedYouTubeLibrary,
+  getYouTubeAuthSnapshot,
+  loadMoreYouTubeLikedSongs,
+  subscribeYouTubeAuth,
+  syncYouTubeLibraryNow,
+  type YouTubeLibraryCache,
+} from '../services/youtubeAuth';
 
-type LibraryTab = 'collections' | 'foryou' | 'downloads' | 'local' | 'ytmusic';
-type LibraryView = { type: 'root' } | { type: 'liked' } | { type: 'playlist'; id: string };
+type LibraryTab = 'collections' | 'foryou' | 'downloads' | 'local';
+type LibraryView =
+  | { type: 'root' }
+  | { type: 'liked' }
+  | { type: 'playlist'; id: string }
+  | { type: 'ytPlaylist'; card: BrowseCard };
+
+function formatYtSyncTime(ts?: number | null): string {
+  if (!ts) return 'Not synced yet';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Synced just now';
+  if (diffSec < 3600) return `Synced ${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `Synced ${Math.floor(diffSec / 3600)}h ago`;
+  return `Synced ${new Date(ts).toLocaleDateString()}`;
+}
 
 interface LibraryScreenProps {
   onGoToSearch?: () => void;
@@ -89,16 +110,81 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [aiOrganizeOpen, setAiOrganizeOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [ytConnected, setYtConnected] = useState(() => getYouTubeAuthSnapshot().connected);
+  const [ytSnap, setYtSnap] = useState(() => getYouTubeAuthSnapshot());
+  const [ytCache, setYtCache] = useState<YouTubeLibraryCache | null>(() =>
+    getCachedYouTubeLibrary(),
+  );
+  const [ytRefreshing, setYtRefreshing] = useState(false);
+  const [ytLoadingMoreLiked, setYtLoadingMoreLiked] = useState(false);
+  const [ytPlaylistTracks, setYtPlaylistTracks] = useState<Track[]>([]);
+  const [ytPlaylistLoading, setYtPlaylistLoading] = useState(false);
+
+  const ytConnected = ytSnap.connected;
 
   useEffect(() => {
     return subscribeYouTubeAuth((snap) => {
-      setYtConnected(snap.connected);
-      if (!snap.connected) {
-        setTab((prev) => (prev === 'ytmusic' ? 'collections' : prev));
+      setYtSnap(snap);
+      if (snap.connected) {
+        setYtCache(getCachedYouTubeLibrary());
+      } else {
+        setYtCache(null);
+        setView((prev) => (prev.type === 'ytPlaylist' ? { type: 'root' } : prev));
+        setYtPlaylistTracks([]);
       }
     });
   }, []);
+
+  const refreshYouTubeLibrary = useCallback(
+    async (silent = false) => {
+      if (!ytConnected || ytRefreshing) return;
+      setYtRefreshing(true);
+      try {
+        const next = await syncYouTubeLibraryNow();
+        setYtCache(next);
+        if (!silent && next) {
+          showToast(
+            `Synced ${next.likedTracks.length} liked · ${next.playlists.length} playlists`,
+          );
+        }
+      } finally {
+        setYtRefreshing(false);
+      }
+    },
+    [ytConnected, ytRefreshing, showToast],
+  );
+
+  // Auto-sync once if connected with an empty cache
+  useEffect(() => {
+    if (ytConnected && !ytCache && !ytRefreshing) {
+      void refreshYouTubeLibrary(true);
+    }
+  }, [ytConnected, ytCache, ytRefreshing, refreshYouTubeLibrary]);
+
+  const handleLoadMoreYtLiked = async () => {
+    if (!ytCache?.likedContinuation || ytLoadingMoreLiked) return;
+    setYtLoadingMoreLiked(true);
+    try {
+      const next = await loadMoreYouTubeLikedSongs();
+      if (next) setYtCache(next);
+    } finally {
+      setYtLoadingMoreLiked(false);
+    }
+  };
+
+  const handleOpenYtPlaylist = async (card: BrowseCard) => {
+    setView({ type: 'ytPlaylist', card });
+    setYtPlaylistTracks([]);
+    setYtPlaylistLoading(true);
+    try {
+      const tracks = await fetchYouTubePlaylistTracks(card.browseId);
+      setYtPlaylistTracks(tracks);
+    } finally {
+      setYtPlaylistLoading(false);
+    }
+  };
+
+  const activeLikedSongs = ytConnected ? ytCache?.likedTracks || [] : likedSongs;
+  const ytPlaylists = ytConnected ? ytCache?.playlists || [] : [];
 
   useEffect(() => {
     if (!pendingPlaylistId) return;
@@ -285,17 +371,36 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
             <ChevronLeft className="w-5 h-5" />
           </button>
           <div className="min-w-0 flex-1">
-            <h1 className="font-display text-2xl font-extrabold text-white truncate">
-              Liked Songs
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="font-display text-2xl font-extrabold text-white truncate">
+                Liked Songs
+              </h1>
+              {ytConnected && (
+                <span className="shrink-0 rounded-full bg-rose-500/20 border border-rose-400/35 px-2 py-0.5 text-[10px] font-bold text-rose-200">
+                  YT
+                </span>
+              )}
+            </div>
             <p className="text-xs text-white/65">
-              {likedSongs.length} {likedSongs.length === 1 ? 'track' : 'tracks'}
+              {activeLikedSongs.length} {activeLikedSongs.length === 1 ? 'track' : 'tracks'}
+              {ytConnected ? ` · ${formatYtSyncTime(ytCache?.fetchedAt || ytSnap.lastSyncedAt)}` : ''}
             </p>
           </div>
-          {likedSongs.length > 0 && (
+          {ytConnected && (
             <button
               type="button"
-              onClick={() => playTrack(likedSongs[0], likedSongs)}
+              disabled={ytRefreshing}
+              onClick={() => void refreshYouTubeLibrary(false)}
+              className="ios-glass-tile h-10 w-10 rounded-full flex items-center justify-center text-white/80 hover:text-white disabled:opacity-50"
+              aria-label="Refresh YouTube Music liked songs"
+            >
+              <RefreshCw className={`w-4 h-4 ${ytRefreshing ? 'animate-spin' : ''}`} />
+            </button>
+          )}
+          {activeLikedSongs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => playTrack(activeLikedSongs[0], activeLikedSongs)}
               className="rounded-full h-11 w-11 flex items-center justify-center bg-accent shadow-lg active:scale-95 transition-transform"
               aria-label="Play liked songs"
             >
@@ -304,23 +409,127 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
           )}
         </header>
 
-        {likedSongs.length === 0 ? (
+        {activeLikedSongs.length === 0 ? (
           <div className="ios-surface rounded-[28px] p-8 text-center mt-6">
-            <Heart className="w-10 h-10 mx-auto text-white/30 mb-3" />
-            <p className="font-display text-base font-bold text-white">No liked songs yet</p>
+            {ytRefreshing ? (
+              <Loader2 className="w-8 h-8 mx-auto text-[var(--accent-primary)] animate-spin mb-3" />
+            ) : (
+              <Heart className="w-10 h-10 mx-auto text-white/30 mb-3" />
+            )}
+            <p className="font-display text-base font-bold text-white">
+              {ytRefreshing ? 'Syncing YouTube Music…' : 'No liked songs yet'}
+            </p>
             <p className="text-sm text-white/65 mt-1">
-              Tap the heart icon on any track to save it here.
+              {ytConnected
+                ? 'Like songs on Auralis or YouTube Music and tap refresh.'
+                : 'Tap the heart icon on any track to save it here.'}
             </p>
           </div>
         ) : (
           <div className="flex flex-col gap-0.5">
-            {likedSongs.map((track) => (
+            {activeLikedSongs.map((track) => (
               <TrackRow
                 key={track.id}
                 track={track}
                 isActive={currentTrack?.id === track.id}
                 isPlaying={isPlaying}
-                onPlay={() => playTrack(track, likedSongs)}
+                onPlay={() => playTrack(track, activeLikedSongs)}
+                onMore={() => openActionSheet(track)}
+              />
+            ))}
+            {ytConnected && ytCache?.likedContinuation && (
+              <button
+                type="button"
+                disabled={ytLoadingMoreLiked}
+                onClick={() => void handleLoadMoreYtLiked()}
+                className="mt-3 w-full rounded-2xl ios-glass-tile py-2.5 text-[12.5px] font-bold text-white/85 flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {ytLoadingMoreLiked && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {ytLoadingMoreLiked ? 'Loading more…' : 'Load more liked songs'}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (view.type === 'ytPlaylist') {
+    const { card } = view;
+    return (
+      <div className="pt-safe px-4 pb-dock">
+        <header className="pt-2 pb-4 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setView({ type: 'root' });
+              setYtPlaylistTracks([]);
+            }}
+            className="ios-glass-tile h-10 w-10 rounded-full flex items-center justify-center text-white"
+            aria-label="Back to library"
+          >
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <h1 className="font-display text-2xl font-extrabold text-white truncate">
+                {card.title}
+              </h1>
+              <span className="shrink-0 rounded-full bg-rose-500/20 border border-rose-400/35 px-2 py-0.5 text-[10px] font-bold text-rose-200">
+                YT
+              </span>
+            </div>
+            <p className="text-xs text-white/65 truncate">
+              {ytPlaylistLoading
+                ? 'Loading tracks…'
+                : `${ytPlaylistTracks.length} ${ytPlaylistTracks.length === 1 ? 'track' : 'tracks'}`}
+            </p>
+          </div>
+        </header>
+
+        <div className="mb-4 flex items-center gap-2.5">
+          <button
+            type="button"
+            disabled={ytPlaylistTracks.length === 0}
+            onClick={() => void playCollection(ytPlaylistTracks, 0, { shuffle: false })}
+            className="flex-1 inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold bg-accent shadow-lg active:scale-95 transition-transform disabled:opacity-40"
+          >
+            <Play className="w-4 h-4 translate-x-[0.5px]" fill="currentColor" />
+            Play
+          </button>
+          <button
+            type="button"
+            disabled={ytPlaylistTracks.length === 0}
+            onClick={() => void playCollection(ytPlaylistTracks, 0, { shuffle: true })}
+            className="flex-1 inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold ios-glass-tile text-white hover:bg-white/15 active:scale-95 transition-transform disabled:opacity-40"
+          >
+            <Shuffle className="w-4 h-4 text-[var(--accent-primary)]" />
+            Shuffle
+          </button>
+        </div>
+
+        {ytPlaylistLoading ? (
+          <div className="ios-surface rounded-[28px] p-8 text-center mt-4">
+            <Loader2 className="w-8 h-8 mx-auto text-[var(--accent-primary)] animate-spin mb-3" />
+            <p className="text-sm text-white/70">Loading playlist from YouTube Music…</p>
+          </div>
+        ) : ytPlaylistTracks.length === 0 ? (
+          <div className="ios-surface rounded-[28px] p-8 text-center mt-4">
+            <ListMusic className="w-10 h-10 mx-auto text-white/30 mb-3" />
+            <p className="font-display text-base font-bold text-white">No tracks loaded</p>
+            <p className="text-sm text-white/65 mt-1">
+              This playlist may be empty or temporarily unavailable.
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-0.5">
+            {ytPlaylistTracks.map((track) => (
+              <TrackRow
+                key={track.id}
+                track={track}
+                isActive={currentTrack?.id === track.id}
+                isPlaying={isPlaying}
+                onPlay={() => playTrack(track, ytPlaylistTracks)}
                 onMore={() => openActionSheet(track)}
               />
             ))}
@@ -530,9 +739,6 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
           { id: 'foryou' as LibraryTab, label: 'For You' },
           { id: 'downloads' as LibraryTab, label: `Downloads (${downloads.length})` },
           { id: 'local' as LibraryTab, label: `Local (${localTracks.length})` },
-          ...(ytConnected
-            ? [{ id: 'ytmusic' as LibraryTab, label: 'YouTube Music' }]
-            : []),
         ].map((item) => {
           const active = tab === item.id;
           return (
@@ -586,19 +792,52 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
               <Heart className="w-8 h-8 text-white" fill="currentColor" />
             </div>
             <div className="min-w-0 flex-1">
-              <p className="font-display text-[19px] font-extrabold text-white">Liked Songs</p>
+              <div className="flex items-center gap-2">
+                <p className="font-display text-[19px] font-extrabold text-white">Liked Songs</p>
+                {ytConnected && (
+                  <span className="shrink-0 rounded-full bg-rose-500/20 border border-rose-400/35 px-2 py-0.5 text-[10px] font-bold text-rose-200">
+                    YT
+                  </span>
+                )}
+              </div>
               <p className="text-[13px] text-white/65 mt-0.5">
-                {likedSongs.length} {likedSongs.length === 1 ? 'song' : 'songs'} saved
+                {activeLikedSongs.length} {activeLikedSongs.length === 1 ? 'song' : 'songs'}
+                {ytConnected ? ` · ${formatYtSyncTime(ytCache?.fetchedAt || ytSnap.lastSyncedAt)}` : ' saved'}
               </p>
             </div>
           </button>
 
           <section>
             <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
-              <h2 className="font-display text-[17px] font-bold text-white">
-                Playlists ({playlists.length})
-              </h2>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="font-display text-[17px] font-bold text-white">
+                    Playlists ({ytConnected ? ytPlaylists.length : playlists.length})
+                  </h2>
+                  {ytConnected && (
+                    <span className="shrink-0 rounded-full bg-rose-500/20 border border-rose-400/35 px-2 py-0.5 text-[10px] font-bold text-rose-200">
+                      YT
+                    </span>
+                  )}
+                </div>
+                {ytConnected && (
+                  <p className="text-[11px] text-white/50 mt-0.5">
+                    {formatYtSyncTime(ytCache?.fetchedAt || ytSnap.lastSyncedAt)}
+                  </p>
+                )}
+              </div>
               <div className="flex items-center gap-1.5">
+                {ytConnected && (
+                  <button
+                    type="button"
+                    disabled={ytRefreshing}
+                    onClick={() => void refreshYouTubeLibrary(false)}
+                    aria-label="Refresh YouTube Music library"
+                    className="inline-flex items-center justify-center rounded-full h-8 w-8 ios-glass-tile text-white/80 hover:text-white active:scale-95 transition-transform disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${ytRefreshing ? 'animate-spin' : ''}`} />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setImportModalOpen(true)}
@@ -618,7 +857,80 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
               </div>
             </div>
 
-            {playlists.length === 0 ? (
+            {ytConnected && (
+              <div className="mb-5">
+                {ytRefreshing && ytPlaylists.length === 0 ? (
+                  <div className="ios-surface rounded-[26px] p-6 text-center">
+                    <Loader2 className="w-7 h-7 mx-auto text-[var(--accent-primary)] animate-spin mb-2" />
+                    <p className="text-sm text-white/70">Syncing playlists from YouTube Music…</p>
+                  </div>
+                ) : ytPlaylists.length === 0 ? (
+                  <div className="ios-surface rounded-[26px] p-6 text-center">
+                    <ListMusic className="w-8 h-8 mx-auto text-white/30 mb-2" />
+                    <p className="font-display text-sm font-bold text-white">
+                      No YouTube Music playlists synced yet
+                    </p>
+                    <p className="text-xs text-white/60 mt-1 mb-3">
+                      Tap Refresh to fetch your YouTube Music playlists.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={ytRefreshing}
+                      onClick={() => void refreshYouTubeLibrary(false)}
+                      className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold bg-accent disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${ytRefreshing ? 'animate-spin' : ''}`} />
+                      Sync Now
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    {ytPlaylists.map((card) => (
+                      <button
+                        key={card.id}
+                        type="button"
+                        onClick={() => void handleOpenYtPlaylist(card)}
+                        className="w-full ios-glass-tile rounded-[22px] p-3 flex items-center gap-3.5 text-left active:scale-[0.985] transition-transform"
+                      >
+                        {card.artworkUrl ? (
+                          <TrackArtwork
+                            src={card.artworkUrl}
+                            alt={card.title}
+                            className="w-14 h-14 rounded-xl shadow-md shrink-0"
+                          />
+                        ) : (
+                          <div className="w-14 h-14 rounded-xl bg-white/[0.07] border border-white/10 flex items-center justify-center shrink-0">
+                            <ListMusic className="w-6 h-6 text-white/50" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <p className="truncate text-[15px] font-bold text-white">{card.title}</p>
+                            <span className="shrink-0 rounded-full bg-rose-500/20 border border-rose-400/35 px-1.5 py-0.5 text-[9px] font-bold text-rose-200 leading-none">
+                              YT
+                            </span>
+                          </div>
+                          <p className="text-[12.5px] text-white/65 truncate mt-0.5">
+                            {card.subtitle || 'YouTube Music playlist'}
+                          </p>
+                        </div>
+                        <span className="p-2 rounded-full text-[var(--accent-primary)] shrink-0">
+                          <Play className="w-4 h-4 translate-x-[0.5px]" fill="currentColor" />
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {ytConnected && playlists.length > 0 && (
+              <p className="text-[11.5px] font-bold uppercase tracking-wider text-white/50 mb-2.5 px-1">
+                Device Playlists ({playlists.length})
+              </p>
+            )}
+
+            {!ytConnected && playlists.length === 0 ? (
               <div className="ios-surface rounded-[26px] p-7 text-center">
                 <ListMusic className="w-9 h-9 mx-auto text-white/30 mb-2.5" />
                 <p className="font-display text-base font-bold text-white">
@@ -1242,9 +1554,6 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
           )}
         </section>
       )}
-
-      {/* TAB 5: Optional Device-Local YouTube Music Library (ONLY when connected) */}
-      {tab === 'ytmusic' && ytConnected && <YouTubeLibrarySection />}
 
       {/* Create Playlist Modal */}
       {showCreateModal && (
