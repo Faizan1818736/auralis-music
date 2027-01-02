@@ -488,6 +488,7 @@ async function authenticatedInnerTubeCall(
   endpointPath: string,
   payload: Record<string, unknown>,
   timeoutMs = 15_000,
+  extraQuery?: string,
 ): Promise<InnerTubeCallResult> {
   if (!isYouTubeAuthPluginAvailable()) {
     return { status: 0, data: null, loggedIn: null };
@@ -530,9 +531,11 @@ async function authenticatedInnerTubeCall(
     ...payload,
   };
 
+  const qs = extraQuery ? `${extraQuery}&prettyPrint=false` : 'prettyPrint=false';
+
   try {
     const res = await YouTubeAuth.innerTubePost({
-      url: `${YTM_API_BASE}${endpointPath}?prettyPrint=false`,
+      url: `${YTM_API_BASE}${endpointPath}?${qs}`,
       body,
       headers,
       timeoutMs,
@@ -562,8 +565,9 @@ async function authenticatedInnerTubePost(
   endpointPath: string,
   payload: Record<string, unknown>,
   timeoutMs = 15_000,
+  extraQuery?: string,
 ): Promise<Record<string, unknown> | null> {
-  const res = await authenticatedInnerTubeCall(endpointPath, payload, timeoutMs);
+  const res = await authenticatedInnerTubeCall(endpointPath, payload, timeoutMs, extraQuery);
   return res.data;
 }
 
@@ -1264,6 +1268,267 @@ export async function fetchYouTubeAccountProfile(): Promise<{
   };
 }
 
+export interface YouTubePlaylistLoadResult {
+  tracks: Track[];
+  pagesLoaded: number;
+  diagNote?: string;
+  hasUnavailableHint?: boolean;
+}
+
+interface ExtractedTrackEntry {
+  track: Track;
+  dedupeKey: string;
+}
+
+function extractTracksFromItemsArray(
+  items: unknown[],
+  fallbackAlbum: string,
+  startIndex: number,
+): ExtractedTrackEntry[] {
+  const out: ExtractedTrackEntry[] = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const obj = raw as Record<string, unknown>;
+    if (obj.musicResponsiveListItemRenderer && typeof obj.musicResponsiveListItemRenderer === 'object') {
+      const r = obj.musicResponsiveListItemRenderer as Record<string, unknown>;
+      const t = parseResponsiveItemToTrack(r, fallbackAlbum, startIndex + out.length);
+      if (t) {
+        const setVideoId =
+          typeof (r.playlistItemData as { playlistSetVideoId?: string } | undefined)?.playlistSetVideoId === 'string'
+            ? ((r.playlistItemData as { playlistSetVideoId?: string }).playlistSetVideoId || '').trim()
+            : '';
+        out.push({ track: t, dedupeKey: setVideoId || t.videoId || t.id });
+      }
+      continue;
+    }
+    if (obj.playlistVideoRenderer && typeof obj.playlistVideoRenderer === 'object') {
+      const item = parsePlaylistVideoRendererToTrack(
+        obj.playlistVideoRenderer as Record<string, unknown>,
+        fallbackAlbum,
+        startIndex + out.length,
+      );
+      if (item) out.push(item);
+      continue;
+    }
+    if (obj.lockupViewModel && typeof obj.lockupViewModel === 'object') {
+      const item = parseLockupViewModelToTrack(
+        obj.lockupViewModel as Record<string, unknown>,
+        fallbackAlbum,
+        startIndex + out.length,
+      );
+      if (item) out.push(item);
+      continue;
+    }
+    if (obj.musicTwoRowItemRenderer && typeof obj.musicTwoRowItemRenderer === 'object') {
+      const item = parseTwoRowItemToTrack(
+        obj.musicTwoRowItemRenderer as Record<string, unknown>,
+        fallbackAlbum,
+        startIndex + out.length,
+      );
+      if (item) out.push(item);
+    }
+  }
+  return out;
+}
+
+function extractTokensFromNodes(nodes: unknown[], visited?: Set<string>): string[] {
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const push = (t: unknown) => {
+    if (typeof t !== 'string') return;
+    const clean = t.trim();
+    if (!clean || seen.has(clean) || visited?.has(clean)) return;
+    seen.add(clean);
+    tokens.push(clean);
+  };
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    const obj = node as Record<string, unknown>;
+    // 1. Standard renderer format
+    if (obj.continuationItemRenderer && typeof obj.continuationItemRenderer === 'object') {
+      const cir = obj.continuationItemRenderer as {
+        continuationEndpoint?: { continuationCommand?: { token?: string } };
+      };
+      push(cir.continuationEndpoint?.continuationCommand?.token);
+    }
+    // 2. Modern ViewModel format
+    if (obj.continuationItemViewModel && typeof obj.continuationItemViewModel === 'object') {
+      const vm = obj.continuationItemViewModel as {
+        continuationCommand?: {
+          innertubeCommand?: { continuationCommand?: { token?: string } };
+          continuationCommand?: { token?: string };
+        };
+      };
+      push(vm.continuationCommand?.innertubeCommand?.continuationCommand?.token);
+      push(vm.continuationCommand?.continuationCommand?.token);
+    }
+    // 3. Legacy continuations[].nextContinuationData.continuation
+    if (obj.nextContinuationData && typeof obj.nextContinuationData === 'object') {
+      push((obj.nextContinuationData as { continuation?: string }).continuation);
+    }
+    if (Array.isArray(obj.continuations)) {
+      for (const c of obj.continuations) {
+        push((c as { nextContinuationData?: { continuation?: string } } | undefined)?.nextContinuationData?.continuation);
+      }
+    }
+  }
+  return tokens;
+}
+
+function hasUnavailableMessageNotice(items: unknown[]): boolean {
+  for (const node of items) {
+    if (!node || typeof node !== 'object') continue;
+    const obj = node as Record<string, unknown>;
+    if (obj.messageRenderer && typeof obj.messageRenderer === 'object') {
+      const txt = JSON.stringify(obj.messageRenderer);
+      if (/unavailable|hidden|deleted|private/i.test(txt)) return true;
+    }
+  }
+  return false;
+}
+
+function findPrimaryPlaylistShelf(data: Record<string, unknown>): {
+  contents: unknown[];
+  continuations: unknown[];
+} | null {
+  let found: { contents: unknown[]; continuations: unknown[] } | null = null;
+  const walk = (node: unknown) => {
+    if (found || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    for (const key of ['musicPlaylistShelfRenderer', 'playlistVideoListRenderer']) {
+      const shelf = obj[key] as { contents?: unknown[]; continuations?: unknown[] } | undefined;
+      if (shelf && typeof shelf === 'object' && Array.isArray(shelf.contents)) {
+        found = {
+          contents: shelf.contents,
+          continuations: Array.isArray(shelf.continuations) ? shelf.continuations : [],
+        };
+        return;
+      }
+    }
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  };
+  walk(data);
+  return found;
+}
+
+function extractScopedPlaylistPage(
+  data: Record<string, unknown>,
+  fallbackAlbum: string,
+  isContinuationPage: boolean,
+  visitedTokens: Set<string>,
+  startIndex: number,
+): {
+  entries: ExtractedTrackEntry[];
+  nextToken?: string;
+  foundShelf: boolean;
+  hasUnavailableHint: boolean;
+} {
+  if (!isContinuationPage) {
+    const shelf = findPrimaryPlaylistShelf(data);
+    if (shelf) {
+      const entries = extractTracksFromItemsArray(shelf.contents, fallbackAlbum, startIndex);
+      // Scan ALL shelf contents (NOT just last element — YT appends messageRenderer after continuationItem)
+      const tokens = extractTokensFromNodes(
+        [...shelf.contents, ...shelf.continuations],
+        visitedTokens,
+      );
+      return {
+        entries,
+        nextToken: tokens[0],
+        foundShelf: true,
+        hasUnavailableHint: hasUnavailableMessageNotice(shelf.contents),
+      };
+    }
+  }
+
+  // Continuation page (or page 1 fallback when wrapped in onResponseReceivedActions / continuationContents)
+  const itemArrays: unknown[][] = [];
+  const contArrays: unknown[][] = [];
+
+  const actions = data.onResponseReceivedActions;
+  if (Array.isArray(actions)) {
+    for (const action of actions) {
+      const a = action as {
+        appendContinuationItemsAction?: { continuationItems?: unknown[] };
+        reloadContinuationItemsCommand?: { continuationItems?: unknown[] };
+      };
+      if (Array.isArray(a?.appendContinuationItemsAction?.continuationItems)) {
+        itemArrays.push(a.appendContinuationItemsAction.continuationItems);
+      }
+      if (Array.isArray(a?.reloadContinuationItemsCommand?.continuationItems)) {
+        itemArrays.push(a.reloadContinuationItemsCommand.continuationItems);
+      }
+    }
+  }
+
+  const cc = data.continuationContents as
+    | {
+        musicPlaylistShelfContinuation?: { contents?: unknown[]; continuations?: unknown[] };
+        playlistVideoListContinuation?: { contents?: unknown[]; continuations?: unknown[] };
+      }
+    | undefined;
+  if (Array.isArray(cc?.musicPlaylistShelfContinuation?.contents)) {
+    itemArrays.push(cc.musicPlaylistShelfContinuation.contents);
+  }
+  if (Array.isArray(cc?.musicPlaylistShelfContinuation?.continuations)) {
+    contArrays.push(cc.musicPlaylistShelfContinuation.continuations);
+  }
+  if (Array.isArray(cc?.playlistVideoListContinuation?.contents)) {
+    itemArrays.push(cc.playlistVideoListContinuation.contents);
+  }
+  if (Array.isArray(cc?.playlistVideoListContinuation?.continuations)) {
+    contArrays.push(cc.playlistVideoListContinuation.continuations);
+  }
+
+  if (itemArrays.length === 0 && contArrays.length === 0) {
+    const fallbackShelf = findPrimaryPlaylistShelf(data);
+    if (fallbackShelf) {
+      itemArrays.push(fallbackShelf.contents);
+      contArrays.push(fallbackShelf.continuations);
+    }
+  }
+
+  const flatItems = itemArrays.flat();
+  const flatConts = contArrays.flat();
+  const entries = extractTracksFromItemsArray(flatItems, fallbackAlbum, startIndex);
+  const tokens = extractTokensFromNodes([...flatItems, ...flatConts], visitedTokens);
+
+  return {
+    entries,
+    nextToken: tokens[0],
+    foundShelf: itemArrays.length > 0,
+    hasUnavailableHint: hasUnavailableMessageNotice(flatItems),
+  };
+}
+
+async function fetchPlaylistContinuationPage(
+  token: string,
+  timeoutMs = 15_000,
+): Promise<{ data: Record<string, unknown> | null; usedFallbackQuery: boolean }> {
+  const bodyData = await authenticatedInnerTubePost('browse', { continuation: token }, timeoutMs);
+  if (bodyData) {
+    const probe = extractScopedPlaylistPage(bodyData, 'YouTube Playlist', true, new Set([token]), 0);
+    if (probe.entries.length > 0 || probe.nextToken) {
+      return { data: bodyData, usedFallbackQuery: false };
+    }
+  }
+  // Fallback once to ctoken query-param format with { context } only
+  const enc = encodeURIComponent(token);
+  const queryData = await authenticatedInnerTubePost(
+    'browse',
+    {},
+    timeoutMs,
+    `ctoken=${enc}&continuation=${enc}&type=next`,
+  );
+  return { data: queryData, usedFallbackQuery: true };
+}
+
 export async function fetchYouTubeLikedSongs(options?: {
   continuation?: string;
   fetchAllPages?: boolean;
@@ -1273,30 +1538,52 @@ export async function fetchYouTubeLikedSongs(options?: {
   httpStatus: number;
   loggedIn: boolean | null;
 }> {
-  const firstPayload: Record<string, unknown> = options?.continuation
-    ? { continuation: options.continuation }
-    : { browseId: 'VLLM' };
-  const firstRes = await authenticatedInnerTubeCall('browse', firstPayload);
+  const isCont = Boolean(options?.continuation);
+  const firstRes = isCont
+    ? await authenticatedInnerTubeCall('browse', { continuation: options!.continuation })
+    : await authenticatedInnerTubeCall('browse', { browseId: 'VLLM' });
   if (!firstRes.data) {
     return { tracks: [], httpStatus: firstRes.status, loggedIn: firstRes.loggedIn };
   }
 
   const visitedTokens = new Set<string>();
   if (options?.continuation) visitedTokens.add(options.continuation);
-  let tracks = collectTracksFromResponse(firstRes.data, 'YT Liked Music');
-  let nextToken = extractContinuationToken(firstRes.data, visitedTokens);
+
+  const seenKeys = new Set<string>();
+  const tracks: Track[] = [];
+  const appendEntries = (entries: ExtractedTrackEntry[]): number => {
+    let added = 0;
+    for (const e of entries) {
+      if (seenKeys.has(e.dedupeKey)) continue;
+      seenKeys.add(e.dedupeKey);
+      tracks.push(e.track);
+      added += 1;
+    }
+    return added;
+  };
+
+  const page1 = extractScopedPlaylistPage(firstRes.data, 'YT Liked Music', isCont, visitedTokens, 0);
+  appendEntries(page1.entries);
+  let nextToken = page1.nextToken;
 
   if (options?.fetchAllPages && nextToken) {
     let page = 1;
     while (nextToken && page < MAX_LIKED_PAGES && tracks.length < MAX_LIKED_TRACKS) {
-      visitedTokens.add(nextToken);
+      const tokenToFetch = nextToken;
+      visitedTokens.add(tokenToFetch);
       page += 1;
-      const more = await authenticatedInnerTubePost('browse', { continuation: nextToken });
+      const { data: more } = await fetchPlaylistContinuationPage(tokenToFetch, 15_000);
       if (!more) break;
-      const batch = collectTracksFromResponse(more, 'YT Liked Music');
-      if (batch.length === 0) break;
-      tracks = dedupeTracks([...tracks, ...batch]);
-      nextToken = extractContinuationToken(more, visitedTokens);
+      const parsed = extractScopedPlaylistPage(
+        more,
+        'YT Liked Music',
+        true,
+        visitedTokens,
+        tracks.length,
+      );
+      const added = appendEntries(parsed.entries);
+      if (added === 0 && !parsed.nextToken) break;
+      nextToken = parsed.nextToken;
     }
   }
 
@@ -1504,33 +1791,84 @@ export async function probeAndroidMusicSpeedDial(): Promise<{
   }
 }
 
-export async function fetchYouTubePlaylistTracks(browseId: string): Promise<Track[]> {
+export async function fetchYouTubePlaylistTracksDetailed(
+  browseId: string,
+): Promise<YouTubePlaylistLoadResult> {
   const normalized = normalizeBrowseId(browseId);
-  if (!normalized) return [];
+  if (!normalized) return { tracks: [], pagesLoaded: 0, diagNote: 'invalid browseId' };
   const firstData = await authenticatedInnerTubePost('browse', { browseId: normalized }, 15_000);
-  if (!firstData) return [];
+  if (!firstData) return { tracks: [], pagesLoaded: 0, diagNote: 'p1: empty response' };
 
   const visitedTokens = new Set<string>();
-  let tracks = collectTracksFromResponse(firstData, 'YouTube Playlist', {
-    preserveSetDuplicates: true,
-  });
-  let nextToken = extractContinuationToken(firstData, visitedTokens);
-  let page = 1;
+  const seenKeys = new Set<string>();
+  const tracks: Track[] = [];
+  const appendEntries = (entries: ExtractedTrackEntry[]): number => {
+    let added = 0;
+    for (const e of entries) {
+      if (seenKeys.has(e.dedupeKey)) continue;
+      seenKeys.add(e.dedupeKey);
+      tracks.push(e.track);
+      added += 1;
+    }
+    return added;
+  };
 
-  while (nextToken && page < MAX_PLAYLIST_PAGES && tracks.length < MAX_PLAYLIST_TRACKS) {
-    visitedTokens.add(nextToken);
-    page += 1;
-    const more = await authenticatedInnerTubePost('browse', { continuation: nextToken }, 15_000);
-    if (!more) break;
-    const batch = collectTracksFromResponse(more, 'YouTube Playlist', {
-      preserveSetDuplicates: true,
-    });
-    if (batch.length === 0) break;
-    tracks = dedupeTracks([...tracks, ...batch]);
-    nextToken = extractContinuationToken(more, visitedTokens);
+  const page1 = extractScopedPlaylistPage(firstData, 'YouTube Playlist', false, visitedTokens, 0);
+  appendEntries(page1.entries);
+  let nextToken = page1.nextToken;
+  let pagesLoaded = 1;
+  let hasUnavailableHint = page1.hasUnavailableHint;
+  let diagNote: string | undefined;
+
+  if (!page1.foundShelf) {
+    diagNote = 'p1: no playlist shelf found';
+  } else if (!nextToken) {
+    diagNote = hasUnavailableHint ? 'unavailable tracks hidden by YT' : 'p1: no shelf token';
   }
 
-  return tracks.slice(0, MAX_PLAYLIST_TRACKS);
+  while (nextToken && pagesLoaded < MAX_PLAYLIST_PAGES && tracks.length < MAX_PLAYLIST_TRACKS) {
+    const tokenToFetch = nextToken;
+    visitedTokens.add(tokenToFetch);
+    pagesLoaded += 1;
+    const { data: more } = await fetchPlaylistContinuationPage(tokenToFetch, 15_000);
+    if (!more) {
+      diagNote = `p${pagesLoaded}: continuation request failed`;
+      break;
+    }
+    const parsed = extractScopedPlaylistPage(
+      more,
+      'YouTube Playlist',
+      true,
+      visitedTokens,
+      tracks.length,
+    );
+    if (parsed.hasUnavailableHint) hasUnavailableHint = true;
+    const added = appendEntries(parsed.entries);
+    if (added === 0 && !parsed.nextToken) {
+      diagNote = hasUnavailableHint
+        ? 'unavailable tracks hidden by YT'
+        : `p${pagesLoaded}: empty continuation`;
+      break;
+    }
+    if (!parsed.nextToken) {
+      diagNote = hasUnavailableHint
+        ? 'unavailable tracks hidden by YT'
+        : undefined;
+    }
+    nextToken = parsed.nextToken;
+  }
+
+  return {
+    tracks: tracks.slice(0, MAX_PLAYLIST_TRACKS),
+    pagesLoaded,
+    diagNote,
+    hasUnavailableHint,
+  };
+}
+
+export async function fetchYouTubePlaylistTracks(browseId: string): Promise<Track[]> {
+  const res = await fetchYouTubePlaylistTracksDetailed(browseId);
+  return res.tracks;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {

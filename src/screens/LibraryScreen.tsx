@@ -43,7 +43,7 @@ import { AiOrganizeModal } from '../components/AiOrganizeModal';
 import { ImportPlaylistModal } from '../components/ImportPlaylistModal';
 import type { BrowseCard } from '../services/ytMusicBrowse';
 import {
-  fetchYouTubePlaylistTracks,
+  fetchYouTubePlaylistTracksDetailed,
   getCachedYouTubeLibrary,
   getYouTubeAuthSnapshot,
   loadMoreYouTubeLikedSongs,
@@ -51,6 +51,14 @@ import {
   syncYouTubeLibraryNow,
   type YouTubeLibraryCache,
 } from '../services/youtubeAuth';
+
+function parseExpectedTrackCount(subtitle?: string): number | undefined {
+  if (!subtitle) return undefined;
+  const match = subtitle.match(/(\d[\d,]*)\s*(?:tracks?|songs?|videos?)/i);
+  if (!match) return undefined;
+  const num = Number(match[1].replace(/,/g, ''));
+  return Number.isFinite(num) && num > 0 ? num : undefined;
+}
 
 type LibraryTab = 'collections' | 'foryou' | 'downloads' | 'local';
 type LibraryView =
@@ -118,6 +126,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
   const [ytLoadingMoreLiked, setYtLoadingMoreLiked] = useState(false);
   const [ytPlaylistTracks, setYtPlaylistTracks] = useState<Track[]>([]);
   const [ytPlaylistLoading, setYtPlaylistLoading] = useState(false);
+  const [ytPlaylistDiag, setYtPlaylistDiag] = useState<string | undefined>(undefined);
 
   const ytConnected = ytSnap.connected;
 
@@ -130,6 +139,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
         setYtCache(null);
         setView((prev) => (prev.type === 'ytPlaylist' ? { type: 'root' } : prev));
         setYtPlaylistTracks([]);
+        setYtPlaylistDiag(undefined);
       }
     });
   }, []);
@@ -174,10 +184,12 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
   const handleOpenYtPlaylist = async (card: BrowseCard) => {
     setView({ type: 'ytPlaylist', card });
     setYtPlaylistTracks([]);
+    setYtPlaylistDiag(undefined);
     setYtPlaylistLoading(true);
     try {
-      const tracks = await fetchYouTubePlaylistTracks(card.browseId);
-      setYtPlaylistTracks(tracks);
+      const res = await fetchYouTubePlaylistTracksDetailed(card.browseId);
+      setYtPlaylistTracks(res.tracks);
+      setYtPlaylistDiag(res.diagNote);
     } finally {
       setYtPlaylistLoading(false);
     }
@@ -456,6 +468,11 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
 
   if (view.type === 'ytPlaylist') {
     const { card } = view;
+    const expectedCount = parseExpectedTrackCount(card.subtitle);
+    const isTruncated =
+      !ytPlaylistLoading &&
+      typeof expectedCount === 'number' &&
+      expectedCount - ytPlaylistTracks.length > 5;
     return (
       <div className="pt-safe px-4 pb-dock">
         <header className="pt-2 pb-4 flex items-center gap-2">
@@ -464,6 +481,7 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
             onClick={() => {
               setView({ type: 'root' });
               setYtPlaylistTracks([]);
+              setYtPlaylistDiag(undefined);
             }}
             className="ios-glass-tile h-10 w-10 rounded-full flex items-center justify-center text-white"
             aria-label="Back to library"
@@ -484,6 +502,12 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
                 ? 'Loading tracks…'
                 : `${ytPlaylistTracks.length} ${ytPlaylistTracks.length === 1 ? 'track' : 'tracks'}`}
             </p>
+            {isTruncated && (
+              <p className="text-[10.5px] text-amber-200/75 truncate mt-0.5">
+                {ytPlaylistTracks.length} of {expectedCount} loaded •{' '}
+                {ytPlaylistDiag || 'unavailable tracks hidden by YT'}
+              </p>
+            )}
           </div>
         </header>
 
@@ -523,9 +547,9 @@ export function LibraryScreen({ onGoToSearch, onGoToSettings }: LibraryScreenPro
           </div>
         ) : (
           <div className="flex flex-col gap-0.5">
-            {ytPlaylistTracks.map((track) => (
+            {ytPlaylistTracks.map((track, idx) => (
               <TrackRow
-                key={track.id}
+                key={`${track.id}_${idx}`}
                 track={track}
                 isActive={currentTrack?.id === track.id}
                 isPlaying={isPlaying}
