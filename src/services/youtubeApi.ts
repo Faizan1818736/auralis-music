@@ -1466,15 +1466,27 @@ type AuthenticatedYtmPostFn = (
 
 type AuthenticatedRadioFn = (videoId: string, limit: number) => Promise<Track[]>;
 
-let authenticatedYtmPostFn: AuthenticatedYtmPostFn | null = null;
-let authenticatedRadioFn: AuthenticatedRadioFn | null = null;
-
-export function registerAuthenticatedYtmBridge(bridge: {
+interface AuthenticatedYtmBridge {
   postJson: AuthenticatedYtmPostFn;
   fetchRadio: AuthenticatedRadioFn;
-}): void {
-  authenticatedYtmPostFn = bridge.postJson;
-  authenticatedRadioFn = bridge.fetchRadio;
+}
+
+function getYtmBridge(): AuthenticatedYtmBridge | null {
+  try {
+    const g = globalThis as { __auralisYtmBridge?: AuthenticatedYtmBridge };
+    return g.__auralisYtmBridge || null;
+  } catch {
+    return null;
+  }
+}
+
+export function registerAuthenticatedYtmBridge(bridge: AuthenticatedYtmBridge): void {
+  try {
+    const g = globalThis as { __auralisYtmBridge?: AuthenticatedYtmBridge };
+    g.__auralisYtmBridge = bridge;
+  } catch {
+    // ignore
+  }
 }
 
 /**
@@ -1489,9 +1501,10 @@ export async function fetchYouTubeMusicRadio(
   const cleanId = (videoId || '').trim();
   if (!cleanId) return [];
 
-  if (authenticatedRadioFn) {
+  const bridge = getYtmBridge();
+  if (bridge?.fetchRadio) {
     try {
-      const authed = await authenticatedRadioFn(cleanId, limit);
+      const authed = await bridge.fetchRadio(cleanId, limit);
       if (authed && authed.length > 0) {
         return authed;
       }
@@ -2217,8 +2230,9 @@ async function ytmPostJson(
   headers: Record<string, string> = YTM_WEB_REMIX_HEADERS,
   timeoutMs = 9500,
 ): Promise<Record<string, unknown>> {
+  const bridge = getYtmBridge();
   if (
-    authenticatedYtmPostFn &&
+    bridge?.postJson &&
     (url.includes('/youtubei/v1/search') || url.includes('/youtubei/v1/music/get_search_suggestions'))
   ) {
     try {
@@ -2226,7 +2240,7 @@ async function ytmPostJson(
         ? 'music/get_search_suggestions'
         : 'search';
       const { context: _ignoredCtx, ...restPayload } = body;
-      const authed = await authenticatedYtmPostFn(endpointPath, restPayload, timeoutMs);
+      const authed = await bridge.postJson(endpointPath, restPayload, timeoutMs);
       if (authed && Object.keys(authed).length > 0) {
         return authed;
       }

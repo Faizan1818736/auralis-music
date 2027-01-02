@@ -166,14 +166,32 @@ function writePrefs(prefs: StoredYouTubePrefs): void {
 }
 
 function normalizeLibCache(raw: Partial<YouTubeLibraryCache> | null): YouTubeLibraryCache | null {
-  if (!raw || !Array.isArray(raw.likedTracks) || !Array.isArray(raw.playlists)) return null;
+  if (!raw || typeof raw !== 'object') return null;
+  if (!Array.isArray(raw.likedTracks) && !Array.isArray(raw.playlists)) return null;
   return {
-    likedTracks: raw.likedTracks,
-    likedContinuation: raw.likedContinuation,
-    playlists: raw.playlists,
+    likedTracks: Array.isArray(raw.likedTracks) ? raw.likedTracks : [],
+    likedContinuation: typeof raw.likedContinuation === 'string' ? raw.likedContinuation : undefined,
+    playlists: Array.isArray(raw.playlists) ? raw.playlists : [],
     historyTracks: Array.isArray(raw.historyTracks) ? raw.historyTracks : [],
     homeTracks: Array.isArray(raw.homeTracks) ? raw.homeTracks : [],
-    homeShelves: Array.isArray(raw.homeShelves) ? raw.homeShelves : [],
+    homeShelves: Array.isArray(raw.homeShelves)
+      ? raw.homeShelves.filter(
+          (s): s is YouTubeHomeShelf =>
+            Boolean(s && typeof s.title === 'string' && Array.isArray(s.tracks)),
+        )
+      : [],
+    homeChips: Array.isArray(raw.homeChips)
+      ? raw.homeChips.filter(
+          (c): c is YouTubeHomeChip =>
+            Boolean(c && typeof c.label === 'string' && typeof c.params === 'string'),
+        )
+      : [],
+    speedDialTracks: Array.isArray(raw.speedDialTracks) ? raw.speedDialTracks : [],
+    speedDialPinnedIds: Array.isArray(raw.speedDialPinnedIds) ? raw.speedDialPinnedIds : [],
+    speedDialSource:
+      raw.speedDialSource === 'yt_mobile' || raw.speedDialSource === 'fallback'
+        ? raw.speedDialSource
+        : undefined,
     fetchedAt: typeof raw.fetchedAt === 'number' ? raw.fetchedAt : Date.now(),
   };
 }
@@ -2719,13 +2737,22 @@ export async function fetchAuthenticatedRelatedTracks(videoId: string): Promise<
   );
 }
 
-// Register zero-circular-import bridge so youtubeApi.ts routes radio/search/suggestions
-// through the signed-in YouTube session while connected (audio streams never receive cookies).
-registerAuthenticatedYtmBridge({
-  postJson: (endpointPath, payload, timeoutMs) =>
-    isYouTubeConnected()
-      ? authenticatedInnerTubePost(endpointPath, payload, timeoutMs)
-      : Promise.resolve(null),
-  fetchRadio: (videoId, limit) => fetchAuthenticatedNextRadio(videoId, limit),
-});
+let ytmBridgeRegistered = false;
+
+/**
+ * Lazily registers the zero-circular-import bridge so youtubeApi.ts routes radio/search/suggestions
+ * through the signed-in YouTube session while connected (audio streams never receive cookies).
+ * Called inside App's mount useEffect — NEVER at module top-level (prevents TDZ boot crashes).
+ */
+export function ensureAuthenticatedYtmBridge(): void {
+  if (ytmBridgeRegistered) return;
+  ytmBridgeRegistered = true;
+  registerAuthenticatedYtmBridge({
+    postJson: (endpointPath, payload, timeoutMs) =>
+      isYouTubeConnected()
+        ? authenticatedInnerTubePost(endpointPath, payload, timeoutMs)
+        : Promise.resolve(null),
+    fetchRadio: (videoId, limit) => fetchAuthenticatedNextRadio(videoId, limit),
+  });
+}
 

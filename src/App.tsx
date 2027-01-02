@@ -5,6 +5,7 @@ import { App as CapacitorApp } from '@capacitor/app';
 import { WifiOff, X } from 'lucide-react';
 import type { AppTab } from './types/music';
 import { initOtaOnBoot } from './services/otaUpdater';
+import { ensureAuthenticatedYtmBridge } from './services/youtubeAuth';
 import { dispatchBackNavigation, useBackHandler } from './utils/backNavigation';
 import { ThemeProvider } from './context/ThemeContext';
 import { LibraryProvider, useLibrary } from './context/LibraryContext';
@@ -177,6 +178,7 @@ function AuralisShell() {
 
   // Immediate OTA boot handshake (marks bundle ready immediately + purges stale YT session on bundle switch)
   useEffect(() => {
+    ensureAuthenticatedYtmBridge();
     void initOtaOnBoot();
   }, []);
 
