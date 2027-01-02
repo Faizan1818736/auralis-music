@@ -1458,9 +1458,29 @@ export async function searchYouTube(
   return [];
 }
 
+type AuthenticatedYtmPostFn = (
+  endpointPath: string,
+  payload: Record<string, unknown>,
+  timeoutMs?: number,
+) => Promise<Record<string, unknown> | null>;
+
+type AuthenticatedRadioFn = (videoId: string, limit: number) => Promise<Track[]>;
+
+let authenticatedYtmPostFn: AuthenticatedYtmPostFn | null = null;
+let authenticatedRadioFn: AuthenticatedRadioFn | null = null;
+
+export function registerAuthenticatedYtmBridge(bridge: {
+  postJson: AuthenticatedYtmPostFn;
+  fetchRadio: AuthenticatedRadioFn;
+}): void {
+  authenticatedYtmPostFn = bridge.postJson;
+  authenticatedRadioFn = bridge.fetchRadio;
+}
+
 /**
  * Fetches YouTube Music's real algorithmic Up Next / Radio queue using
  * InnerTube `WEB_REMIX` `/youtubei/v1/next` with `playlistId: "RDAMVM" + videoId`.
+ * Automatically uses the authenticated YouTube Music session when connected.
  */
 export async function fetchYouTubeMusicRadio(
   videoId: string,
@@ -1468,6 +1488,17 @@ export async function fetchYouTubeMusicRadio(
 ): Promise<Track[]> {
   const cleanId = (videoId || '').trim();
   if (!cleanId) return [];
+
+  if (authenticatedRadioFn) {
+    try {
+      const authed = await authenticatedRadioFn(cleanId, limit);
+      if (authed && authed.length > 0) {
+        return authed;
+      }
+    } catch {
+      // fall through to anonymous RDAMVM
+    }
+  }
 
   const body = {
     context: {
@@ -2186,6 +2217,24 @@ async function ytmPostJson(
   headers: Record<string, string> = YTM_WEB_REMIX_HEADERS,
   timeoutMs = 9500,
 ): Promise<Record<string, unknown>> {
+  if (
+    authenticatedYtmPostFn &&
+    (url.includes('/youtubei/v1/search') || url.includes('/youtubei/v1/music/get_search_suggestions'))
+  ) {
+    try {
+      const endpointPath = url.includes('get_search_suggestions')
+        ? 'music/get_search_suggestions'
+        : 'search';
+      const { context: _ignoredCtx, ...restPayload } = body;
+      const authed = await authenticatedYtmPostFn(endpointPath, restPayload, timeoutMs);
+      if (authed && Object.keys(authed).length > 0) {
+        return authed;
+      }
+    } catch {
+      // fall through to anonymous
+    }
+  }
+
   const withFreshVisitor = (srcBody: Record<string, unknown>) => {
     const ctx = srcBody.context as { client?: Record<string, unknown> } | undefined;
     if (!ctx?.client) return srcBody;

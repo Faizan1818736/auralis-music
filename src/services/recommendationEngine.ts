@@ -22,6 +22,7 @@ import {
 import { fetchSaavnReco, searchSaavn } from './saavnApi';
 import { fetchYouTubeMusicRadio, searchYouTube } from './youtubeApi';
 import { CLOUD_SYNC_EVENT, scheduleCloudPush } from './cloudSyncService';
+import { fetchAuthenticatedRelatedTracks, isYouTubeConnected } from './youtubeAuth';
 
 export const ALGO_MODE_STORAGE_KEY = 'auralis_algo_mode';
 const ALGO_MIGRATION_V2_KEY = 'auralis_algo_v2_migrated';
@@ -633,16 +634,33 @@ export async function buildRecommendations(
   const context = detectTrackContext(currentTrack, recentTracks);
   const excludeList = [currentTrack, ...recentTracks.slice(0, 15)];
 
-  // 1) Pure YouTube RDAMVM Radio + hard language/script gate + notInterested/early-skip filter
-  if (mode === 'youtube') {
-    const yt = await fetchRelatedTracks(currentTrack, settings);
-    const safe = applyLanguageSafetyGate(yt, context, referenceTracks);
+  // 1) Authenticated YouTube Music Mode (RDAMVM + Related MPTRt tab) OR explicit Pure YouTube Radio
+  const ytModeActive =
+    mode === 'youtube' || (isYouTubeConnected() && settings.sourceMode !== 'jiosaavn');
+  if (ytModeActive) {
+    let relatedTabTracks: Track[] = [];
+    const ytPromise = fetchRelatedTracks(currentTrack, settings);
+    let relPromise: Promise<Track[]> = Promise.resolve([]);
+    if (isYouTubeConnected()) {
+      const directVid =
+        currentTrack.videoId?.trim() ||
+        (currentTrack.source === 'youtube' ? currentTrack.id.replace(/^yt_/, '') : '');
+      if (directVid && /^[A-Za-z0-9_-]{11}$/.test(directVid)) {
+        relPromise = fetchAuthenticatedRelatedTracks(directVid).catch(() => []);
+      }
+    }
+    const [yt, rel] = await Promise.all([ytPromise, relPromise]);
+    relatedTabTracks = rel;
+    const combined = dedupeTracks([...yt, ...relatedTabTracks]);
+    const safe = applyLanguageSafetyGate(combined, context, referenceTracks);
     const spaced = enforceArtistSpacing(filterAndRankTracks(filterOutExistingTracks(safe, excludeList)));
     emitDiagnostics({
       mode,
       context,
       lastStatus: 'yt_only',
-      lastReason: `YouTube RDAMVM [${context}] (${spaced.length} tracks)`,
+      lastReason: isYouTubeConnected()
+        ? `YT Auth RDAMVM [${context}] (${yt.length} + ${relatedTabTracks.length} related)`
+        : `YouTube RDAMVM [${context}] (${spaced.length} tracks)`,
       seedCount: isArtistBlockedAsSeed(currentTrack.artist) ? 0 : 1,
       negativeSeedCount: 0,
     });

@@ -37,11 +37,15 @@ import {
   hasPersonalHistory,
 } from '../services/statsStore';
 import {
+  fetchAuthenticatedHomeChipShelves,
   fetchAuthenticatedHomePicks,
   getCachedYouTubeLibrary,
   getYouTubeAuthSnapshot,
   isYouTubeConnected,
   subscribeYouTubeAuth,
+  syncYouTubeLibraryNow,
+  type YouTubeHomeChip,
+  type YouTubeHomeShelf,
   type YouTubeLibraryCache,
 } from '../services/youtubeAuth';
 import { useLibrary } from '../context/LibraryContext';
@@ -351,6 +355,9 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
   const [ytCache, setYtCache] = useState<YouTubeLibraryCache | null>(() =>
     getCachedYouTubeLibrary(),
   );
+  const [selectedYtChip, setSelectedYtChip] = useState<YouTubeHomeChip | null>(null);
+  const [ytChipShelves, setYtChipShelves] = useState<YouTubeHomeShelf[]>([]);
+  const [ytChipLoading, setYtChipLoading] = useState(false);
 
   // Pull-to-refresh refs (zero React re-renders during drag)
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -372,6 +379,10 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     return subscribeYouTubeAuth((snap) => {
       setYtSnap(snap);
       setYtCache(snap.connected ? getCachedYouTubeLibrary() : null);
+      if (!snap.connected) {
+        setSelectedYtChip(null);
+        setYtChipShelves([]);
+      }
     });
   }, []);
 
@@ -445,6 +456,9 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     if (isRefresh) {
       triggerHaptic('light');
       setRefreshing(true);
+      if (isYouTubeConnected()) {
+        void syncYouTubeLibraryNow();
+      }
     } else if (!cached) {
       setLoading(true);
     }
@@ -521,10 +535,38 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     void loadCapsule(id, false);
   };
 
+  const handleSelectYtChip = async (chip: YouTubeHomeChip | null) => {
+    triggerHaptic('light');
+    if (!chip || selectedYtChip?.params === chip.params) {
+      setSelectedYtChip(null);
+      setYtChipShelves([]);
+      setYtChipLoading(false);
+      return;
+    }
+    setSelectedCapsule('all');
+    setSelectedYtChip(chip);
+    setYtChipLoading(true);
+    try {
+      const shelves = await fetchAuthenticatedHomeChipShelves(chip.params);
+      setYtChipShelves(shelves);
+    } finally {
+      setYtChipLoading(false);
+    }
+  };
+
   const ytConnected = ytSnap.connected;
+  const ytPinnedIdSet = useMemo(
+    () => new Set(ytConnected ? ytCache?.speedDialPinnedIds || [] : []),
+    [ytConnected, ytCache?.speedDialPinnedIds],
+  );
+  const ytHomeChips = useMemo(
+    () => (ytConnected ? ytCache?.homeChips || [] : []),
+    [ytConnected, ytCache?.homeChips],
+  );
   const ytPersonalTracks = useMemo(() => {
     if (!ytConnected || !ytCache) return [] as Track[];
     return dedupeTracks([
+      ...(ytCache.speedDialTracks || []),
       ...(ytCache.homeTracks || []),
       ...(ytCache.historyTracks || []),
       ...(ytCache.likedTracks || []),
@@ -533,9 +575,10 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
 
   const hasPersonalData = useMemo(
     () =>
-      hasPersonalHistory(pinnedTracks, likedSongs, recentlyPlayed) ||
-      ytPersonalTracks.length > 0,
-    [pinnedTracks, likedSongs, recentlyPlayed, statsRevision, ytPersonalTracks.length],
+      ytConnected
+        ? ytPersonalTracks.length > 0 || pinnedTracks.length > 0
+        : hasPersonalHistory(pinnedTracks, likedSongs, recentlyPlayed),
+    [ytConnected, ytPersonalTracks.length, pinnedTracks, likedSongs, recentlyPlayed, statsRevision],
   );
 
   const topTracks = useMemo(
@@ -556,14 +599,25 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
       (sourceMode === 'both' ||
         t.source === 'local' ||
         (sourceMode === 'youtube' ? t.source === 'youtube' : t.source === 'saavn'));
-    if (ytConnected && ytCache && ytPersonalTracks.length > 0) {
-      const pinned = pinnedTracks.filter(allowed);
+    if (ytConnected && ytCache) {
+      const localPins = pinnedTracks.filter(allowed);
+      // 1) Native ANDROID_MUSIC Speed dial shelf in exact YT order (with pins)
+      if (ytCache.speedDialSource === 'yt_mobile' && ytCache.speedDialTracks?.length) {
+        return dedupeTracks([...localPins, ...ytCache.speedDialTracks.filter(allowed)]).slice(
+          0,
+          27,
+        );
+      }
+      // 2) Fallback: Listen again + Quick picks + live ytHistory (NO old local plays mixed in)
+      const priorityShelves = (ytCache.homeShelves || [])
+        .filter((s) => /listen again|quick picks/i.test(s.title))
+        .flatMap((s) => s.tracks || []);
       const ytSeed = dedupeTracks([
-        ...(ytCache.homeTracks || []),
+        ...priorityShelves,
         ...(ytCache.historyTracks || []),
-        ...(ytCache.likedTracks || []),
+        ...(ytCache.homeTracks || []),
       ]).filter(allowed);
-      return dedupeTracks([...pinned, ...ytSeed, ...recentlyPlayed.filter(allowed)]).slice(0, 27);
+      return dedupeTracks([...localPins, ...ytSeed]).slice(0, 27);
     }
     return dedupeTracks(
       buildSmartSpeedDialTracks({
@@ -584,7 +638,6 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
     niRev,
     ytConnected,
     ytCache,
-    ytPersonalTracks.length,
   ]);
 
   const speedDialPages = useMemo(() => {
@@ -986,30 +1039,107 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
         role="tablist"
         aria-label="Language and mood filters"
       >
-        {HOME_CAPSULES.map((chip) => {
-          const active = selectedCapsule === chip.id;
-          return (
+        {ytConnected && ytHomeChips.length > 0 ? (
+          <>
             <button
-              key={chip.id}
               type="button"
               role="tab"
-              aria-selected={active}
-              onClick={() => handleSelectCapsule(chip.id)}
+              aria-selected={!selectedYtChip}
+              onClick={() => void handleSelectYtChip(null)}
               style={{ touchAction: 'manipulation' }}
               className={`h-[34px] shrink-0 whitespace-nowrap rounded-full px-3.5 text-[12.5px] transition-colors active:scale-95 border ${
-                active
+                !selectedYtChip
                   ? 'bg-[var(--accent-primary)] text-[var(--accent-on-primary)] border-transparent font-semibold'
                   : 'bg-white/[0.08] border-white/[0.10] text-white/90 font-medium hover:bg-white/[0.13]'
               }`}
             >
-              {chip.label}
+              All
             </button>
-          );
-        })}
+            {ytHomeChips.map((chip) => {
+              const active = selectedYtChip?.params === chip.params;
+              return (
+                <button
+                  key={chip.params}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => void handleSelectYtChip(chip)}
+                  style={{ touchAction: 'manipulation' }}
+                  className={`h-[34px] shrink-0 whitespace-nowrap rounded-full px-3.5 text-[12.5px] transition-colors active:scale-95 border ${
+                    active
+                      ? 'bg-[var(--accent-primary)] text-[var(--accent-on-primary)] border-transparent font-semibold'
+                      : 'bg-white/[0.08] border-white/[0.10] text-white/90 font-medium hover:bg-white/[0.13]'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </>
+        ) : (
+          HOME_CAPSULES.map((chip) => {
+            const active = selectedCapsule === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => handleSelectCapsule(chip.id)}
+                style={{ touchAction: 'manipulation' }}
+                className={`h-[34px] shrink-0 whitespace-nowrap rounded-full px-3.5 text-[12.5px] transition-colors active:scale-95 border ${
+                  active
+                    ? 'bg-[var(--accent-primary)] text-[var(--accent-on-primary)] border-transparent font-semibold'
+                    : 'bg-white/[0.08] border-white/[0.10] text-white/90 font-medium hover:bg-white/[0.13]'
+                }`}
+              >
+                {chip.label}
+              </button>
+            );
+          })
+        )}
       </div>
 
-      {/* Selected Language / Mood Capsule View */}
-      {selectedCapsule !== 'all' ? (
+      {/* Selected Authenticated YouTube Music Mood/Filter Chip View */}
+      {selectedYtChip ? (
+        <section className="space-y-6" aria-label={`${selectedYtChip.label} YouTube Music`}>
+          {ytChipLoading ? (
+            <div className="space-y-4">
+              {[0, 1].map((idx) => (
+                <div key={idx} className="space-y-2">
+                  <div className="h-5 w-44 rounded-lg bg-white/10 animate-pulse" />
+                  <div className="h-14 rounded-xl bg-white/[0.06] animate-pulse" />
+                  <div className="h-14 rounded-xl bg-white/[0.06] animate-pulse" />
+                </div>
+              ))}
+            </div>
+          ) : ytChipShelves.length === 0 ? (
+            <div className="ios-surface rounded-2xl p-6 text-center text-[13px] text-white/70">
+              No shelves returned for {selectedYtChip.label}.
+            </div>
+          ) : (
+            ytChipShelves.map((shelf) => (
+              <section key={shelf.id} className="space-y-2.5">
+                <h2 className="font-display text-[18px] font-bold tracking-tight text-white truncate">
+                  {shelf.title}
+                </h2>
+                <div className="space-y-1">
+                  {shelf.tracks.map((track) => (
+                    <TrackRow
+                      key={track.id}
+                      track={track}
+                      isActive={currentTrack?.id === track.id}
+                      isPlaying={isPlaying}
+                      onPlay={() => void playTrack(track)}
+                      onMore={() => openActionSheet(track)}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))
+          )}
+        </section>
+      ) : selectedCapsule !== 'all' ? (
         <section className="space-y-6" aria-label={`${selectedCapsule} discovery`}>
           {capsuleLoading ? (
             <div className="space-y-6">
@@ -1194,7 +1324,7 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
                             track={track}
                             active={currentTrack?.id === track.id}
                             isPlaying={isPlaying}
-                            pinned={isPinned(track.id)}
+                            pinned={isPinned(track.id) || ytPinnedIdSet.has(track.id)}
                             onClick={handleTileClick}
                             onTouchStart={handleTileTouchStart}
                             onTouchEnd={cancelLongPress}
@@ -1329,6 +1459,29 @@ export function HomeScreen({ onGoToSearch, onGoToSettings }: HomeScreenProps) {
               </div>
             </div>
           )}
+
+          {/* Authenticated YouTube Music FEmusic_home Shelves (exact returned order) */}
+          {ytConnected &&
+            ytCache?.homeShelves &&
+            ytCache.homeShelves.length > 0 &&
+            ytCache.homeShelves.map((shelf) => {
+              const shelfTracks = filterAndRankTracks(shelf.tracks || []);
+              if (shelfTracks.length === 0) return null;
+              return (
+                <HomeSongPagerShelf
+                  key={shelf.id}
+                  id={shelf.id}
+                  title={shelf.title}
+                  tracks={shelfTracks}
+                  currentTrackId={currentTrack?.id}
+                  isPlaying={isPlaying}
+                  isYtmStyle={isYtmStyle}
+                  onPlayTrack={(t) => void playTrack(t)}
+                  onPlayAll={() => void playTrack(shelfTracks[0], shelfTracks)}
+                  onMore={(t) => openActionSheet(t)}
+                />
+              );
+            })}
 
           {/* 1. Charts & Today's Biggest Hits */}
           {discovery && discovery.charts.length > 0 && (

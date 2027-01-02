@@ -4,7 +4,7 @@ import type { BrowseCard } from './ytMusicBrowse';
 import { dedupeTracks } from '../utils/dedupe';
 import { decodeHtmlEntities, makeFallbackArtwork } from '../utils/format';
 import { YouTubeAuth } from './nativePlugins';
-import { searchYouTubeMusic } from './youtubeApi';
+import { registerAuthenticatedYtmBridge, searchYouTubeMusic } from './youtubeApi';
 
 // Strictly device-local keys — NEVER synced to Firebase/Firestore, NEVER exported in JSON backups, NEVER logged.
 const YT_SESSION_KEY = 'auralis_yt_auth_session_v1';
@@ -15,9 +15,11 @@ const YTM_ORIGIN = 'https://music.youtube.com';
 const YTM_API_BASE = 'https://music.youtube.com/youtubei/v1/';
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const MAX_LIKED_TRACKS = 500;
-const MAX_HISTORY_TRACKS = 100;
-const MAX_LIKED_PAGES = 6;
+const MAX_LIKED_TRACKS = 2500;
+const MAX_PLAYLIST_TRACKS = 2500;
+const MAX_HISTORY_TRACKS = 200;
+const MAX_LIKED_PAGES = 25;
+const MAX_PLAYLIST_PAGES = 25;
 
 interface StoredYouTubeSession {
   cookie: string;
@@ -41,6 +43,13 @@ export interface YouTubeHomeShelf {
   tracks: Track[];
 }
 
+export interface YouTubeHomeChip {
+  label: string;
+  params: string;
+}
+
+export type YouTubeSpeedDialSource = 'yt_mobile' | 'fallback';
+
 export interface YouTubeLibraryCache {
   likedTracks: Track[];
   likedContinuation?: string;
@@ -48,6 +57,10 @@ export interface YouTubeLibraryCache {
   historyTracks: Track[];
   homeTracks: Track[];
   homeShelves: YouTubeHomeShelf[];
+  homeChips?: YouTubeHomeChip[];
+  speedDialTracks?: Track[];
+  speedDialPinnedIds?: string[];
+  speedDialSource?: YouTubeSpeedDialSource;
   fetchedAt: number;
 }
 
@@ -82,6 +95,7 @@ export interface YouTubeAuthSnapshot {
   lastSyncedAt: number | null;
   lastDiag: YouTubeSyncDiagnostic | null;
   historyStatus: YouTubeHistoryStatus | null;
+  speedDialSource: YouTubeSpeedDialSource | null;
   libraryRev: number;
 }
 
@@ -229,6 +243,7 @@ export function getYouTubeAuthSnapshot(): YouTubeAuthSnapshot {
     lastSyncedAt: connected && session?.lastSyncedAt ? session.lastSyncedAt : null,
     lastDiag,
     historyStatus: connected ? historyStatus : null,
+    speedDialSource: connected ? readLibCache()?.speedDialSource || null : null,
     libraryRev,
   };
 }
@@ -769,39 +784,225 @@ function parseResponsivePlaylistCard(node: Record<string, unknown>): BrowseCard 
   };
 }
 
-function extractContinuationToken(data: Record<string, unknown>): string | undefined {
-  let token: string | undefined;
+function extractAllContinuationTokens(data: Record<string, unknown>): string[] {
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const push = (t: unknown) => {
+    if (typeof t === 'string') {
+      const clean = t.trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        tokens.push(clean);
+      }
+    }
+  };
   const walk = (node: unknown) => {
-    if (token || !node || typeof node !== 'object') return;
+    if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
       for (const child of node) walk(child);
       return;
     }
     const obj = node as Record<string, unknown>;
-    const next = obj.nextContinuationData as { continuation?: string } | undefined;
-    if (typeof next?.continuation === 'string' && next.continuation) {
-      token = next.continuation;
-      return;
+    // 1. Modern ViewModel format: continuationItemViewModel.continuationCommand.innertubeCommand.continuationCommand.token
+    if (obj.continuationItemViewModel && typeof obj.continuationItemViewModel === 'object') {
+      const vm = obj.continuationItemViewModel as {
+        continuationCommand?: {
+          innertubeCommand?: { continuationCommand?: { token?: string } };
+          continuationCommand?: { token?: string };
+        };
+      };
+      push(vm.continuationCommand?.innertubeCommand?.continuationCommand?.token);
+      push(vm.continuationCommand?.continuationCommand?.token);
     }
-    const contItem = obj.continuationItemRenderer as
-      | { continuationEndpoint?: { continuationCommand?: { token?: string } } }
-      | undefined;
-    const cmdToken = contItem?.continuationEndpoint?.continuationCommand?.token;
-    if (typeof cmdToken === 'string' && cmdToken) {
-      token = cmdToken;
-      return;
+    // 2. Standard renderer format: continuationItemRenderer.continuationEndpoint.continuationCommand.token
+    if (obj.continuationItemRenderer && typeof obj.continuationItemRenderer === 'object') {
+      const cir = obj.continuationItemRenderer as {
+        continuationEndpoint?: { continuationCommand?: { token?: string } };
+      };
+      push(cir.continuationEndpoint?.continuationCommand?.token);
+    }
+    // 3. Legacy format: continuations[].nextContinuationData.continuation
+    if (Array.isArray(obj.continuations)) {
+      for (const entry of obj.continuations) {
+        const next = (entry as { nextContinuationData?: { continuation?: string } } | undefined)
+          ?.nextContinuationData;
+        push(next?.continuation);
+      }
+    }
+    if (obj.nextContinuationData && typeof obj.nextContinuationData === 'object') {
+      push((obj.nextContinuationData as { continuation?: string }).continuation);
     }
     for (const val of Object.values(obj)) {
       if (val && typeof val === 'object') walk(val);
     }
   };
   walk(data);
-  return token;
+  return tokens;
 }
 
-function collectTracksFromResponse(data: Record<string, unknown>, fallbackAlbum: string): Track[] {
+function extractContinuationToken(
+  data: Record<string, unknown>,
+  visited?: Set<string>,
+): string | undefined {
+  const all = extractAllContinuationTokens(data);
+  if (!visited) return all[0];
+  return all.find((t) => !visited.has(t));
+}
+
+function parsePlaylistVideoRendererToTrack(
+  node: Record<string, unknown>,
+  fallbackAlbum: string,
+  index: number,
+): { track: Track; dedupeKey: string } | null {
+  const videoId = typeof node.videoId === 'string' ? node.videoId.trim() : '';
+  if (!videoId || videoId.length < 6) return null;
+  const title = runsText(node.title);
+  if (!title) return null;
+  const artist =
+    runsText(node.shortBylineText).replace(/\s*-\s*Topic$/i, '') || 'YouTube Music';
+  const lenSec =
+    Number(node.lengthSeconds) || parseDurationText(runsText(node.lengthText));
+  const artworkUrl = pickBestThumb(node.thumbnail) || makeFallbackArtwork(title, index);
+  const setVideoId = typeof node.setVideoId === 'string' ? node.setVideoId.trim() : '';
+  return {
+    dedupeKey: setVideoId || videoId,
+    track: {
+      id: `yt_${videoId}`,
+      source: 'youtube',
+      videoId,
+      title,
+      artist,
+      album: fallbackAlbum,
+      durationSec: Number.isFinite(lenSec) ? lenSec : 0,
+      artworkUrl,
+      originalArtworkUrl: artworkUrl,
+      streamUrl: '',
+      qualityLabel: 'YT',
+      sourceDetail: 'YouTube Music',
+    },
+  };
+}
+
+function parseLockupViewModelToTrack(
+  node: Record<string, unknown>,
+  fallbackAlbum: string,
+  index: number,
+): { track: Track; dedupeKey: string } | null {
+  const rawContentId = typeof node.contentId === 'string' ? node.contentId.trim() : '';
+  const navVideoId = (
+    node.rendererContext as {
+      commandContext?: { onTap?: { innertubeCommand?: { watchEndpoint?: { videoId?: string } } } };
+    }
+  )?.commandContext?.onTap?.innertubeCommand?.watchEndpoint?.videoId;
+  const videoId = (navVideoId || (YT_VIDEO_ID_RE.test(rawContentId) ? rawContentId : '')).trim();
+  if (!videoId || !YT_VIDEO_ID_RE.test(videoId)) return null;
+
+  const metaVm = (node.metadata as { lockupMetadataViewModel?: Record<string, unknown> } | undefined)
+    ?.lockupMetadataViewModel;
+  const titleObj = metaVm?.title as { content?: string } | undefined;
+  const title = decodeHtmlEntities(titleObj?.content || '').trim();
+  if (!title) return null;
+
+  let artist = 'YouTube Music';
+  const rows = (
+    metaVm?.metadata as {
+      contentMetadataViewModel?: {
+        metadataRows?: Array<{ metadataParts?: Array<{ text?: { content?: string } }> }>;
+      };
+    }
+  )?.contentMetadataViewModel?.metadataRows;
+  if (Array.isArray(rows) && rows[0]?.metadataParts?.[0]?.text?.content) {
+    artist = decodeHtmlEntities(rows[0].metadataParts[0].text.content)
+      .replace(/\s*-\s*Topic$/i, '')
+      .trim();
+  }
+
+  const thumbVm = (
+    node.contentImage as {
+      collectionThumbnailViewModel?: {
+        primaryThumbnail?: { thumbnailViewModel?: { image?: { sources?: Array<{ url?: string; width?: number }> } } };
+      };
+      thumbnailViewModel?: { image?: { sources?: Array<{ url?: string; width?: number }> } };
+    }
+  );
+  const sources =
+    thumbVm?.thumbnailViewModel?.image?.sources ||
+    thumbVm?.collectionThumbnailViewModel?.primaryThumbnail?.thumbnailViewModel?.image?.sources ||
+    [];
+  const bestSrc = [...sources].sort((a, b) => (b.width || 0) - (a.width || 0))[0]?.url || '';
+  const artworkUrl = upgradeThumbUrl(bestSrc) || makeFallbackArtwork(title, index);
+
+  return {
+    dedupeKey: videoId,
+    track: {
+      id: `yt_${videoId}`,
+      source: 'youtube',
+      videoId,
+      title,
+      artist,
+      album: fallbackAlbum,
+      durationSec: 0,
+      artworkUrl,
+      originalArtworkUrl: artworkUrl,
+      streamUrl: '',
+      qualityLabel: 'YT',
+      sourceDetail: 'YouTube Music',
+    },
+  };
+}
+
+function parseTwoRowItemToTrack(
+  node: Record<string, unknown>,
+  fallbackAlbum: string,
+  index: number,
+): { track: Track; dedupeKey: string } | null {
+  const nav = node.navigationEndpoint as
+    | { watchEndpoint?: { videoId?: string } }
+    | undefined;
+  const videoId = (nav?.watchEndpoint?.videoId || '').trim();
+  if (!videoId || !YT_VIDEO_ID_RE.test(videoId)) return null;
+  const title = runsText(node.title);
+  if (!title) return null;
+  const sub = runsText(node.subtitle);
+  const artist =
+    sub
+      .split(/\s*[•·]\s*/)
+      .map((s) => s.trim())
+      .find((s) => s && !/^(song|video|single|album|ep)$/i.test(s) && !/views|plays/i.test(s))
+      ?.replace(/\s*-\s*Topic$/i, '') || 'YouTube Music';
+  const artworkUrl = pickBestThumb(node.thumbnailRenderer) || makeFallbackArtwork(title, index);
+  return {
+    dedupeKey: videoId,
+    track: {
+      id: `yt_${videoId}`,
+      source: 'youtube',
+      videoId,
+      title,
+      artist,
+      album: fallbackAlbum,
+      durationSec: 0,
+      artworkUrl,
+      originalArtworkUrl: artworkUrl,
+      streamUrl: '',
+      qualityLabel: 'YT',
+      sourceDetail: 'YouTube Music',
+    },
+  };
+}
+
+function collectTracksFromResponse(
+  data: Record<string, unknown>,
+  fallbackAlbum: string,
+  opts?: { preserveSetDuplicates?: boolean },
+): Track[] {
   const tracks: Track[] = [];
   const seen = new Set<string>();
+  const push = (item: { track: Track; dedupeKey: string } | null) => {
+    if (!item) return;
+    if (seen.has(item.dedupeKey)) return;
+    seen.add(item.dedupeKey);
+    tracks.push(item.track);
+  };
   const walk = (node: unknown) => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
@@ -810,15 +1011,45 @@ function collectTracksFromResponse(data: Record<string, unknown>, fallbackAlbum:
     }
     const obj = node as Record<string, unknown>;
     if (obj.musicResponsiveListItemRenderer && typeof obj.musicResponsiveListItemRenderer === 'object') {
-      const t = parseResponsiveItemToTrack(
-        obj.musicResponsiveListItemRenderer as Record<string, unknown>,
-        fallbackAlbum,
-        tracks.length,
-      );
-      if (t && !seen.has(t.id)) {
-        seen.add(t.id);
-        tracks.push(t);
+      const r = obj.musicResponsiveListItemRenderer as Record<string, unknown>;
+      const t = parseResponsiveItemToTrack(r, fallbackAlbum, tracks.length);
+      if (t) {
+        const setVideoId =
+          typeof (r.playlistItemData as { playlistSetVideoId?: string } | undefined)?.playlistSetVideoId === 'string'
+            ? ((r.playlistItemData as { playlistSetVideoId?: string }).playlistSetVideoId || '').trim()
+            : '';
+        push({ track: t, dedupeKey: setVideoId || t.videoId || t.id });
       }
+      return;
+    }
+    if (obj.playlistVideoRenderer && typeof obj.playlistVideoRenderer === 'object') {
+      push(
+        parsePlaylistVideoRendererToTrack(
+          obj.playlistVideoRenderer as Record<string, unknown>,
+          fallbackAlbum,
+          tracks.length,
+        ),
+      );
+      return;
+    }
+    if (obj.lockupViewModel && typeof obj.lockupViewModel === 'object') {
+      push(
+        parseLockupViewModelToTrack(
+          obj.lockupViewModel as Record<string, unknown>,
+          fallbackAlbum,
+          tracks.length,
+        ),
+      );
+      return;
+    }
+    if (obj.musicTwoRowItemRenderer && typeof obj.musicTwoRowItemRenderer === 'object') {
+      push(
+        parseTwoRowItemToTrack(
+          obj.musicTwoRowItemRenderer as Record<string, unknown>,
+          fallbackAlbum,
+          tracks.length,
+        ),
+      );
       return;
     }
     for (const val of Object.values(obj)) {
@@ -826,7 +1057,7 @@ function collectTracksFromResponse(data: Record<string, unknown>, fallbackAlbum:
     }
   };
   walk(data);
-  return dedupeTracks(tracks);
+  return opts?.preserveSetDuplicates ? tracks : dedupeTracks(tracks);
 }
 
 function collectPlaylistsFromResponse(data: Record<string, unknown>): BrowseCard[] {
@@ -863,9 +1094,41 @@ function collectPlaylistsFromResponse(data: Record<string, unknown>): BrowseCard
   return cards;
 }
 
+function collectHomeChipsFromResponse(data: Record<string, unknown>): YouTubeHomeChip[] {
+  const chips: YouTubeHomeChip[] = [];
+  const seen = new Set<string>();
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (obj.chipCloudChipRenderer && typeof obj.chipCloudChipRenderer === 'object') {
+      const chip = obj.chipCloudChipRenderer as {
+        text?: unknown;
+        navigationEndpoint?: { browseEndpoint?: { browseId?: string; params?: string } };
+      };
+      const label = runsText(chip.text);
+      const params = chip.navigationEndpoint?.browseEndpoint?.params?.trim() || '';
+      if (label && params && !seen.has(params)) {
+        seen.add(params);
+        chips.push({ label, params });
+      }
+      return;
+    }
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  };
+  walk(data);
+  return chips;
+}
+
 function collectHomeShelvesFromResponse(data: Record<string, unknown>): {
   tracks: Track[];
   shelves: YouTubeHomeShelf[];
+  chips: YouTubeHomeChip[];
 } {
   const shelves: YouTubeHomeShelf[] = [];
   const allTracks: Track[] = [];
@@ -884,7 +1147,10 @@ function collectHomeShelvesFromResponse(data: Record<string, unknown>): {
         contents?: unknown[];
       };
       const title = runsText(shelf.header?.musicCarouselShelfBasicHeaderRenderer?.title);
-      const tracks = collectTracksFromResponse({ contents: shelf.contents || [] }, title || 'YouTube Music');
+      const tracks = collectTracksFromResponse(
+        { contents: shelf.contents || [] },
+        title || 'YouTube Music',
+      );
       if (tracks.length > 0) {
         allTracks.push(...tracks);
         const key = (title || 'picks').toLowerCase();
@@ -893,7 +1159,7 @@ function collectHomeShelvesFromResponse(data: Record<string, unknown>): {
           shelves.push({
             id: `yt-home-${key.replace(/[^a-z0-9]+/g, '-')}`,
             title,
-            tracks: tracks.slice(0, 20),
+            tracks,
           });
         }
       }
@@ -907,7 +1173,8 @@ function collectHomeShelvesFromResponse(data: Record<string, unknown>): {
 
   const uniqueTracks =
     allTracks.length > 0 ? dedupeTracks(allTracks) : collectTracksFromResponse(data, 'YouTube Music');
-  return { tracks: uniqueTracks.slice(0, 40), shelves: shelves.slice(0, 8) };
+  const chips = collectHomeChipsFromResponse(data);
+  return { tracks: uniqueTracks, shelves, chips };
 }
 
 // ============================================================================
@@ -996,21 +1263,22 @@ export async function fetchYouTubeLikedSongs(options?: {
     return { tracks: [], httpStatus: firstRes.status, loggedIn: firstRes.loggedIn };
   }
 
+  const visitedTokens = new Set<string>();
+  if (options?.continuation) visitedTokens.add(options.continuation);
   let tracks = collectTracksFromResponse(firstRes.data, 'YT Liked Music');
-  let nextToken = extractContinuationToken(firstRes.data);
+  let nextToken = extractContinuationToken(firstRes.data, visitedTokens);
 
   if (options?.fetchAllPages && nextToken) {
     let page = 1;
     while (nextToken && page < MAX_LIKED_PAGES && tracks.length < MAX_LIKED_TRACKS) {
+      visitedTokens.add(nextToken);
       page += 1;
       const more = await authenticatedInnerTubePost('browse', { continuation: nextToken });
       if (!more) break;
       const batch = collectTracksFromResponse(more, 'YT Liked Music');
       if (batch.length === 0) break;
       tracks = dedupeTracks([...tracks, ...batch]);
-      const tokenCandidate = extractContinuationToken(more);
-      if (!tokenCandidate || tokenCandidate === nextToken) break;
-      nextToken = tokenCandidate;
+      nextToken = extractContinuationToken(more, visitedTokens);
     }
   }
 
@@ -1061,27 +1329,190 @@ export async function fetchYouTubeHistoryTracks(): Promise<Track[]> {
 export async function fetchAuthenticatedHomeBundle(): Promise<{
   tracks: Track[];
   shelves: YouTubeHomeShelf[];
+  chips: YouTubeHomeChip[];
 }> {
-  if (!isYouTubeConnected()) return { tracks: [], shelves: [] };
+  if (!isYouTubeConnected()) return { tracks: [], shelves: [], chips: [] };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { tracks: [], shelves: [] };
+    return { tracks: [], shelves: [], chips: [] };
   }
   const data = await authenticatedInnerTubePost('browse', { browseId: 'FEmusic_home' }, 12_000);
-  if (!data) return { tracks: [], shelves: [] };
+  if (!data) return { tracks: [], shelves: [], chips: [] };
   return collectHomeShelvesFromResponse(data);
+}
+
+export async function fetchAuthenticatedHomeChipShelves(
+  params: string,
+): Promise<YouTubeHomeShelf[]> {
+  if (!isYouTubeConnected() || !params.trim()) return [];
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
+  const data = await authenticatedInnerTubePost(
+    'browse',
+    { browseId: 'FEmusic_home', params: params.trim() },
+    12_000,
+  );
+  if (!data) return [];
+  return collectHomeShelvesFromResponse(data).shelves;
 }
 
 export async function fetchAuthenticatedHomePicks(): Promise<Track[]> {
   const bundle = await fetchAuthenticatedHomeBundle();
-  return bundle.tracks.slice(0, 20);
+  return bundle.tracks;
+}
+
+/**
+ * Probes authenticated FEmusic_home with ANDROID_MUSIC context (clientName 21) to check
+ * if YouTube returns the native mobile "Speed dial" shelf and pinned item markers.
+ * Falls back cleanly to WEB_REMIX Listen Again / Quick Picks if rejected or omitted.
+ */
+export async function probeAndroidMusicSpeedDial(): Promise<{
+  source: YouTubeSpeedDialSource;
+  tracks: Track[];
+  pinnedIds: string[];
+}> {
+  if (!isYouTubeConnected() || !isYouTubeAuthPluginAvailable()) {
+    return { source: 'fallback', tracks: [], pinnedIds: [] };
+  }
+  const session = readSession();
+  if (!session?.cookie || expiredFlag) {
+    return { source: 'fallback', tracks: [], pinnedIds: [] };
+  }
+  const authHeader = await buildAuthorizationHeader(session.cookie, YTM_ORIGIN);
+  if (!authHeader) return { source: 'fallback', tracks: [], pinnedIds: [] };
+
+  const brandPageId = deriveBrandPageId(session.dataSyncId);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'User-Agent': 'com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 14) gzip',
+    'Accept-Language': 'en-IN,en;q=0.9',
+    Origin: YTM_ORIGIN,
+    Referer: `${YTM_ORIGIN}/`,
+    'X-Origin': YTM_ORIGIN,
+    'X-Goog-AuthUser': '0',
+    'X-YouTube-Client-Name': '21',
+    'X-YouTube-Client-Version': '7.21.50',
+    Cookie: session.cookie,
+    Authorization: authHeader,
+  };
+  if (brandPageId) headers['X-Goog-PageId'] = brandPageId;
+  if (session.visitorData) headers['X-Goog-Visitor-Id'] = session.visitorData;
+
+  const client: Record<string, unknown> = {
+    clientName: 'ANDROID_MUSIC',
+    clientVersion: '7.21.50',
+    androidSdkVersion: 34,
+    hl: 'en',
+    gl: 'IN',
+  };
+  if (session.visitorData) client.visitorData = session.visitorData;
+  const user: Record<string, unknown> = { lockedSafetyMode: false };
+  if (brandPageId) user.onBehalfOfUser = brandPageId;
+
+  try {
+    const res = await YouTubeAuth.innerTubePost({
+      url: 'https://music.youtube.com/youtubei/v1/browse?prettyPrint=false',
+      body: {
+        context: { client, user },
+        browseId: 'FEmusic_home',
+      },
+      headers,
+      timeoutMs: 6_000,
+    });
+    if (res.status < 200 || res.status >= 300 || !res.data) {
+      return { source: 'fallback', tracks: [], pinnedIds: [] };
+    }
+    const json = JSON.parse(res.data) as Record<string, unknown>;
+    let foundShelf: unknown = null;
+    const findSpeedDial = (node: unknown) => {
+      if (foundShelf || !node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const c of node) findSpeedDial(c);
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      for (const shelfKey of ['musicCarouselShelfRenderer', 'gridRenderer', 'shelfRenderer']) {
+        const shelf = obj[shelfKey] as Record<string, unknown> | undefined;
+        if (!shelf || typeof shelf !== 'object') continue;
+        const hdrTitle =
+          runsText((shelf.header as { musicCarouselShelfBasicHeaderRenderer?: { title?: unknown } } | undefined)?.musicCarouselShelfBasicHeaderRenderer?.title) ||
+          runsText((shelf.header as { gridHeaderRenderer?: { title?: unknown } } | undefined)?.gridHeaderRenderer?.title) ||
+          runsText(shelf.title);
+        if (/speed\s*dial/i.test(hdrTitle)) {
+          foundShelf = shelf;
+          return;
+        }
+      }
+      for (const val of Object.values(obj)) {
+        if (val && typeof val === 'object') findSpeedDial(val);
+      }
+    };
+    findSpeedDial(json);
+    if (!foundShelf) {
+      return { source: 'fallback', tracks: [], pinnedIds: [] };
+    }
+
+    const tracks = collectTracksFromResponse(foundShelf as Record<string, unknown>, 'Speed dial');
+    if (tracks.length === 0) {
+      return { source: 'fallback', tracks: [], pinnedIds: [] };
+    }
+
+    const pinnedIds: string[] = [];
+    const scanPins = (node: unknown) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const c of node) scanPins(c);
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      const str = JSON.stringify(obj.badges || obj.menu || '');
+      const vid =
+        (obj.playlistItemData as { videoId?: string } | undefined)?.videoId ||
+        (obj.navigationEndpoint as { watchEndpoint?: { videoId?: string } } | undefined)?.watchEndpoint?.videoId;
+      if (vid && /PIN|KEEP_PIN|UNPIN/i.test(str)) {
+        pinnedIds.push(`yt_${vid}`);
+      }
+      for (const val of Object.values(obj)) {
+        if (val && typeof val === 'object') scanPins(val);
+      }
+    };
+    scanPins(foundShelf);
+
+    return {
+      source: 'yt_mobile',
+      tracks,
+      pinnedIds: Array.from(new Set(pinnedIds)),
+    };
+  } catch {
+    return { source: 'fallback', tracks: [], pinnedIds: [] };
+  }
 }
 
 export async function fetchYouTubePlaylistTracks(browseId: string): Promise<Track[]> {
   const normalized = normalizeBrowseId(browseId);
   if (!normalized) return [];
-  const data = await authenticatedInnerTubePost('browse', { browseId: normalized });
-  if (!data) return [];
-  return collectTracksFromResponse(data, 'YouTube Playlist');
+  const firstData = await authenticatedInnerTubePost('browse', { browseId: normalized }, 15_000);
+  if (!firstData) return [];
+
+  const visitedTokens = new Set<string>();
+  let tracks = collectTracksFromResponse(firstData, 'YouTube Playlist', {
+    preserveSetDuplicates: true,
+  });
+  let nextToken = extractContinuationToken(firstData, visitedTokens);
+  let page = 1;
+
+  while (nextToken && page < MAX_PLAYLIST_PAGES && tracks.length < MAX_PLAYLIST_TRACKS) {
+    visitedTokens.add(nextToken);
+    page += 1;
+    const more = await authenticatedInnerTubePost('browse', { continuation: nextToken }, 15_000);
+    if (!more) break;
+    const batch = collectTracksFromResponse(more, 'YouTube Playlist', {
+      preserveSetDuplicates: true,
+    });
+    if (batch.length === 0) break;
+    tracks = dedupeTracks([...tracks, ...batch]);
+    nextToken = extractContinuationToken(more, visitedTokens);
+  }
+
+  return tracks.slice(0, MAX_PLAYLIST_TRACKS);
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -1111,17 +1542,27 @@ export async function syncYouTubeLibraryNow(options?: {
   emitChange();
 
   try {
-    const [profileRes, likedRes, playlistRes, historyTracks, homeBundle] = await withTimeout(
-      Promise.all([
-        fetchYouTubeAccountProfile().catch(() => null),
-        fetchYouTubeLikedSongs({ fetchAllPages: true }),
-        fetchYouTubeUserPlaylists(),
-        fetchYouTubeHistoryTracks().catch(() => [] as Track[]),
-        fetchAuthenticatedHomeBundle().catch(() => ({ tracks: [] as Track[], shelves: [] as YouTubeHomeShelf[] })),
-      ]),
-      25_000,
-      'YouTube sync timed out (25s)',
-    );
+    const [profileRes, likedRes, playlistRes, historyTracks, homeBundle, speedDialProbe] =
+      await withTimeout(
+        Promise.all([
+          fetchYouTubeAccountProfile().catch(() => null),
+          fetchYouTubeLikedSongs({ fetchAllPages: true }),
+          fetchYouTubeUserPlaylists(),
+          fetchYouTubeHistoryTracks().catch(() => [] as Track[]),
+          fetchAuthenticatedHomeBundle().catch(() => ({
+            tracks: [] as Track[],
+            shelves: [] as YouTubeHomeShelf[],
+            chips: [] as YouTubeHomeChip[],
+          })),
+          probeAndroidMusicSpeedDial().catch(() => ({
+            source: 'fallback' as YouTubeSpeedDialSource,
+            tracks: [] as Track[],
+            pinnedIds: [] as string[],
+          })),
+        ]),
+        35_000,
+        'YouTube sync timed out (35s)',
+      );
 
     if (expiredFlag) return null;
 
@@ -1145,6 +1586,10 @@ export async function syncYouTubeLibraryNow(options?: {
       historyTracks,
       homeTracks: homeBundle.tracks,
       homeShelves: homeBundle.shelves,
+      homeChips: homeBundle.chips,
+      speedDialTracks: speedDialProbe.tracks,
+      speedDialPinnedIds: speedDialProbe.pinnedIds,
+      speedDialSource: speedDialProbe.source,
       fetchedAt: Date.now(),
     };
     writeLibCache(cache);
@@ -1713,6 +2158,7 @@ function scheduleHistoryVerify(
         trackTitle: tracking.trackTitle,
         updatedAt: Date.now(),
       });
+      void silentRefreshYouTubeHomeAndHistory();
     })();
   }, 6_000);
 }
@@ -1833,6 +2279,11 @@ export function reportYouTubePlaybackProgress(
 
   tracking.lastTimeSec = currentTimeSec;
   if (durationSec > 0) tracking.durationSec = durationSec;
+
+  // Immediately update live ytHistory cache at >= 6s so Speed Dial reflects plays without restart
+  if (accumulatedSec >= 6) {
+    recordLiveYouTubeHistoryTrack(track);
+  }
 
   // Send authenticated GET api/stats/playback ping after ~5s of real listening
   if (!tracking.playbackSent && accumulatedSec >= 5 && tracking.playbackUrl) {
@@ -2019,3 +2470,262 @@ export async function testYouTubeHistorySync(
   setHistoryStatus(finalStatus);
   return finalStatus;
 }
+
+// ============================================================================
+// Live History Updates + Authenticated /next (RDAMVM Radio & Related MPTRt Tab)
+// ============================================================================
+
+let lastLiveHistoryTrackId = '';
+let lastSilentRefreshAt = 0;
+
+/**
+ * Immediately prepends a track played >= 6s into cached ytHistory (memory + localStorage)
+ * so Speed Dial updates live without waiting for a restart.
+ */
+export function recordLiveYouTubeHistoryTrack(track: Track): void {
+  if (!isYouTubeConnected() || !track?.id || track.source === 'local') return;
+  if (lastLiveHistoryTrackId === track.id) return;
+  lastLiveHistoryTrackId = track.id;
+
+  const current = readLibCache();
+  if (!current) return;
+  const normalized: Track =
+    track.source === 'youtube' && track.videoId
+      ? { ...track, id: `yt_${track.videoId}` }
+      : track;
+  const nextHistory = dedupeTracks([normalized, ...(current.historyTracks || [])]).slice(
+    0,
+    MAX_HISTORY_TRACKS,
+  );
+  writeLibCache({ ...current, historyTracks: nextHistory });
+  emitChange();
+}
+
+export async function silentRefreshYouTubeHomeAndHistory(): Promise<void> {
+  if (!isYouTubeConnected()) return;
+  const now = Date.now();
+  if (now - lastSilentRefreshAt < 20_000) return;
+  lastSilentRefreshAt = now;
+
+  try {
+    const [historyTracks, homeBundle] = await Promise.all([
+      fetchYouTubeHistoryTracks().catch(() => null),
+      fetchAuthenticatedHomeBundle().catch(() => null),
+    ]);
+    if (expiredFlag) return;
+    const current = readLibCache();
+    if (!current) return;
+    writeLibCache({
+      ...current,
+      historyTracks:
+        historyTracks && historyTracks.length > 0 ? historyTracks : current.historyTracks,
+      homeTracks:
+        homeBundle && homeBundle.tracks.length > 0 ? homeBundle.tracks : current.homeTracks,
+      homeShelves:
+        homeBundle && homeBundle.shelves.length > 0 ? homeBundle.shelves : current.homeShelves,
+      homeChips:
+        homeBundle && homeBundle.chips.length > 0 ? homeBundle.chips : current.homeChips,
+      fetchedAt: Date.now(),
+    });
+    emitChange();
+  } catch {
+    // silent background refresh
+  }
+}
+
+function parsePanelTracksFromNext(
+  data: Record<string, unknown>,
+  excludeVideoId: string,
+): { tracks: Track[]; automixPlaylistId?: string; relatedBrowseId?: string; continuation?: string } {
+  const tracks: Track[] = [];
+  const seen = new Set<string>([excludeVideoId]);
+  let automixPlaylistId: string | undefined;
+  let relatedBrowseId: string | undefined;
+
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+
+    if (obj.playlistPanelVideoRenderer && typeof obj.playlistPanelVideoRenderer === 'object') {
+      const r = obj.playlistPanelVideoRenderer as Record<string, unknown>;
+      const vid = typeof r.videoId === 'string' ? r.videoId.trim() : '';
+      if (vid && !seen.has(vid)) {
+        seen.add(vid);
+        const title = runsText(r.title);
+        const rawArtist =
+          runsText(r.shortBylineText) || runsText(r.longBylineText) || 'YouTube Music';
+        const artist = rawArtist
+          .split(/\s*[•·]\s*/)[0]
+          .replace(/\s*-\s*Topic$/i, '')
+          .trim();
+        const durationSec = parseDurationText(runsText(r.lengthText));
+        const artworkUrl = pickBestThumb(r.thumbnail) || makeFallbackArtwork(title, tracks.length);
+        if (title) {
+          tracks.push({
+            id: `yt_${vid}`,
+            source: 'youtube',
+            videoId: vid,
+            title,
+            artist: artist || 'YouTube Music',
+            album: 'YouTube Radio',
+            durationSec,
+            artworkUrl,
+            originalArtworkUrl: artworkUrl,
+            streamUrl: '',
+            qualityLabel: 'YT',
+            sourceDetail: 'YouTube Music',
+          });
+        }
+      }
+      return;
+    }
+
+    if (
+      !automixPlaylistId &&
+      obj.automixPreviewVideoRenderer &&
+      typeof obj.automixPreviewVideoRenderer === 'object'
+    ) {
+      const plId = (
+        obj.automixPreviewVideoRenderer as {
+          content?: {
+            automixPlaylistVideoRenderer?: {
+              navigationEndpoint?: { watchPlaylistEndpoint?: { playlistId?: string } };
+            };
+          };
+        }
+      )?.content?.automixPlaylistVideoRenderer?.navigationEndpoint?.watchPlaylistEndpoint
+        ?.playlistId;
+      if (typeof plId === 'string' && plId.trim()) {
+        automixPlaylistId = plId.trim();
+      }
+    }
+
+    if (!relatedBrowseId && obj.tabRenderer && typeof obj.tabRenderer === 'object') {
+      const bid = (
+        obj.tabRenderer as {
+          endpoint?: { browseEndpoint?: { browseId?: string } };
+        }
+      )?.endpoint?.browseEndpoint?.browseId;
+      if (typeof bid === 'string' && bid.startsWith('MPTRt_')) {
+        relatedBrowseId = bid;
+      }
+    }
+
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  };
+  walk(data);
+
+  return {
+    tracks,
+    automixPlaylistId,
+    relatedBrowseId,
+    continuation: extractContinuationToken(data),
+  };
+}
+
+/**
+ * Fetches authenticated YouTube Music Up Next / Autoplay Radio (`RDAMVM<videoId>`),
+ * following `automixPreviewVideoRenderer` and continuation tokens when needed.
+ */
+export async function fetchAuthenticatedNextRadio(
+  videoId: string,
+  limit = 25,
+): Promise<Track[]> {
+  if (!isYouTubeConnected()) return [];
+  const cleanId = (videoId || '').trim();
+  if (!YT_VIDEO_ID_RE.test(cleanId)) return [];
+
+  const first = await authenticatedInnerTubePost(
+    'next',
+    {
+      videoId: cleanId,
+      playlistId: `RDAMVM${cleanId}`,
+      isAudioOnly: true,
+      enablePersistentPlaylistPanel: true,
+    },
+    10_000,
+  );
+  if (!first) return [];
+
+  const parsed = parsePanelTracksFromNext(first, cleanId);
+  let tracks = parsed.tracks;
+
+  // Follow automixPreviewVideoRenderer playlist if initial batch is short
+  if (tracks.length < limit && parsed.automixPlaylistId) {
+    const autoData = await authenticatedInnerTubePost(
+      'next',
+      {
+        playlistId: parsed.automixPlaylistId,
+        isAudioOnly: true,
+        enablePersistentPlaylistPanel: true,
+      },
+      10_000,
+    );
+    if (autoData) {
+      tracks = dedupeTracks([...tracks, ...parsePanelTracksFromNext(autoData, cleanId).tracks]);
+    }
+  }
+
+  // Follow continuation token if still short
+  if (tracks.length < limit && parsed.continuation) {
+    const contData = await authenticatedInnerTubePost(
+      'next',
+      { continuation: parsed.continuation },
+      10_000,
+    );
+    if (contData) {
+      tracks = dedupeTracks([...tracks, ...parsePanelTracksFromNext(contData, cleanId).tracks]);
+    }
+  }
+
+  return dedupeTracks(tracks).slice(0, limit);
+}
+
+/**
+ * Pulls related songs from the authenticated `/next` response's "Related" tab (`MPTRt_...`).
+ */
+export async function fetchAuthenticatedRelatedTracks(videoId: string): Promise<Track[]> {
+  if (!isYouTubeConnected()) return [];
+  const cleanId = (videoId || '').trim();
+  if (!YT_VIDEO_ID_RE.test(cleanId)) return [];
+
+  const nextData = await authenticatedInnerTubePost(
+    'next',
+    {
+      videoId: cleanId,
+      playlistId: `RDAMVM${cleanId}`,
+      isAudioOnly: true,
+    },
+    10_000,
+  );
+  if (!nextData) return [];
+  const { relatedBrowseId } = parsePanelTracksFromNext(nextData, cleanId);
+  if (!relatedBrowseId) return [];
+
+  const relatedData = await authenticatedInnerTubePost(
+    'browse',
+    { browseId: relatedBrowseId },
+    10_000,
+  );
+  if (!relatedData) return [];
+  return collectTracksFromResponse(relatedData, 'Related').filter(
+    (t) => t.videoId !== cleanId,
+  );
+}
+
+// Register zero-circular-import bridge so youtubeApi.ts routes radio/search/suggestions
+// through the signed-in YouTube session while connected (audio streams never receive cookies).
+registerAuthenticatedYtmBridge({
+  postJson: (endpointPath, payload, timeoutMs) =>
+    isYouTubeConnected()
+      ? authenticatedInnerTubePost(endpointPath, payload, timeoutMs)
+      : Promise.resolve(null),
+  fetchRadio: (videoId, limit) => fetchAuthenticatedNextRadio(videoId, limit),
+});
+

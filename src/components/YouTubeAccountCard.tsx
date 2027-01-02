@@ -368,6 +368,13 @@ export function YouTubeAccountCard() {
               Test History Sync
             </button>
           </div>
+          {snap.speedDialSource && (
+            <p className="text-[10px] text-white/45 px-0.5 -mt-1.5">
+              {snap.speedDialSource === 'yt_mobile'
+                ? 'Speed dial: YT mobile'
+                : 'Speed dial: Listen Again fallback'}
+            </p>
+          )}
 
           <div className="grid grid-cols-2 gap-2">
             <button
